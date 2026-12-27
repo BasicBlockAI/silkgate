@@ -34,6 +34,10 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
 
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
@@ -62,14 +66,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install musl, binutils, & CMake build tools
+      - name: Install musl, Linux kernel headers, binutils, & CMake build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools binutils cmake perl
+          sudo apt-get install -y --no-install-recommends build-essential musl-tools linux-libc-dev binutils cmake perl
+          MUSL_ARCH="$(uname -m)"
+          GNU_MULTIARCH="$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+          sudo ln -sfn /usr/include/linux "/usr/include/${MUSL_ARCH}-linux-musl/linux"
+          sudo ln -sfn /usr/include/asm-generic "/usr/include/${MUSL_ARCH}-linux-musl/asm-generic"
+          sudo ln -sfn "/usr/include/${GNU_MULTIARCH}/asm" "/usr/include/${MUSL_ARCH}-linux-musl/asm"
+          echo '#include <linux/random.h>' | musl-gcc -x c -E - >/dev/null
 
       - name: Setup Rust toolchain & musl target
         uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.99.1"
           targets: wasm32-unknown-unknown,${{ matrix.target }}
 
       - name: Setup Node.js 22
