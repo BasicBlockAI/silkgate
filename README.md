@@ -2,8 +2,8 @@
 
 <a href="https://silkgate.io">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/banner-dark.svg">
-    <img src="./docs/assets/banner-light.svg" alt="SilkGate" width="340" height="68">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+    <img src="docs/assets/banner-light.svg" alt="SilkGate" width="340" height="68">
   </picture>
 </a>
 
@@ -11,7 +11,7 @@
 
 <p>
   A self-hosted Rust reverse proxy for websites and APIs, with a built-in Web Console.<br>
-  <strong>9.1 MiB</strong> static Linux binary · <strong>13.1 MiB</strong> idle RSS · <a href="#benchmarks"><strong>112,100 req/s</strong> ForwardAuth / <strong>43,900 req/s</strong> full proxy on 4 workers</a>
+  <strong>9.1 MiB</strong> static Linux binary · <strong>13.1 MiB</strong> idle RSS · <a href="#benchmarks"><strong>89,600 req/s</strong> ForwardAuth / <strong>36,500 req/s</strong> full proxy on 4 workers</a>
 </p>
 
 </div>
@@ -53,7 +53,7 @@
 
 <p align="center">
   <a href="https://silkgate.io">
-    <img src="./docs/assets/console-en.png" alt="SilkGate Web Console" width="920">
+    <img src="docs/assets/console-en.png" alt="SilkGate Web Console" width="920">
   </a>
 </p>
 
@@ -101,28 +101,30 @@ docker logs silkgate   # prints your Web Console URL & initial password
 
 ## Benchmarks
 
-**`112,100` access checks/s · `43,900` proxied requests/s · `13.1 MiB` idle RAM · 4 workers.**
+**4 workers · 64 keep-alive connections · same origin (`65%` of bare Nginx `proxy_pass` throughput while running full cookie + TLS profile checks, adding `< 0.8 ms` at `p50`).**
 
 ```text
-HTTP path (64 keep-alive conns)   Throughput (req/s)                       p50       p99
+HTTP path (4 workers, 64 conns)          Throughput (req/s)                       p50       p99
 
-ForwardAuth (/__silkgate/auth)    ############################  112,100   0.55 ms   1.19 ms
-Full streaming reverse proxy      ###########                    43,900   1.42 ms   2.23 ms
+Direct HTTP Origin (no proxy)            ############################  140,900   0.41 ms   0.94 ms
+SilkGate ForwardAuth (/__silkgate/auth)  ##################             89,600   0.69 ms   1.48 ms
+Bare Nginx 1.27 (proxy_pass, 0 checks)   ###########                    56,000   0.93 ms   4.18 ms
+SilkGate Reverse Proxy (pass + headers)  #######                        36,500   1.72 ms   2.83 ms
 ```
 
 | Metric | Measured | Notes |
 | :--- | ---: | :--- |
 | **Static Linux binary (`silkgate`)** | **`9.1 MiB`** | `musl` static executable (`< 10 MiB` CI limit, zero dynamic libraries) |
-| **Resident memory (`VmRSS`)** | **`13.1 MiB` idle** | **`29.4 MiB`** at `112k req/s` (`< 50 MiB` with offline Country + ASN `.mmdb`) |
+| **Resident memory (`VmRSS`)** | **`13.1 MiB` idle** | **`30.8 MiB`** under 64-conn load (`< 50 MiB` with offline Country + ASN `.mmdb`) |
 | **Client payloads** | **`15.6 KiB` WASM** | `3.9 KiB` challenge HTML · `1.98 KiB` API SDK · `70.9 KiB` Web Console (gzipped) |
-| **Pass cookie check (1 core)** | **`133.4 ns`** (`7.50 M/s`) | Cached session + TLS/HTTP profile check (`3.15 µs` on cold `AES-256-GCM` decrypt) |
-| **API signature & replay check (1 core)** | **`1.09 µs`** (`915 K/s`) | `X-Silkgate-Sig` MAC + `2,048`-request sliding replay window |
-| **IP range lookup (1 core)** | **`23.2 ns`** (`43.1 M/s`) | Binary search across `8,192` merged IPv4 `/24` ranges |
+| **Pass cookie check (1 core)** | **`137.6 ns`** (`7.27 M/s`) | Cached session + TLS/HTTP profile check (`3.09 µs` on cold `AES-256-GCM` decrypt) |
+| **API signature & replay check (1 core)** | **`1.11 µs`** (`900 K/s`) | `X-Silkgate-Sig` MAC + `2,048`-request sliding replay window |
+| **IP range lookup (1 core)** | **`22.5 ns`** (`44.5 M/s`) | Binary search across `8,192` merged IPv4 `/24` ranges |
 
-Reproduce on your machine ([source](./crates/silkgate/examples/bench.rs), measured above on Linux `x86_64`, AMD EPYC 7642, Rust `1.99.1`):
+Reproduce on your machine ([source](./crates/silkgate/examples/bench.rs), measured above on Linux `x86_64`, AMD EPYC 7642, Rust `1.99.1`, `nginx:1.27-alpine` with `worker_processes 4; keepalive 64; access_log off`):
 
 ```bash
-cargo run --release -p silkgate --example bench
+cargo run --release -p silkgate --example bench -- --with-nginx-docker
 ```
 
 ---

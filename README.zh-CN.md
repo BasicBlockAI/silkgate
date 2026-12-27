@@ -2,8 +2,8 @@
 
 <a href="https://silkgate.io/zh/">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/banner-dark.svg">
-    <img src="./docs/assets/banner-light.svg" alt="SilkGate" width="340" height="68">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+    <img src="docs/assets/banner-light.svg" alt="SilkGate" width="340" height="68">
   </picture>
 </a>
 
@@ -11,7 +11,7 @@
 
 <p>
   用 Rust 写的自托管防爬反向代理，自带可视化 Web 控制台。<br>
-  Linux 静态可执行文件 <strong>9.1 MiB</strong> · 空载内存 <strong>13.1 MiB</strong> · <a href="#性能与资源占用">4 线程实测 <strong>112,100 req/s</strong> 旁路鉴权 / <strong>43,900 req/s</strong> 完整反代</a>
+  Linux 静态可执行文件 <strong>9.1 MiB</strong> · 空载内存 <strong>13.1 MiB</strong> · <a href="#性能与资源占用">4 线程实测 <strong>89,600 req/s</strong> 旁路鉴权 / <strong>36,500 req/s</strong> 完整反代</a>
 </p>
 
 </div>
@@ -53,7 +53,7 @@
 
 <p align="center">
   <a href="https://silkgate.io/zh/">
-    <img src="./docs/assets/console-zh.png" alt="SilkGate 中文 Web 控制台" width="920">
+    <img src="docs/assets/console-zh.png" alt="SilkGate 中文 Web 控制台" width="920">
   </a>
 </p>
 
@@ -101,28 +101,30 @@ docker logs silkgate   # 查看控制台访问路径与初始密码
 
 ## 性能与资源占用
 
-**4 个工作线程：每秒 `112,100` 次旁路鉴权 · 完整反代每秒 `43,900` 次请求 · 空载内存 `13.1 MiB`。**
+**同为 4 个工作线程、64 条长连接访问同一源站：SilkGate 在执行完整 Cookie + TLS 特征核验的同时达到裸 Nginx（零防爬检查）`65%` 的反代吞吐，`p50` 仅多 `< 0.8 ms`，`p99` 尾延迟反而更稳。**
 
 ```text
-HTTP 链路 (64 条长连接)           吞吐量 (req/s)                           p50       p99
+HTTP 链路 (4 线程, 64 条长连接)           吞吐量 (req/s)                           p50       p99
 
-ForwardAuth (/__silkgate/auth)    ############################  112,100   0.55 ms   1.19 ms
-完整流式反向代理 (Reverse proxy)     ###########                    43,900   1.42 ms   2.23 ms
+直连 HTTP 源站 (无代理基线)               ############################  140,900   0.41 ms   0.94 ms
+SilkGate 旁路鉴权 (/__silkgate/auth)      ##################             89,600   0.69 ms   1.48 ms
+裸 Nginx 1.27 (proxy_pass, 零防爬检查)    ###########                    56,000   0.93 ms   4.18 ms
+SilkGate 完整反代 (验票 + 请求头清洗)      #######                        36,500   1.72 ms   2.83 ms
 ```
 
 | 指标 | 实测值 | 说明 |
 | :--- | ---: | :--- |
 | **Linux 静态可执行文件（`silkgate`）** | **`9.1 MiB`** | `musl` 静态链接（CI 上限 `< 10 MiB`，零动态库依赖） |
-| **常驻内存（`VmRSS`）** | **空载 `13.1 MiB`** | `11.2 万 req/s` 满载下 **`29.4 MiB`**（加载离线国家 + ASN 库后 `< 50 MiB`） |
+| **常驻内存（`VmRSS`）** | **空载 `13.1 MiB`** | 64 连接满载压测下 **`30.8 MiB`**（加载离线国家 + ASN 库后 `< 50 MiB`） |
 | **内嵌前端资源** | **`15.6 KiB` WASM** | 验证页 `3.9 KiB` · 签名 SDK `1.98 KiB` · Web 控制台 `70.9 KiB`（均为 gzip 后） |
-| **通行 Cookie 校验（单核）** | **`133.4 ns`**（`750 万次/秒`） | 命中会话缓存 + TLS/HTTP 特征比对（未命中缓存完整解密 `3.15 µs`） |
-| **接口验签 + 防重放（单核）** | **`1.09 µs`**（`91.5 万次/秒`） | `X-Silkgate-Sig` 验签 + `2,048` 容量滑动防重放窗口 |
-| **IP 网段匹配（单核）** | **`23.2 ns`**（`4,310 万次/秒`） | 在 `8,192` 个合并后的 IPv4 `/24` 网段上做二分查找 |
+| **通行 Cookie 校验（单核）** | **`137.6 ns`**（`727 万次/秒`） | 命中会话缓存 + TLS/HTTP 特征比对（未命中缓存完整解密 `3.09 µs`） |
+| **接口验签 + 防重放（单核）** | **`1.11 µs`**（`90 万次/秒`） | `X-Silkgate-Sig` 验签 + `2,048` 容量滑动防重放窗口 |
+| **IP 网段匹配（单核）** | **`22.5 ns`**（`4,450 万次/秒`） | 在 `8,192` 个合并后的 IPv4 `/24` 网段上做二分查找 |
 
-克隆仓库后一条命令即可在本机复现（[源码](./crates/silkgate/examples/bench.rs)，上表测于 Linux `x86_64`、AMD EPYC 7642、Rust `1.99.1`）：
+克隆仓库后一条命令即可在本机复现含官方 Nginx 1.27 的完整对测（[源码](./crates/silkgate/examples/bench.rs)，上表测于 Linux `x86_64`、AMD EPYC 7642、Rust `1.99.1`、`nginx:1.27-alpine` `worker_processes 4; keepalive 64; access_log off`）：
 
 ```bash
-cargo run --release -p silkgate --example bench
+cargo run --release -p silkgate --example bench -- --with-nginx-docker
 ```
 
 ---

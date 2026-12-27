@@ -3,14 +3,17 @@
 //! Run with:
 //! ```bash
 //! cargo run --release -p silkgate --example bench
+//! cargo run --release -p silkgate --example bench -- --with-nginx-docker
 //! ```
 
 use std::convert::Infallible;
+use std::env;
 use std::error::Error;
 use std::fmt::Write as _;
 use std::fs;
 use std::hint::black_box;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -58,6 +61,12 @@ fn main() -> BenchResult {
     run_single_core_hotpath_benches()?;
     println!();
 
+    let with_nginx_docker = env::args().any(|arg| arg == "--with-nginx-docker");
+    let origin_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .thread_name("sg-bench-origin")
+        .enable_all()
+        .build()?;
     let gateway_rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .thread_name("sg-bench-gw")
@@ -68,7 +77,11 @@ fn main() -> BenchResult {
         .thread_name("sg-bench-load")
         .enable_all()
         .build()?;
-    harness_rt.block_on(run_end_to_end_http_benches(&gateway_rt))?;
+    harness_rt.block_on(run_end_to_end_http_benches(
+        &origin_rt,
+        &gateway_rt,
+        with_nginx_docker,
+    ))?;
     Ok(())
 }
 
@@ -228,16 +241,24 @@ fn run_single_core_hotpath_benches() -> BenchResult {
     Ok(())
 }
 
-async fn run_end_to_end_http_benches(gateway_rt: &tokio::runtime::Runtime) -> BenchResult {
+async fn run_end_to_end_http_benches(
+    origin_rt: &tokio::runtime::Runtime,
+    gateway_rt: &tokio::runtime::Runtime,
+    with_nginx_docker: bool,
+) -> BenchResult {
     println!("[2/2] End-to-End HTTP Stack (4 Gateway Workers, 64 Keep-Alive Conns)");
     println!("------------------------------------------------------------------------");
 
-    let origin_listener = TcpListener::bind("127.0.0.1:0").await?;
-    let origin_addr = origin_listener.local_addr()?;
+    let std_origin_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    std_origin_listener.set_nonblocking(true)?;
+    let origin_addr = std_origin_listener.local_addr()?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     let mut origin_shutdown = shutdown_rx.clone();
-    tokio::spawn(async move {
+    origin_rt.spawn(async move {
+        let Ok(origin_listener) = TcpListener::from_std(std_origin_listener) else {
+            return;
+        };
         loop {
             tokio::select! {
                 _ = origin_shutdown.changed() => break,
@@ -314,6 +335,11 @@ async fn run_end_to_end_http_benches(gateway_rt: &tokio::runtime::Runtime) -> Be
     let direct_stats = run_keepalive_load(origin_addr, &origin_req, 64, 1_000).await?;
     let auth_stats = run_keepalive_load(proxy_addr, &forward_auth_req, 64, 1_000).await?;
     let proxy_stats = run_keepalive_load(proxy_addr, &proxy_req, 64, 1_000).await?;
+    let nginx_stats = if with_nginx_docker {
+        Some(run_nginx_docker_baseline(origin_addr).await?)
+    } else {
+        None
+    };
 
     print_http_row(
         "Direct HTTP Origin (no proxy baseline)",
@@ -325,10 +351,13 @@ async fn run_end_to_end_http_benches(gateway_rt: &tokio::runtime::Runtime) -> Be
         &auth_stats,
         None,
     );
+    if let Some(ref ng_stats) = nginx_stats {
+        print_http_row("Bare Nginx 1.27 (`proxy_pass`, 0 checks)", ng_stats, None);
+    }
     print_http_row(
-        "SilkGate Full Streaming Reverse Proxy",
+        "SilkGate Reverse Proxy (pass + headers)",
         &proxy_stats,
-        Some(direct_stats.rps),
+        nginx_stats.as_ref().map(|ng| ng.rps),
     );
 
     if let Some(rss_kib) = read_linux_vm_rss_kib() {
@@ -486,14 +515,112 @@ fn print_micro_row(label: &str, iterations: u64, elapsed: Duration) {
     println!("{label:<47} {ns_per_op:>7.1} ns/op  ({mops:>6.2} M/s)");
 }
 
-fn print_http_row(label: &str, stats: &HttpBenchStats, baseline_rps: Option<f64>) {
-    let ratio_note = baseline_rps.map_or_else(String::new, |base| {
-        format!("  ({:.0}% of direct)", (stats.rps / base) * 100.0)
+fn print_http_row(label: &str, stats: &HttpBenchStats, nginx_rps: Option<f64>) {
+    let ratio_note = nginx_rps.map_or_else(String::new, |ng| {
+        format!("  ({:.0}% of bare Nginx)", (stats.rps / ng) * 100.0)
     });
     println!(
         "{label:<43} {:>9.0} req/s  p50={:>4} us  p99={:>5} us{ratio_note}",
         stats.rps, stats.p50_us, stats.p99_us
     );
+}
+
+struct DockerNginxGuard {
+    container_name: String,
+    conf_dir: std::path::PathBuf,
+}
+
+impl Drop for DockerNginxGuard {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["rm", "-f", &self.container_name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = fs::remove_dir_all(&self.conf_dir);
+    }
+}
+
+async fn run_nginx_docker_baseline(origin_addr: SocketAddr) -> BenchResult<HttpBenchStats> {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let nginx_port = probe.local_addr()?.port();
+    drop(probe);
+
+    let pid = std::process::id();
+    let conf_dir = env::temp_dir().join(format!("sg-bench-nginx-{pid}"));
+    let _ = fs::remove_dir_all(&conf_dir);
+    fs::create_dir_all(&conf_dir)?;
+    let conf_path = conf_dir.join("nginx.conf");
+    let nginx_conf = format!(
+        "\
+worker_processes 4;
+events {{
+    worker_connections 4096;
+}}
+http {{
+    access_log off;
+    sendfile on;
+    tcp_nodelay on;
+    keepalive_timeout 65;
+    keepalive_requests 100000;
+
+    upstream bench_origin {{
+        server {origin_addr};
+        keepalive 64;
+    }}
+
+    server {{
+        listen 127.0.0.1:{nginx_port};
+        location / {{
+            proxy_http_version 1.1;
+            proxy_set_header Connection \"\";
+            proxy_set_header Host $host;
+            proxy_pass http://bench_origin;
+        }}
+    }}
+}}
+"
+    );
+    fs::write(&conf_path, nginx_conf)?;
+
+    let container_name = format!("sg-bench-nginx-{pid}");
+    let _guard = DockerNginxGuard {
+        container_name: container_name.clone(),
+        conf_dir,
+    };
+
+    let mount_arg = format!("{}:/etc/nginx/nginx.conf:ro", conf_path.display());
+    let status = Command::new("docker")
+        .args([
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &container_name,
+            "--network",
+            "host",
+            "--cpuset-cpus=0-3",
+            "-v",
+            &mount_arg,
+            "nginx:1.27-alpine",
+        ])
+        .stdout(Stdio::null())
+        .status()?;
+    if !status.success() {
+        return Err("failed to launch nginx:1.27-alpine benchmark container".into());
+    }
+
+    let nginx_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), nginx_port);
+    for _ in 0..50 {
+        if TcpStream::connect(nginx_addr).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+
+    let nginx_req =
+        format!("GET /api/ping HTTP/1.1\r\nHost: {nginx_addr}\r\nConnection: keep-alive\r\n\r\n");
+    run_keepalive_load(nginx_addr, &nginx_req, 64, 1_000).await
 }
 
 fn encode_hex(bytes: &[u8]) -> String {

@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
@@ -53,11 +54,38 @@ impl From<&ServerConfig> for TransportCacheKey {
     }
 }
 
+const UPSTREAM_POOL_SHARDS: usize = 8;
+
 #[derive(Debug)]
 struct CachedTransport {
     key: TransportCacheKey,
     tls_config: Arc<RustlsClientConfig>,
-    client: Client<UpstreamConnector, Incoming>,
+    clients: [Client<UpstreamConnector, Incoming>; UPSTREAM_POOL_SHARDS],
+    next_shard: AtomicUsize,
+}
+
+impl CachedTransport {
+    fn build(key: TransportCacheKey, tls_config: Arc<RustlsClientConfig>) -> Self {
+        let clients = std::array::from_fn(|_| {
+            Client::builder(TokioExecutor::new())
+                .pool_max_idle_per_host(32)
+                .build(UpstreamConnector {
+                    tls_config: Arc::clone(&tls_config),
+                    override_sni: key.target_sni.clone(),
+                })
+        });
+        Self {
+            key,
+            tls_config,
+            clients,
+            next_shard: AtomicUsize::new(0),
+        }
+    }
+
+    fn pick_client(&self) -> Option<&Client<UpstreamConnector, Incoming>> {
+        let idx = self.next_shard.fetch_add(1, Ordering::Relaxed) % UPSTREAM_POOL_SHARDS;
+        self.clients.get(idx)
+    }
 }
 
 /// Pooled `Hyper 1.x` client forwarding verified traffic to `http://`, `https://`, or `unix://` origins
@@ -89,16 +117,9 @@ impl UpstreamClient {
                     .with_no_client_auth(),
             )
         });
-        let client = Client::builder(TokioExecutor::new()).build(UpstreamConnector {
-            tls_config: Arc::clone(&tls_config),
-            override_sni: None,
-        });
+        let initial = CachedTransport::build(default_key, tls_config);
         Self {
-            transport: Arc::new(ArcSwap::from_pointee(CachedTransport {
-                key: default_key,
-                tls_config,
-                client,
-            })),
+            transport: Arc::new(ArcSwap::from_pointee(initial)),
         }
     }
 
@@ -158,7 +179,13 @@ impl UpstreamClient {
             stamp_upstream_identity_headers(req.headers_mut(), identity);
         }
 
-        match active_transport.client.request(req).await {
+        let Some(pooled_client) = active_transport.pick_client() else {
+            return gateway_error_response(
+                StatusCode::BAD_GATEWAY,
+                "upstream transport pool unavailable",
+            );
+        };
+        match pooled_client.request(req).await {
             Ok(mut upstream_res) => {
                 sanitize_upstream_response_headers(upstream_res.headers_mut());
                 upstream_res.map(BodyExt::boxed)
@@ -187,15 +214,7 @@ impl UpstreamClient {
             desired_key.insecure_skip_verify,
         )
         .map_err(|_| ())?;
-        let client = Client::builder(TokioExecutor::new()).build(UpstreamConnector {
-            tls_config: Arc::clone(&tls_config),
-            override_sni: desired_key.target_sni.clone(),
-        });
-        let rebuilt = Arc::new(CachedTransport {
-            key: desired_key,
-            tls_config,
-            client,
-        });
+        let rebuilt = Arc::new(CachedTransport::build(desired_key, tls_config));
         self.transport.store(Arc::clone(&rebuilt));
         Ok(rebuilt)
     }
