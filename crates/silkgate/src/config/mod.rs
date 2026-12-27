@@ -1,0 +1,38 @@
+//! Configuration parsing, `MASTER_SECRET` persistence, and lock-free `ArcSwap` hot-reload store.
+
+pub(crate) mod atomic_fs;
+pub mod bot_feeds;
+pub mod challenge;
+pub mod gearbox;
+pub mod geoip;
+pub mod logging;
+pub mod raw_toml;
+pub mod routes;
+pub mod schema;
+pub mod secret;
+pub mod security;
+pub mod server;
+pub mod store;
+mod toml_patch;
+pub(crate) mod validate;
+
+pub use bot_feeds::{BUILTIN_OFFICIAL_BOT_FEEDS, RemoteBotFeedConfig};
+pub use challenge::ChallengePageConfig;
+pub use gearbox::GearboxConfig;
+pub use geoip::{AsnRuleMode, GeoIpConfig, GeoIpPolicyPatch};
+pub use logging::{EventLogMode, LoggingConfig, LoggingPolicyPatch};
+pub use raw_toml::{REDACTED_TOML_SECRET, TomlValidationSummary};
+pub use schema::{
+    AdminConfig, BotPolicyAction, BotsConfig, ConfigError, IpRuleMode, ProtectionMode,
+    ResolvedRoutePolicy, RouteGateLevel, RouteRule, SecurityConfig, ServerConfig, SilkGateConfig,
+    TlsConfig, UiLocale, parse_flexible_ip_net,
+};
+pub use secret::{MASTER_SECRET_LEN, MasterSecret};
+pub use security::{BYPASS_TOKEN_HEADER, MAX_BYPASS_TOKEN_LEN, MIN_BYPASS_TOKEN_LEN};
+pub use server::UpstreamTarget;
+pub use store::{AdminConfigPatch, ConfigStore};
+
+#[cfg(test)]
+mod tests_config;
+#[cfg(test)]
+mod tests_coverage;

@@ -1,0 +1,46 @@
+# SilkGate Drop-In All-in-One `silkgate-nginx` Compose Template
+# (`docker compose -f deploy/compose.nginx.yaml up -d`)
+#
+# Zero Nginx configuration edits & zero extra open ports required:
+#   1. Keep your existing `/etc/nginx/conf.d/*.conf`, SSL certificates, static files, and `proxy_pass` rules as-is.
+#   2. Run `docker compose -f deploy/compose.nginx.yaml logs` once on first boot to copy your `sgadmin`
+#      one-time random password and 18-character secret Web Admin sub-path (`/<random-path>/`).
+#   3. Open `http(s)://<your-domain>/<random-path>/` directly on port 80/443 — starts safely in `Observe (Dry-Run)`
+#      mode out-of-the-box so you can inspect real traffic before clicking `Enforce` in 1 click.
+#   4. Optional per-vhost/per-location opt-out: add `# silkgate: off` inside any `server {}` or `location {}` block.
+
+services:
+  web:
+    image: ghcr.io/basicblockai/silkgate-nginx:latest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.nginx
+      args:
+        NGINX_IMAGE: nginx:1.27-alpine
+    container_name: silkgate-nginx
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # Persists `silkgate.toml` (UI policy hot-reloads), `0600` `master.key`, `0600` `admin.cred`
+      # (`sgadmin` hash + random `/<path>/`), `telemetry.json`, and offline `.mmdb` databases:
+      - silkgate-data:/var/lib/silkgate
+      # Mount your existing standard Nginx configs, SSL certificates, or static files unchanged (even `:ro`):
+      # - ./conf.d:/etc/nginx/conf.d:ro
+      # - ./certs:/etc/letsencrypt:ro
+      # - ./html:/usr/share/nginx/html:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/silkgate", "nginx", "healthcheck"]
+      interval: 30s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+
+volumes:
+  silkgate-data:

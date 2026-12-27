@@ -1,0 +1,258 @@
+import { useState } from "preact/hooks";
+import type { RouteGateLevel, RouteRule } from "../api/client";
+import type { AdminLocaleMessages } from "../i18n/types";
+import { simulatePathResolution } from "../utils/inspector-helpers";
+import {
+  type QuickRouteTemplateId,
+  SDK_SCRIPT_SNIPPET,
+  hasAnyDynamicSigRoute,
+  hasRootExemptSpaConflict,
+  upsertQuickRouteTemplate,
+} from "../utils/policy-helpers";
+import { CopyButton, HelpTip, Icon } from "./Controls";
+import { SwitchToggle } from "./SwitchToggle";
+
+interface RoutesProps {
+  messages: AdminLocaleMessages;
+  routes: readonly RouteRule[];
+  exemptStaticAssets?: boolean;
+  onChange: (rules: readonly RouteRule[]) => void;
+}
+
+export function RoutesShieldCard({
+  messages,
+  routes,
+  exemptStaticAssets = true,
+  onChange,
+}: RoutesProps) {
+  const [path, setPath] = useState("");
+  const { pathSimulator: simulator, policyEditor: copy, ui } = messages;
+  const templates: Record<QuickRouteTemplateId, string> = {
+    api_shield: copy.tplApiShield,
+    webhook_exempt: copy.tplWebhookExempt,
+    app_exempt: copy.tplAppExempt,
+    feed_exempt: copy.tplFeedExempt,
+    auth_checkbox: copy.tplAuthCheckbox,
+  };
+  const levels = { silent: copy.levelSilent, checkbox: copy.levelCheckbox, exempt: copy.levelExempt };
+  const result = path.trim() ? simulatePathResolution(path, routes, exemptStaticAssets) : null;
+  const matched = result?.kind === "route" ? result.routeIndex : null;
+  const verdict = {
+    internal: simulator.matchedInternal,
+    rfc_protocol: simulator.matchedRfcProtocol,
+    static_asset: simulator.matchedStaticAsset,
+    default_silent: simulator.matchedDefaultSilent,
+    route: simulator.matchedRouteTemplate.replace("{index}", String((matched ?? 0) + 1)),
+  };
+
+  function update(index: number, patch: Partial<RouteRule>) {
+    const next = [...routes];
+    next[index] = { ...next[index], ...patch };
+    onChange(next);
+  }
+
+  function move(index: number, direction: number) {
+    const next = [...routes];
+    const target = index + direction;
+    next.splice(target, 0, ...next.splice(index, 1));
+    onChange(next);
+    requestAnimationFrame(() => {
+      const row = document.getElementById(`rule-${target}`);
+      row?.querySelector<HTMLButtonElement>(direction < 0 ? ".up:enabled" : ".down:enabled")?.focus();
+      if (!row?.contains(document.activeElement)) row?.querySelector("input")?.focus();
+    });
+  }
+
+  function add() {
+    onChange([{ pattern: "", level: "silent" }, ...routes]);
+    requestAnimationFrame(() => document.querySelector<HTMLInputElement>("#rule-0 input")?.focus());
+  }
+
+  return (
+    <section class="panel editor" id="routes" tabIndex={-1}>
+      <div class="between">
+        <h2>
+          <Icon name="route" size={19} />
+          {copy.routesTitle}
+        </h2>
+        <button type="button" class="btn" onClick={add}>
+          <Icon name="plus" />
+          {copy.addRouteButton}
+        </button>
+      </div>
+      <p>{copy.routesGuideSummary}</p>
+      {hasRootExemptSpaConflict(routes) && (
+        <div class="notice warn" role="status">
+          {copy.rootExemptSpaWarning}
+        </div>
+      )}
+      <div class="simulator">
+        <label for="simulation">
+          <Icon name="search" />
+          {simulator.title}
+        </label>
+        <input
+          type="text"
+          class="mono"
+          id="simulation"
+          value={path}
+          placeholder={simulator.inputPlaceholder}
+          spellcheck={false}
+          onInput={(event) => setPath(event.currentTarget.value)}
+        />
+        {result && (
+          <div class="tools verdict" role="status">
+            <strong>{verdict[result.kind]}</strong>
+            {matched !== null && <code>{result.matchedRule?.pattern}</code>}
+            <span class="badge badge-accent">{levels[result.level]}</span>
+            {matched !== null && result.matchedRule?.require_dynamic_sig && (
+              <span class="badge badge-warn">{simulator.badgeDynamicSig}</span>
+            )}
+            {matched !== null && !!result.matchedRule?.session_rpm && (
+              <span class="badge">
+                {simulator.badgeSessionRpm} {result.matchedRule.session_rpm}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+      <div class="tools templates">
+        <small>{copy.quickTemplatesLabel}</small>
+        {(Object.keys(templates) as QuickRouteTemplateId[]).map((id) => (
+          <button
+            key={id}
+            class="btn small"
+            type="button"
+            onClick={() => onChange(upsertQuickRouteTemplate(routes, id))}
+          >
+            {templates[id]}
+          </button>
+        ))}
+      </div>
+      <div class="rules">
+        <div class="rule-grid column-names">
+          <span>{copy.colRoutePattern}</span>
+          <span>
+            {copy.colRouteTier}
+            <HelpTip label={copy.colRouteTier} text={messages.help.routes.tier} />
+          </span>
+          <span>
+            {copy.colSessionRpm}
+            <HelpTip label={copy.colSessionRpm} text={messages.help.routes.sessionRpm} />
+          </span>
+          <span>
+            {copy.colDynamicSig}
+            <HelpTip label={copy.colDynamicSig} text={messages.help.routes.dynamicSig} />
+          </span>
+          <span>{copy.colRouteActions}</span>
+        </div>
+        {routes.map((rule, index) => {
+          const exempt = rule.level === "exempt";
+          return (
+            <div
+              key={index}
+              id={`rule-${index}`}
+              class="rule-grid"
+              data-match={index === matched}
+              aria-current={index === matched ? "true" : undefined}
+            >
+              <label class="pattern">
+                <span>{index + 1}</span>
+                <input
+                  class="mono"
+                  aria-label={copy.colRoutePattern}
+                  placeholder={copy.patternPlaceholder}
+                  value={rule.pattern}
+                  required
+                  pattern="/[^*]*\*?"
+                  title={ui.badPattern}
+                  spellcheck={false}
+                  onInput={(event) => update(index, { pattern: event.currentTarget.value })}
+                />
+              </label>
+              <select
+                aria-label={copy.colRouteTier}
+                value={rule.level}
+                onChange={(event) => {
+                  const level = event.currentTarget.value as RouteGateLevel;
+                  update(
+                    index,
+                    level === "exempt" ? { level, session_rpm: null, require_dynamic_sig: false } : { level },
+                  );
+                }}
+              >
+                <option value="silent">{levels.silent}</option>
+                <option value="checkbox">{levels.checkbox}</option>
+                <option value="exempt">{levels.exempt}</option>
+              </select>
+              <label class="rpm">
+                <span>{copy.colSessionRpm}</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="100000"
+                  disabled={exempt}
+                  value={rule.session_rpm ?? ""}
+                  aria-label={copy.colSessionRpm}
+                  placeholder={copy.sessionRpmUnlimitedPlaceholder}
+                  onInput={(event) =>
+                    update(index, {
+                      session_rpm: event.currentTarget.value === "" ? null : event.currentTarget.valueAsNumber,
+                    })
+                  }
+                />
+              </label>
+              <SwitchToggle
+                checked={!exempt && !!rule.require_dynamic_sig}
+                disabled={exempt}
+                label={copy.dynamicSigToggleLabel}
+                onChange={(enabled) => update(index, { require_dynamic_sig: enabled })}
+              />
+              <div class="tools">
+                <button
+                  type="button"
+                  class="icon-button up"
+                  title={copy.moveUp}
+                  aria-label={copy.moveUp}
+                  disabled={!index}
+                  onClick={() => move(index, -1)}
+                >
+                  <Icon name="up" />
+                </button>
+                <button
+                  type="button"
+                  class="icon-button down"
+                  title={copy.moveDown}
+                  aria-label={copy.moveDown}
+                  disabled={index === routes.length - 1}
+                  onClick={() => move(index, 1)}
+                >
+                  <Icon name="down" />
+                </button>
+                <button
+                  type="button"
+                  class="icon-button remove"
+                  title={copy.removeRoute}
+                  aria-label={copy.removeRoute}
+                  onClick={() => onChange(routes.filter((_, at) => at !== index))}
+                >
+                  <Icon name="trash" />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {hasAnyDynamicSigRoute(routes) && (
+        <div class="snippet">
+          <strong>{copy.routesSdkActiveTitle}</strong>
+          <p>{copy.routesSdkActiveDesc}</p>
+          <div class="between">
+            <code>{SDK_SCRIPT_SNIPPET}</code>
+            <CopyButton value={SDK_SCRIPT_SNIPPET} messages={messages} label={copy.copySdkButton} />
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

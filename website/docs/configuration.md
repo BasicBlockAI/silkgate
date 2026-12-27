@@ -1,0 +1,188 @@
+# Route Recipes and Settings
+
+Start in [Observe](/docs/onboarding). In **Policy Studio**, the visual builder and the `silkgate.toml` editor change the same file. Start with the routes below. You can look up the rest of the file when you need it.
+
+## Which rule wins?
+
+Read `[[routes]]` **from top to bottom and stop at the first match**. Put exemptions first, specific pages and APIs next, and `/*` last. If `/api/*` comes before `/api/webhook/*`, a Stripe callback matches the broad rule and never reaches its exemption.
+
+| `level` | What happens in Enforce | Use it for |
+| --- | --- | --- |
+| `exempt` | Skip the browser check for **everyone** on this path. Your app still authenticates the caller. | Payment callbacks, mobile clients, feeds |
+| `silent` | Check a new browser in the background. Ask for a click if needed. | Posts, homepages, browser APIs |
+| `checkbox` | Ask for one click if the visitor hasn't passed this stronger check. | Login or checkout **pages** |
+
+Use `pattern = "/login"` for a single page. `/api/mobile/*` includes `/api/mobile` and its children, such as `/api/mobile/orders`. A path without a matching rule gets `silent`.
+
+## Four recipes to copy
+
+Pick **one**. Edit the route list in your existing file. Keep the other sections and any exemptions you already need. Use your actual paths, remove duplicates and keep just one final `/*`. Test a matching and a neighboring path in **Route simulator**.
+
+### 1. Personal blog or documentation
+
+A feed reader can't click a checkbox. Let it fetch `/rss.xml` directly. Change that to `/feed.xml` if that's where you publish updates.
+
+```toml
+[[routes]]
+pattern = "/rss.xml"
+level = "exempt"
+
+[[routes]]
+pattern = "/*"
+level = "silent"
+```
+
+### 2. Streaming AI chat
+
+Each session can start 30 requests a minute in this example. A reply sent in 200 pieces still counts as one request. Keep the page that opens the chat protected so the browser gets its pass.
+
+```toml
+[[routes]]
+pattern = "/api/chat"
+level = "silent"
+session_rpm = 30
+
+[[routes]]
+pattern = "/*"
+level = "silent"
+```
+
+If the browser uses `fetch` and you need a fresh signature on every call, [install the SDK](/docs/api-shield) before adding `require_dynamic_sig = true` under `session_rpm`.
+
+### 3. Login, checkout and payment callbacks
+
+Ask for the click when a person **opens the page**, before they submit a form. The payment provider calls a different URL. Use the notification path from its dashboard and verify the signature in your backend.
+
+```toml
+[[routes]]
+pattern = "/api/webhook/*"
+level = "exempt"
+
+[[routes]]
+pattern = "/login"
+level = "checkbox"
+
+[[routes]]
+pattern = "/checkout"
+level = "checkbox"
+
+[[routes]]
+pattern = "/*"
+level = "silent"
+```
+
+### 4. Website, app and mini-program on one domain {#shared-api}
+
+If all three call `/api/orders`, a path rule applies to all three. Stay in Observe until your app supports separate paths or hosts. Changing a rule here doesn't rename your backend endpoints.
+
+Here the app and mini-program use `/api/mobile/orders`. The website calls `/api/web/orders` from a page with the [signing script](/docs/api-shield). Keep checking login tokens for both.
+
+```toml
+[[routes]]
+pattern = "/api/mobile/*"
+level = "exempt"
+
+[[routes]]
+pattern = "/api/webhook/*"
+level = "exempt"
+
+[[routes]]
+pattern = "/api/web/*"
+level = "silent"
+require_dynamic_sig = true
+session_rpm = 60
+
+[[routes]]
+pattern = "/*"
+level = "silent"
+```
+
+## Reading silkgate.toml
+
+Most sites can leave the settings below alone. A single pair of brackets, like `[server]`, starts a section. Edit that section in place. Double brackets, like `[[routes]]`, start a new item each time. A line beginning with `#` is a comment.
+
+The tables describe the Linux starter file. The installer uses `/var/lib/silkgate/data/` for its `./data/` paths. The standalone container listens on `0.0.0.0:8080` inside the container. The combined Nginx image keeps its configuration and data under `/var/lib/silkgate/`.
+
+### `[server]` and `[tls]` · Connections
+
+| Key | Starting value or purpose |
+| --- | --- |
+| `bind` | `127.0.0.1:8080` is the gateway’s address. |
+| `target` | `http://127.0.0.1:3000` is your app. Also accepts `https://` or `unix:///run/app.sock`. |
+| `unix_socket` | Optional local socket for incoming requests. |
+| `preserve_host` | `true` keeps the domain the visitor requested. |
+| `target_host` | Optional override for the domain sent to the app. Takes priority over `preserve_host`. |
+| `target_sni` | Optional server name for an HTTPS backend, for example when connecting by IP. |
+| `target_ca_cert_file` | Optional certificate authority file for a privately issued backend certificate. |
+| `target_insecure_skip_verify` | `false` keeps backend certificate checks on. |
+| `trusted_proxies` | `["127.0.0.1/32", "::1/128"]` trusts local proxies. Add only proxies you know. |
+| `real_ip_header` | Optional visitor IP header for a [trusted CDN](/docs/modes#cdn). |
+| `expose_identity_headers` | `false`. Turn on to send traffic type, session and available network details to the app in `X-Silkgate-*` headers. |
+
+Under `[tls]`, `cert_file` and `key_file` are both unset. Supply both for [direct HTTPS](/docs/#https). Leave them commented out when Nginx handles HTTPS.
+
+### `[admin]` · Web Console
+
+- `enabled = true` makes the console available under the secret path on the site port. `default_locale = "auto"` follows the browser. You can choose `en` or `zh-CN`.
+- `credentials_file` and `telemetry_file` default to `admin.cred` and `telemetry.json` beside the master key. They store the login details (password hash only) and recent activity, respectively.
+- `auth_token` gives scripts full admin access. `metrics_token` only reads metrics and recent events. Both are unset. Use separate random values, 24–256 printable ASCII characters without spaces.
+
+### `[security]` · Observe, browser passes and exceptions
+
+**Keep `protection_mode = "observe"` explicit during setup.** The starter files set it. If you write your own file and omit the setting, SilkGate uses `enforce`.
+
+| Key | Starting value and effect |
+| --- | --- |
+| `master_secret_file` | `./data/master.key`. Keep this private file across restarts so existing passes still work. |
+| `cookie_name` | `__sg_pass` is the browser cookie that remembers verification. |
+| `cookie_domain` | Unset. Only this host gets the cookie. Use a parent like `example.com` only for trusted subdomains. |
+| `cookie_ttl_secs` | `14400` (4 hours). Allowed range 60–604800 seconds. |
+| `spa_grace_secs` | `300` (5 minutes) of extra time for eligible calls from idle pages. Range 0–3600. |
+| `strict_ip_binding` | `false` lets phones change networks. `true` ties the pass to an IPv4 `/24` or IPv6 `/48` network. |
+| `verify_rate_limit_per_min` | `0` disables a shared network limit on browser verification. For individual API limits use `session_rpm`. |
+| `allow_ips` / `deny_ips` | Both `[]`. Allow or deny a specific address or range before route checks. A shared address affects everyone using it. |
+| `bypass_token` | Unset. For your own server jobs, use a random 24–256 character printable ASCII secret without spaces. Send it in `X-Silkgate-Bypass`. SilkGate removes the header before forwarding. Never embed it in a public app. |
+
+**Static files.** `exempt_static_assets = true` normally lets a page load common scripts, fonts and images under a plain `/*` without another check. This is for `GET` and `HEAD` subrequests. More specific rules or a quota or signature on `/*` take priority.
+
+A reverse proxy can check if a “file” actually returns HTML or JSON. ForwardAuth only sees the request, and the combined image can serve plain files directly. For paid images or dynamic file URLs, turn this option off and exempt only public folders such as `/assets/*`.
+
+### `[challenge]` · Help on the verification page
+
+Leave all three fields unset to omit extra contact or legal links from the card footer. Add `contact_email` for support, `legal_url` for your privacy page and optionally `legal_label` for its link text. Without a custom label, the browser's language determines the wording.
+
+### `[bots]` · Search and automated traffic
+
+Choose `allow`, `challenge` or `deny` separately for each category. [See how crawler names are checked](/docs/bots-and-geoip).
+
+| Keys | Defaults |
+| --- | --- |
+| `seo_engines`, `ai_search` | `allow` for verified search engines and AI search. |
+| `social_previews`, `social_preview_rpm` | `allow`, 12 link previews per network per minute. |
+| `ai_coding`, `ai_coding_rpm` | `challenge`. If allowed, 10 requests per network per minute. |
+| `ai_training`, `spoofed_bots` | `deny` for recognized training crawlers and failed identity checks. |
+| `emit_content_signals` | `false`. Optionally announce your choices in a `Content-Signal` response header. |
+| `verified_bot_cidrs` | `[]`. Only add verified crawler address ranges. |
+| `auto_sync_official_feeds` | `false`. Enable to fetch official address lists. |
+| `feed_refresh_secs` | `43200` (12 hours), range 300–604800 seconds. |
+| `feeds_cache_file` | `./data/bot-feeds-cache.json` keeps downloaded lists locally. |
+
+Optional `[[bots.remote_feeds]]` entries start empty. Each needs a `name` and `url`. Set `target` to the intended crawler, such as `googlebot`. The default `verified_bots` applies to all supported verified identities, so only use sources you trust for that scope.
+
+### `[geoip]` · Where requests come from
+
+- `asn_db_file` uses `./data/silkgate-asn.mmdb` to identify the network operator. `country_db_file` uses `./data/silkgate-country.mmdb` for the country. Missing files skip those lookups.
+- `escalate_datacenter_asn = true` can ask new cloud visitors for one click after the network database is installed.
+- `escalate_asns` and `deny_asns` both start as `[]`. The first adds networks for click verification. The second blocks entire networks in Enforce.
+
+### `[gearbox]` · Busy servers
+
+This experimental feature starts with `enabled = false` and `sensitivity = "balanced"`. Other choices are `relaxed` and `strict`. Consider enabling it if new visitor spikes repeatedly coincide with slow responses or server errors.
+
+### `[logging]` · Keeping an event history
+
+`event_log = "off"` leaves the console's recent activity available. Use `stdout` for container logs or `file` for one JSON event per line. The default `file` is `./data/events.jsonl`. At `max_file_size_mb = 10` (10 MiB, configurable from 1 to 100), the service keeps the previous file as `.1`.
+
+### `[[routes]]` · Optional controls
+
+Each rule needs `pattern` and `level`. For `silent` and `checkbox`, `session_rpm` allows 1–100000 requests per session per minute on that rule. Omit it for no quota. `require_dynamic_sig` defaults to `false`. Leave both fields out of `exempt` rules.

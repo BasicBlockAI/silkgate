@@ -1,0 +1,293 @@
+export type BotPolicyAction = "allow" | "challenge" | "deny";
+export type BotCategoryField = "seo_engines" | "ai_search" | "ai_coding" | "ai_training";
+export type RouteGateLevel = "exempt" | "silent" | "checkbox";
+export type AsnRuleMode = "clear" | "escalate" | "deny";
+export type IpRuleMode = "clear" | "allow" | "deny";
+export type ProtectionMode = "enforce" | "observe";
+export type GearboxSensitivity = "relaxed" | "balanced" | "strict";
+export type GearboxGear = "normal" | "escalated";
+export type RemoteFeedTarget =
+  | "oai_search_bot"
+  | "perplexity_bot"
+  | "duck_duck_bot"
+  | "googlebot"
+  | "bingbot"
+  | "applebot"
+  | "verified_bots";
+
+export interface RemoteBotFeedConfig {
+  readonly name: string;
+  readonly url: string;
+  readonly target: RemoteFeedTarget;
+}
+
+export interface BotFeedsStatusView {
+  readonly configured_feeds: number;
+  readonly synced_prefixes: number;
+  readonly last_sync_unix: number;
+  readonly last_error: string | null;
+}
+
+export interface GearboxConfig {
+  readonly enabled: boolean;
+  readonly sensitivity: GearboxSensitivity;
+}
+
+export interface GearboxTelemetrySnapshot {
+  readonly enabled: boolean;
+  readonly active_gear: GearboxGear;
+  readonly origin_stress_pct: number;
+  readonly baseline_latency_ms: number;
+  readonly fast_latency_ms: number;
+  readonly fast_error_rate_bps: number;
+  readonly auto_escalations_total: number;
+}
+
+export interface CrawlerBucketCounts {
+  readonly allowed: number;
+  readonly challenged: number;
+  readonly denied: number;
+}
+
+export interface RouteTelemetryItem {
+  readonly path: string;
+  readonly hits: number;
+  readonly avg_latency_ms: number;
+  readonly max_latency_ms: number;
+}
+
+export interface AsnTelemetryItem {
+  readonly asn: number;
+  readonly as_org: string;
+  readonly country: string;
+  readonly is_datacenter: boolean;
+  readonly allowed: number;
+  readonly challenged: number;
+  readonly denied: number;
+}
+
+export interface MetricsSnapshot {
+  readonly event_logs_dropped_total?: number;
+  readonly cumulative_since_unix?: number;
+  readonly human_passed_total: number;
+  readonly exempt_passed_total: number;
+  readonly silent_challenges_issued: number;
+  readonly checkbox_challenges_issued: number;
+  readonly silent_challenges_solved: number;
+  readonly checkbox_challenges_solved: number;
+  readonly challenges_escalated: number;
+  readonly datacenter_escalations_total: number;
+  readonly challenges_rejected: number;
+  readonly cookie_exports_blocked: number;
+  readonly replays_or_pools_blocked: number;
+  readonly dynamic_sigs_blocked: number;
+  readonly session_rate_limited_total: number;
+  readonly upstream_errors_total: number;
+  readonly recent_60s_passed: number;
+  readonly recent_60s_intercepted: number;
+  readonly verified_seo: CrawlerBucketCounts;
+  readonly social_preview: CrawlerBucketCounts;
+  readonly ai_search: CrawlerBucketCounts;
+  readonly ai_coding: CrawlerBucketCounts;
+  readonly ai_training: CrawlerBucketCounts;
+  readonly spoofed_seo: CrawlerBucketCounts;
+  readonly top_routes: readonly RouteTelemetryItem[];
+  readonly top_asns: readonly AsnTelemetryItem[];
+  readonly gearbox: GearboxTelemetrySnapshot;
+}
+
+export interface RouteRule {
+  readonly pattern: string;
+  readonly level: RouteGateLevel;
+  readonly session_rpm?: number | null;
+  readonly require_dynamic_sig?: boolean;
+}
+
+export interface BotsConfig {
+  readonly seo_engines: BotPolicyAction;
+  readonly social_previews: BotPolicyAction;
+  readonly social_preview_rpm: number;
+  readonly ai_search: BotPolicyAction;
+  readonly ai_coding: BotPolicyAction;
+  readonly ai_coding_rpm: number;
+  readonly ai_training: BotPolicyAction;
+  readonly spoofed_bots: BotPolicyAction;
+  readonly emit_content_signals?: boolean;
+  readonly verified_bot_cidrs: readonly string[];
+  readonly auto_sync_official_feeds: boolean;
+  readonly feed_refresh_secs: number;
+  readonly feeds_cache_file?: string;
+  readonly remote_feeds: readonly RemoteBotFeedConfig[];
+}
+
+export interface ChallengePageConfig {
+  readonly contact_email?: string | null;
+  readonly legal_url?: string | null;
+  readonly legal_label?: string | null;
+}
+
+export interface SecurityConfig {
+  readonly protection_mode: ProtectionMode;
+  readonly bypass_token_configured?: boolean;
+  readonly cookie_name: string;
+  readonly cookie_domain: string | null;
+  readonly cookie_ttl_secs: number;
+  readonly spa_grace_secs: number;
+  readonly strict_ip_binding: boolean;
+  readonly exempt_static_assets?: boolean;
+  readonly verify_rate_limit_per_min: number;
+  readonly allow_ips: readonly string[];
+  readonly deny_ips: readonly string[];
+}
+
+export interface GeoIpView {
+  readonly asn_db_file: string;
+  readonly country_db_file: string;
+  readonly asn_db_loaded: boolean;
+  readonly country_db_loaded: boolean;
+  readonly escalate_datacenter_asn: boolean;
+  readonly escalate_asns: readonly number[];
+  readonly deny_asns: readonly number[];
+}
+
+export interface GeoIpPolicyPatch {
+  readonly escalate_datacenter_asn: boolean;
+  readonly escalate_asns: readonly number[];
+  readonly deny_asns: readonly number[];
+}
+
+export interface TopologyDiagnosticsView {
+  readonly untrusted_private_proxy_hits: number;
+  readonly untrusted_private_proxy_ip: string | null;
+  readonly untrusted_cdn_suspected: boolean;
+  readonly untrusted_cdn_hits: number;
+  readonly untrusted_cdn_sample_ip: string | null;
+  readonly missing_forwarded_proto_hits: number;
+  readonly trusted_proxies: readonly string[];
+}
+
+export type EventLogMode = "off" | "file" | "stdout";
+
+export interface LoggingPolicyPatch {
+  readonly event_log: EventLogMode;
+  readonly max_file_size_mb: number;
+}
+
+export interface LoggingView extends LoggingPolicyPatch {
+  readonly file: string;
+}
+
+export const DEFAULT_LOGGING: LoggingView = {
+  event_log: "off",
+  file: "./data/events.jsonl",
+  max_file_size_mb: 10,
+};
+
+export interface AdminConfigResponse {
+  readonly proxy_bind: string;
+  readonly upstream_target: string;
+  readonly expose_identity_headers: boolean;
+  readonly default_locale: string;
+  readonly auth_required: boolean;
+  readonly admin_username: string;
+  readonly admin_entry_path: string | null;
+  readonly security: SecurityConfig;
+  readonly challenge: ChallengePageConfig;
+  readonly bots: BotsConfig;
+  readonly bot_feeds_status: BotFeedsStatusView;
+  readonly geoip: GeoIpView;
+  readonly diagnostics?: TopologyDiagnosticsView;
+  readonly logging?: LoggingView;
+  readonly gearbox: GearboxConfig;
+  readonly routes: readonly RouteRule[];
+}
+
+export interface AdminConfigPatch {
+  readonly protection_mode?: ProtectionMode;
+  readonly bypass_token?: string;
+  readonly logging?: LoggingPolicyPatch;
+  readonly expose_identity_headers?: boolean;
+  readonly cookie_ttl_secs?: number;
+  readonly cookie_domain?: string;
+  readonly strict_ip_binding?: boolean;
+  readonly exempt_static_assets?: boolean;
+  readonly verify_rate_limit_per_min?: number;
+  readonly allow_ips?: readonly string[];
+  readonly deny_ips?: readonly string[];
+  readonly challenge?: ChallengePageConfig;
+  readonly bots?: BotsConfig;
+  readonly geoip?: GeoIpPolicyPatch;
+  readonly gearbox?: GearboxConfig;
+  readonly routes?: readonly RouteRule[];
+}
+
+export interface InterceptRecord {
+  readonly id: number;
+  readonly timestamp_unix: number;
+  readonly client_ip: string;
+  readonly asn: number | null;
+  readonly as_org: string;
+  readonly country: string;
+  readonly is_datacenter: boolean;
+  readonly method: string;
+  readonly path: string;
+  readonly user_agent: string;
+  readonly category: string;
+  readonly reason: string;
+  readonly action: string;
+  readonly verify_detail?: string | null;
+}
+
+export interface TomlValidationSummary {
+  readonly upstream_target: string;
+  readonly protection_mode: ProtectionMode;
+  readonly routes_count: number;
+  readonly dynamic_sig_routes_count: number;
+  readonly allow_ips_count: number;
+  readonly deny_ips_count: number;
+}
+
+export interface RawTomlReadResponse {
+  readonly toml: string;
+  readonly backing_path: string | null;
+}
+
+export interface RawTomlValidateResponse {
+  readonly valid: boolean;
+  readonly summary?: TomlValidationSummary;
+  readonly error?: string;
+}
+
+export interface RawTomlApplyResponse {
+  readonly config: AdminConfigResponse;
+  readonly toml: string;
+}
+
+export type AdminAuthMode = "none" | "credentials" | "credentials_or_bearer";
+
+export interface AdminSessionStatus {
+  readonly authenticated: boolean;
+  readonly auth_required: boolean;
+  readonly username: string;
+  readonly auth_mode: AdminAuthMode;
+  readonly entry_path: string | null;
+}
+
+export interface BotPolicyConflict {
+  readonly field: BotCategoryField;
+  readonly gateway_action: BotPolicyAction;
+  readonly robots_action: BotPolicyAction;
+  readonly source_hint: string;
+}
+
+export interface OriginAgentDiscoveryReport {
+  readonly discovered_files: readonly string[];
+  readonly missing_exempt_routes: readonly string[];
+  readonly bot_conflicts: readonly BotPolicyConflict[];
+  readonly content_signal_preview: string;
+}
+
+export interface AdminLoginResponse {
+  readonly authenticated: boolean;
+  readonly username: string;
+}

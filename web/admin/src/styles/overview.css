@@ -1,0 +1,151 @@
+.health-strip, .insights {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space);
+}
+.health {
+  display: flex;
+  flex-direction: column;
+  padding: 18px var(--inset);
+  container-type: inline-size;
+}
+.health h2 { font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+.health .symbol {
+  width: 31px;
+  height: 31px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+.health.human .symbol { color: var(--ok); background: var(--ok-bg); }
+.health.defense .symbol { color: var(--err); background: var(--err-bg); }
+.health small { font-size: 12px; }
+.reading { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin: 12px 0 14px; }
+.reading strong { font-size: 35px; font-weight: 650; letter-spacing: -.04em; line-height: 1.15; }
+.trend { width: 32%; height: 38px; flex-shrink: 1; color: var(--primary); }
+.human .trend { color: var(--ok-dot); }
+.defense .trend { color: var(--err-dot); }
+.breakdown {
+  display: grid;
+  grid-template-columns: 1.16fr 1fr;
+  gap: 7px 18px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  margin-top: auto;
+  font-size: 12.5px;
+}
+.breakdown div, .breakdown dt { display: flex; align-items: center; gap: 6px; }
+.breakdown div { justify-content: space-between; flex-wrap: wrap; row-gap: 0; }
+.breakdown dt { color: var(--muted); }
+.breakdown dd { font-weight: 600; }
+.traffic .breakdown { grid-template-columns: 1fr 1fr; border: 0; margin-top: 0; }
+.meter { display: flex; overflow: hidden; border-radius: 5px; height: 7px; background: var(--surface-alt); }
+.pulse-bar { margin-top: auto; height: 9px; }
+.meter i { transition: width .25s; }
+.health .pass, .meter .pass { background: var(--ok-dot); }
+.health .check, .meter .check { background: var(--warn-dot); }
+.meter .deny { background: var(--err-dot); }
+.insights { grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr); }
+.insights .panel { container-type: inline-size; }
+.insights table { width: 100%; border-collapse: collapse; text-align: right; font-size: 13px; }
+.insights :is(th,td) { font-weight: 500; padding: 0 9px; height: 48px; border-top: 1px solid var(--border); }
+.insights thead th, .column-names {
+  height: 36px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+  background: color-mix(in srgb, var(--bg) 80%, var(--surface));
+}
+.insights tr > :first-child { text-align: left; padding-left: var(--inset); }
+.insights tr > :last-child { padding-right: var(--inset); }
+.insights tbody tr:hover { background: var(--bg); }
+.insights tbody tr:last-child :is(th,td) { height: 52px; padding-bottom: 4px; }
+.crawler tr > :nth-child(2) { text-align: left; }
+.crawler tr > :last-child { width: 20%; }
+.crawler tbody th > span { display: flex; align-items: center; gap: 10px; }
+.crawler tbody th svg { color: var(--muted); }
+.crawler td { font-weight: 600; color: var(--muted); }
+.crawler td.ok { color: var(--ok); }
+.crawler td.warn { color: var(--warn); }
+.crawler td.err { color: var(--err); }
+.intelligence { display: flex; flex-direction: column; }
+.intelligence .panel-head { border-bottom: 1px solid var(--border); }
+.intelligence .seg-btn { font-size: 13px; padding: 5px 12px; }
+#intel { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); max-height: 343px; overflow: auto; }
+#intel table { align-self: start; table-layout: fixed; }
+#intel th:first-child { width: 45%; }
+#intel thead th { border-top: 0; }
+.empty { display: flex; align-items: center; justify-content: center; text-align: center; flex-direction: column; gap: 7px; min-height: 126px; padding: 24px; color: var(--muted); }
+.map.empty { padding: 18px; gap: 4px; min-height: 307px; }
+.empty strong { font-size: 15px; font-weight: 600; color: var(--fg); }
+.geoip-tools { justify-content: center; margin-top: 9px; }
+.geoip-tools .command { padding-block: 0; }
+.network-map { width: min(88%, 320px); height: 122px; color: color-mix(in srgb, var(--accent) 32%, var(--border)); margin-bottom: 10px; }
+.network-rows { align-self: start; }
+.network { display: grid; gap: 7px 12px; grid-template-columns: 1fr auto; align-items: center; padding: 14px var(--inset); font-size: 13px; }
+.network + .network { border-top: 1px solid var(--border); }
+.network strong { font-weight: 600; }
+.network small, .network .badge { margin-left: 6px; }
+.network .tools { grid-area: 1 / 2 / 3; gap: 5px; justify-content: end; }
+.network-counts { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 12px; }
+@container (max-width: 320px) {
+  .health .symbol { width: 25px; height: 25px; }
+  .health .between { gap: 6px; }
+  .health .badge { font-size: 11px; padding: 3px 6px; }
+  .breakdown { font-size: 12px; gap: 5px 12px; }
+  .health h2 { font-size: 13px; gap: 6px; }
+}
+@container (max-width: 590px) {
+  .insights :is(th, td) { padding-inline: 5px; font-size: 12px; }
+  .crawler tr > :last-child { width: 16%; }
+  .crawler tbody th > span { gap: 5px; }
+}
+@container (max-width: 485px) {
+  .map.empty:has(.geoip-tools) .network-map { height: 78px; margin-bottom: 4px; }
+  .network { display: flex; flex-wrap: wrap; justify-content: space-between; }
+  .crawler tbody th svg { display: none; }
+  .crawler table tr > :last-child { width: 13%; }
+  .crawler table .badge { padding: 2px 6px; font-size: 11px; }
+  #intel th:first-child { width: 33%; }
+}
+@container (max-width: 440px) {
+  .crawler table, .crawler :is(thead,tbody) { display: block; }
+  .crawler table tr {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) repeat(3, minmax(0, .45fr));
+    align-items: center;
+    padding: 9px var(--inset);
+    gap: 4px;
+    border-top: 1px solid var(--border);
+  }
+  .crawler table tr > :is(th,td):nth-child(n) { width: auto; height: auto; padding: 0; border: 0; }
+  .crawler table tr > :nth-child(2) { grid-row: 2; }
+  .crawler table tbody tr > :last-child { grid-area: 2 / 2 / 3 / 5; }
+  .crawler table thead tr > :is(:nth-child(2), :last-child) { display: none; }
+  .crawler table thead tr { background: var(--bg); }
+  .intelligence .seg-btn { font-size: 12px; padding-inline: 7px; }
+}
+@container (max-width: 345px) {
+  .intelligence .seg-btn svg { display: none; }
+  .insights .panel-head { padding-inline: 10px; }
+  .crawler h2 { gap: 4px; font-size: 14px; }
+  .crawler .text-button { font-size: 12px; }
+}
+@media (max-width: 1060px) {
+  .insights { grid-template-columns: minmax(0, 1fr); }
+  .health { padding: 14px; }
+}
+@media (max-width: 890px) {
+  .health-strip { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .health.traffic { grid-column: 1 / -1; }
+  .reading { margin: 10px 0; }
+  .reading strong { font-size: 30px; }
+}
+@media (max-width: 639px) {
+  .health-strip { grid-template-columns: minmax(0,1fr); }
+  .health .breakdown { padding-top: 9px; }
+  .health .reading { margin: 6px 0 10px; min-height: 34px; }
+  .health .trend { height: 30px; }
+}

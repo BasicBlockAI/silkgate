@@ -1,0 +1,169 @@
+import type {
+  AdminConfigPatch,
+  AdminConfigResponse,
+  AdminLoginResponse,
+  AdminSessionStatus,
+  AsnRuleMode,
+  InterceptRecord,
+  IpRuleMode,
+  MetricsSnapshot,
+  OriginAgentDiscoveryReport,
+  RawTomlApplyResponse,
+  RawTomlReadResponse,
+  RawTomlValidateResponse,
+} from "./types";
+
+export * from "./types";
+
+export class UnauthorizedError extends Error {}
+
+export class LoginRateLimitedError extends Error {
+  readonly retryAfterSecs: number;
+
+  constructor(retryAfterSecs: number) {
+    super(`admin_login_rate_limited (${retryAfterSecs}s)`);
+    this.retryAfterSecs = retryAfterSecs;
+  }
+}
+
+const TOKEN_STORAGE_KEY = "sg_admin_bearer";
+
+export function getSavedAdminToken(): string {
+  try {
+    return sessionStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveAdminToken(token: string): void {
+  try {
+    const trimmed = token.trim();
+    if (trimmed) {
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, trimmed);
+    } else {
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+function resolveRelativeApiPath(endpoint: string): string {
+  const clean = endpoint.replace(/^\/+/, "");
+  return `./${clean}`;
+}
+
+async function apiFetch<T>(path: string, token: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers || {});
+  headers.set("accept", "application/json");
+  headers.set("x-silkgate-admin", "1");
+  if (init?.body) {
+    headers.set("content-type", "application/json");
+  }
+  if (token) {
+    headers.set("authorization", `Bearer ${token}`);
+  }
+  const res = await fetch(resolveRelativeApiPath(path), {
+    ...init,
+    credentials: "same-origin",
+    headers,
+  });
+  if (res.status === 429) {
+    let retrySecs = Number(res.headers.get("retry-after") || "60") || 60;
+    try {
+      const rateJson = (await res.json()) as { readonly retry_after_secs?: number };
+      if (typeof rateJson?.retry_after_secs === "number" && rateJson.retry_after_secs > 0) {
+        retrySecs = rateJson.retry_after_secs;
+      }
+    } catch {
+      // Fall back to Retry-After header.
+    }
+    throw new LoginRateLimitedError(retrySecs);
+  }
+  if (!res.ok) {
+    let serverDetail = "";
+    try {
+      const errJson = (await res.json()) as { readonly error?: string };
+      if (errJson && typeof errJson.error === "string") {
+        serverDetail = errJson.error;
+      }
+    } catch {
+      // Fall back to HTTP status string when error body is not JSON.
+    }
+    if (res.status === 401 && !(path === "api/auth/password" && serverDetail === "invalid_current_password")) {
+      throw new UnauthorizedError();
+    }
+    throw new Error(serverDetail || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+export const adminApi = {
+  fetchSession: (token = "") => apiFetch<AdminSessionStatus>("api/auth/session", token),
+  login: (username: string, password: string) =>
+    apiFetch<AdminLoginResponse>("api/auth/login", "", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+  changePassword: (token: string, currentPassword: string, newPassword: string) =>
+    apiFetch<{ readonly updated: boolean; readonly username: string }>("api/auth/password", token, {
+      method: "POST",
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
+  logout: () =>
+    apiFetch<{ readonly authenticated: boolean }>("api/auth/logout", "", {
+      method: "POST",
+    }),
+  fetchMetrics: (token: string) => apiFetch<MetricsSnapshot>("api/metrics", token),
+  resetMetrics: (token: string) =>
+    apiFetch<MetricsSnapshot>("api/metrics/reset", token, {
+      method: "POST",
+    }),
+  fetchConfig: (token: string) => apiFetch<AdminConfigResponse>("api/config", token),
+  fetchIntercepts: (token: string) =>
+    apiFetch<{ readonly items: readonly InterceptRecord[] }>("api/intercepts", token),
+  updateConfig: (token: string, patch: AdminConfigPatch) =>
+    apiFetch<AdminConfigResponse>("api/config", token, {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }),
+  allowlistPath: (token: string, pattern: string) =>
+    apiFetch<AdminConfigResponse>("api/routes/allowlist", token, {
+      method: "POST",
+      body: JSON.stringify({ pattern }),
+    }),
+  updateGeoIp: (token: string) =>
+    apiFetch<AdminConfigResponse>("api/geoip/update", token, {
+      method: "POST",
+    }),
+  setAsnRule: (token: string, asn: number, mode: AsnRuleMode) =>
+    apiFetch<AdminConfigResponse>("api/geoip/asn-rule", token, {
+      method: "POST",
+      body: JSON.stringify({ asn, mode }),
+    }),
+  setIpRule: (token: string, ip: string, mode: IpRuleMode) =>
+    apiFetch<AdminConfigResponse>("api/security/ip-rule", token, {
+      method: "POST",
+      body: JSON.stringify({ ip, mode }),
+    }),
+  syncBotFeeds: (token: string) =>
+    apiFetch<AdminConfigResponse>("api/bots/feeds/sync", token, {
+      method: "POST",
+    }),
+  discoverOrigin: (token: string) =>
+    apiFetch<OriginAgentDiscoveryReport>("api/bots/discover-origin", token, {
+      method: "POST",
+    }),
+  fetchRawToml: (token: string) => apiFetch<RawTomlReadResponse>("api/config/toml", token),
+  validateRawToml: (token: string, toml: string) =>
+    apiFetch<RawTomlValidateResponse>("api/config/validate", token, {
+      method: "POST",
+      body: JSON.stringify({ toml }),
+    }),
+  applyRawToml: (token: string, toml: string) =>
+    apiFetch<RawTomlApplyResponse>("api/config/toml", token, {
+      method: "PUT",
+      body: JSON.stringify({ toml }),
+    }),
+};

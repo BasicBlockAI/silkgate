@@ -1,0 +1,51 @@
+# SilkGate Official Docker Compose Template (`docker compose -f deploy/compose.yaml up -d`)
+#
+# Recommended Traffic Integration Modes:
+#   1. Reverse-Proxy Chain (Single Site, Recommended):
+#      Point your existing host/container Nginx or Caddy `proxy_pass` to `http://127.0.0.1:8080`
+#      and set `SILKGATE_TARGET` below to your upstream application (e.g. `http://app:3000`).
+#   2. Sidecar ForwardAuth (1 Instance Protects N Sites / Traefik / Caddy / Nginx):
+#      Generate the proxy snippet via `docker compose exec silkgate silkgate init --nginx`
+#      (or `--caddy` / `--traefik`) and route auth subrequests to `http://127.0.0.1:8080/__silkgate/auth`.
+
+services:
+  silkgate:
+    image: ghcr.io/basicblockai/silkgate:latest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: silkgate
+    restart: unless-stopped
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      # Bind proxy to host loopback when chained behind host Nginx/Caddy, or "8080:8080" when exposed directly
+      # (Web Admin is mounted automatically on this same port under the secret random sub-path printed on first boot):
+      - "127.0.0.1:8080:8080"
+    environment:
+      SILKGATE_TARGET: "${SILKGATE_TARGET:-http://host.docker.internal:3000}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # Persists Web Admin policy saves (`/etc/silkgate/silkgate.toml`) across container recreation:
+      - silkgate-config:/etc/silkgate
+      # Persists 0600 `master.key` (zero-drop restarts), 0600 `admin.cred` (`sgadmin` salted hash + random sub-path), `.mmdb`, and feeds:
+      - silkgate-data:/var/lib/silkgate/data
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/silkgate", "healthcheck", "--config", "/etc/silkgate/silkgate.toml"]
+      interval: 30s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+
+volumes:
+  silkgate-config:
+  silkgate-data:

@@ -1,0 +1,38 @@
+.diagnostics-stack { display: grid; gap: 10px; margin-bottom: var(--space); }
+.diag-card {
+  --tone: var(--accent);
+  --tint: var(--accent-bg);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 12px 14px var(--inset);
+  background: color-mix(in srgb, var(--tint) 34%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--tone) 24%, var(--border));
+  border-radius: 12px;
+}
+.diag-card[data-severity="warn"] { --tone: var(--warn); --tint: var(--warn-bg); }
+.diag-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px; margin-bottom: 5px; }
+.diag-heading h2 { color: var(--tone); font-size: 14px; letter-spacing: normal; }
+.diag-heading svg { color: inherit; }
+.diag-heading .badge { padding: 2px 8px; }
+.diag-content p { color: var(--fg-secondary); }
+.diag-content p + p { margin-top: 3px; }
+.diag-content code {
+  display: inline-block;
+  max-width: 100%;
+  margin-inline-start: 6px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--fg);
+  background: var(--surface-alt);
+}
+.diag-card > .icon-button { align-self: start; width: 36px; margin-top: -6px; }
+@media (max-width: 900px) {
+  .diag-card { grid-template-columns: minmax(0, 1fr) auto; gap: 12px 4px; padding: 14px; }
+  .diag-content { grid-area: 1 / 1 / 2 / -1; }
+  .diag-heading { padding-inline-end: 34px; }
+  .diag-card > .icon-button { grid-area: 1 / 2; margin-right: -7px; }
+  .diag-card > :is(.btn, .btn-primary) { grid-column: 1 / -1; justify-self: start; }
+  .diag-content code { display: block; margin: 6px 0 0; width: fit-content; }
+}

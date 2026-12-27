@@ -1,0 +1,13 @@
+import "./tests/policy.mjs";
+import "./tests/inspector.mjs";
+import "./tests/locales.mjs";
+import "./tests/visitor.mjs";
+import "./tests/api.mjs";
+import "./tests/draft.mjs";
+import "./tests/contrast.mjs";
+import "./tests/validation.mjs";
+import "./tests/utilities.mjs";
+import "./tests/components.mjs";
+import "./tests/checkbox.mjs";
+import "./tests/studio.mjs";
+import "./tests/gateway.mjs";

@@ -1,0 +1,272 @@
+//! Comment-preserving `toml_edit` document patcher for Web Admin visual policy updates.
+
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
+
+use super::schema::BotsConfig;
+use super::store::AdminConfigPatch;
+use crate::core::cookie::canonicalize_cookie_domain;
+
+pub(super) fn set_table_item(table: &mut Table, key: &str, new_item: Item) {
+    if let Some(existing) = table.get_mut(key) {
+        *existing = new_item;
+    } else {
+        table.insert(key, new_item);
+    }
+}
+
+fn set_or_remove_optional_str(table: &mut Table, key: &str, raw_value: Option<&str>) {
+    match raw_value
+        .map(str::trim)
+        .filter(|candidate| !candidate.is_empty())
+    {
+        Some(non_empty) => set_table_item(table, key, value(non_empty)),
+        None => {
+            table.remove(key);
+        }
+    }
+}
+
+fn with_section_table(document: &mut DocumentMut, section: &str, update: impl FnOnce(&mut Table)) {
+    let converted = match document.get(section) {
+        Some(Item::Table(_)) => None,
+        Some(Item::Value(toml_edit::Value::InlineTable(inline))) => {
+            Some(inline.clone().into_table())
+        }
+        _ => Some(Table::new()),
+    };
+    if let Some(new_table) = converted {
+        document.insert(section, Item::Table(new_table));
+    }
+    if let Some(Item::Table(table)) = document.get_mut(section) {
+        update(table);
+    }
+}
+
+pub(super) fn apply_patch_to_document(document: &mut DocumentMut, patch: &AdminConfigPatch) {
+    if let Some(expose_headers) = patch.expose_identity_headers {
+        with_section_table(document, "server", |server_table| {
+            set_table_item(
+                server_table,
+                "expose_identity_headers",
+                value(expose_headers),
+            );
+        });
+    }
+
+    if patch.protection_mode.is_some()
+        || patch.cookie_ttl_secs.is_some()
+        || patch.cookie_domain.is_some()
+        || patch.strict_ip_binding.is_some()
+        || patch.exempt_static_assets.is_some()
+        || patch.verify_rate_limit_per_min.is_some()
+        || patch.bypass_token.is_some()
+        || patch.allow_ips.is_some()
+        || patch.deny_ips.is_some()
+    {
+        with_section_table(document, "security", |security_table| {
+            apply_security_patch(security_table, patch);
+        });
+    }
+
+    if let Some(challenge) = &patch.challenge {
+        with_section_table(document, "challenge", |challenge_table| {
+            set_or_remove_optional_str(
+                challenge_table,
+                "contact_email",
+                challenge.contact_email.as_deref(),
+            );
+            set_or_remove_optional_str(
+                challenge_table,
+                "legal_url",
+                challenge.legal_url.as_deref(),
+            );
+            set_or_remove_optional_str(
+                challenge_table,
+                "legal_label",
+                challenge.legal_label.as_deref(),
+            );
+        });
+    }
+
+    if let Some(bots) = &patch.bots {
+        with_section_table(document, "bots", |bots_table| {
+            apply_bots_patch(bots_table, bots);
+        });
+    }
+
+    if let Some(geoip) = &patch.geoip {
+        with_section_table(document, "geoip", |geoip_table| {
+            set_table_item(
+                geoip_table,
+                "escalate_datacenter_asn",
+                value(geoip.escalate_datacenter_asn),
+            );
+            let mut escalate_array = Array::new();
+            for &asn in &geoip.escalate_asns {
+                escalate_array.push(i64::from(asn));
+            }
+            set_table_item(geoip_table, "escalate_asns", value(escalate_array));
+
+            let mut deny_array = Array::new();
+            for &asn in &geoip.deny_asns {
+                deny_array.push(i64::from(asn));
+            }
+            set_table_item(geoip_table, "deny_asns", value(deny_array));
+        });
+    }
+
+    if let Some(gearbox) = &patch.gearbox {
+        with_section_table(document, "gearbox", |gearbox_table| {
+            set_table_item(gearbox_table, "enabled", value(gearbox.enabled));
+            set_table_item(
+                gearbox_table,
+                "sensitivity",
+                value(gearbox.sensitivity.as_str()),
+            );
+        });
+    }
+
+    if let Some(logging) = &patch.logging {
+        with_section_table(document, "logging", |logging_table| {
+            set_table_item(
+                logging_table,
+                "event_log",
+                value(logging.event_log.as_str()),
+            );
+            set_table_item(
+                logging_table,
+                "max_file_size_mb",
+                value(i64::from(logging.max_file_size_mb)),
+            );
+        });
+    }
+
+    if let Some(routes) = &patch.routes {
+        let mut array = ArrayOfTables::new();
+        for rule in routes {
+            let mut route_table = Table::new();
+            route_table.insert("pattern", value(rule.pattern.as_str()));
+            route_table.insert("level", value(rule.level.as_str()));
+            if let Some(rpm) = rule.session_rpm {
+                route_table.insert("session_rpm", value(i64::from(rpm)));
+            }
+            if rule.require_dynamic_sig {
+                route_table.insert("require_dynamic_sig", value(true));
+            }
+            array.push(route_table);
+        }
+        document.insert("routes", Item::ArrayOfTables(array));
+    }
+}
+
+fn apply_security_patch(security_table: &mut Table, patch: &AdminConfigPatch) {
+    if let Some(mode) = patch.protection_mode {
+        set_table_item(security_table, "protection_mode", value(mode.as_str()));
+    }
+    if let Some(ttl) = patch.cookie_ttl_secs {
+        set_table_item(security_table, "cookie_ttl_secs", value(i64::from(ttl)));
+    }
+    if let Some(raw_domain) = &patch.cookie_domain {
+        let trimmed = raw_domain.trim();
+        if trimmed.is_empty() {
+            security_table.remove("cookie_domain");
+        } else {
+            let stored = canonicalize_cookie_domain(trimmed).unwrap_or_else(|_| trimmed.to_owned());
+            set_table_item(security_table, "cookie_domain", value(stored));
+        }
+    }
+    if let Some(strict) = patch.strict_ip_binding {
+        set_table_item(security_table, "strict_ip_binding", value(strict));
+    }
+    if let Some(exempt_static) = patch.exempt_static_assets {
+        set_table_item(security_table, "exempt_static_assets", value(exempt_static));
+    }
+    if let Some(rpm) = patch.verify_rate_limit_per_min {
+        set_table_item(
+            security_table,
+            "verify_rate_limit_per_min",
+            value(i64::from(rpm)),
+        );
+    }
+    if let Some(raw_bypass) = &patch.bypass_token {
+        set_or_remove_optional_str(security_table, "bypass_token", Some(raw_bypass.as_str()));
+    }
+    if let Some(allow_ips) = &patch.allow_ips {
+        let mut array = Array::new();
+        for item in allow_ips {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                array.push(trimmed);
+            }
+        }
+        set_table_item(security_table, "allow_ips", value(array));
+    }
+    if let Some(deny_ips) = &patch.deny_ips {
+        let mut array = Array::new();
+        for item in deny_ips {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                array.push(trimmed);
+            }
+        }
+        set_table_item(security_table, "deny_ips", value(array));
+    }
+}
+
+fn apply_bots_patch(bots_table: &mut Table, bots: &BotsConfig) {
+    set_table_item(bots_table, "seo_engines", value(bots.seo_engines.as_str()));
+    set_table_item(
+        bots_table,
+        "social_previews",
+        value(bots.social_previews.as_str()),
+    );
+    set_table_item(
+        bots_table,
+        "social_preview_rpm",
+        value(i64::from(bots.social_preview_rpm)),
+    );
+    set_table_item(bots_table, "ai_search", value(bots.ai_search.as_str()));
+    set_table_item(bots_table, "ai_coding", value(bots.ai_coding.as_str()));
+    set_table_item(
+        bots_table,
+        "ai_coding_rpm",
+        value(i64::from(bots.ai_coding_rpm)),
+    );
+    set_table_item(bots_table, "ai_training", value(bots.ai_training.as_str()));
+    set_table_item(
+        bots_table,
+        "spoofed_bots",
+        value(bots.spoofed_bots.as_str()),
+    );
+    let mut cidrs = Array::new();
+    for network in &bots.verified_bot_cidrs {
+        cidrs.push(network.to_string());
+    }
+    set_table_item(bots_table, "verified_bot_cidrs", value(cidrs));
+    set_table_item(
+        bots_table,
+        "auto_sync_official_feeds",
+        value(bots.auto_sync_official_feeds),
+    );
+    set_table_item(
+        bots_table,
+        "emit_content_signals",
+        value(bots.emit_content_signals),
+    );
+    set_table_item(
+        bots_table,
+        "feed_refresh_secs",
+        value(i64::from(bots.feed_refresh_secs)),
+    );
+    if !bots.remote_feeds.is_empty() || bots_table.contains_key("remote_feeds") {
+        let mut feeds_array = ArrayOfTables::new();
+        for feed in &bots.remote_feeds {
+            let mut feed_table = Table::new();
+            feed_table.insert("name", value(feed.name.as_str()));
+            feed_table.insert("url", value(feed.url.as_str()));
+            feed_table.insert("target", value(feed.target.as_str()));
+            feeds_array.push(feed_table);
+        }
+        bots_table.insert("remote_feeds", Item::ArrayOfTables(feeds_array));
+    }
+}

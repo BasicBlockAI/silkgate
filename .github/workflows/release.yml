@@ -1,0 +1,273 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Pre-Release Gate (cargo xtask verify)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 & pnpm
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install frontend & documentation dependencies and build site
+        run: |
+          corepack enable
+          pnpm --dir web/admin install --frozen-lockfile
+          npm --prefix website ci --no-audit --no-fund
+          npm --prefix website run build
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run full verification suite
+        run: cargo xtask verify
+
+  linux-binaries:
+    name: Static Linux Binary (${{ matrix.arch_slug }})
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            arch_slug: linux-x86_64
+            oci_arch: amd64
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            arch_slug: linux-arm64
+            oci_arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install musl, binutils, & CMake build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools binutils cmake perl
+
+      - name: Setup Rust toolchain & musl target
+        uses: dtolnay/rust-toolchain@master
+        with:
+          targets: wasm32-unknown-unknown,${{ matrix.target }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build hardened WASM probe, embedded UI/Challenge assets, & scrubbed static musl release binary
+        run: |
+          corepack enable
+          pnpm --dir web/admin install --frozen-lockfile
+          RUSTFLAGS="-C target-feature=+crt-static" cargo xtask release --target "${{ matrix.target }}"
+
+      - name: Smoke-test static binary & package release archive
+        run: |
+          BIN_PATH="target/${{ matrix.target }}/release/silkgate"
+          "${BIN_PATH}" --version
+          "${BIN_PATH}" check --config deploy/silkgate.example.toml
+
+          ARCHIVE="silkgate-${{ matrix.arch_slug }}.tar.gz"
+          STAGE_DIR="$(mktemp -d)"
+          install -m 0755 "${BIN_PATH}" "${STAGE_DIR}/silkgate"
+          install -m 0644 deploy/silkgate.example.toml "${STAGE_DIR}/silkgate.example.toml"
+          install -m 0644 deploy/silkgate.service "${STAGE_DIR}/silkgate.service"
+          install -m 0644 LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md README.md README.zh-CN.md "${STAGE_DIR}/"
+          tar -C "${STAGE_DIR}" --owner=0 --group=0 -czf "${ARCHIVE}" \
+            silkgate silkgate.example.toml silkgate.service LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md README.md README.zh-CN.md
+          sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
+
+          mkdir -p "oci-bin/linux-${{ matrix.oci_arch }}"
+          install -m 0755 "${BIN_PATH}" "oci-bin/linux-${{ matrix.oci_arch }}/silkgate"
+
+      - name: Upload release archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.arch_slug }}
+          path: |
+            silkgate-${{ matrix.arch_slug }}.tar.gz
+            silkgate-${{ matrix.arch_slug }}.tar.gz.sha256
+          if-no-files-found: error
+
+      - name: Upload verified static musl binary for OCI packaging
+        uses: actions/upload-artifact@v4
+        with:
+          name: oci-bin-${{ matrix.oci_arch }}
+          path: oci-bin/
+          if-no-files-found: error
+
+  container-images:
+    name: Multi-Arch Containers (GHCR silkgate & silkgate-nginx)
+    needs: linux-binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download verified amd64 & arm64 static musl binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: oci-bin-*
+          path: oci-bin
+          merge-multiple: true
+
+      - name: Verify prebuilt static binaries & prepare fast multi-arch packaging Dockerfiles
+        run: |
+          chmod 0755 oci-bin/linux-amd64/silkgate oci-bin/linux-arm64/silkgate
+          ./oci-bin/linux-amd64/silkgate --version
+
+          cat > Dockerfile.release <<'EOF'
+          FROM alpine:3.21
+          ARG TARGETARCH
+          COPY oci-bin/linux-${TARGETARCH}/silkgate /usr/local/bin/silkgate
+          COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/licenses/silkgate/
+          RUN apk add --no-cache ca-certificates libcap && \
+              setcap 'cap_net_bind_service=+ep' /usr/local/bin/silkgate && \
+              apk del libcap && \
+              addgroup -g 1000 -S silkgate && \
+              adduser -u 1000 -S -G silkgate -h /var/lib/silkgate silkgate && \
+              mkdir -p /var/lib/silkgate/data /etc/silkgate && \
+              chown -R 1000:1000 /var/lib/silkgate /etc/silkgate
+          COPY --chown=1000:1000 deploy/silkgate.container.toml /etc/silkgate/silkgate.toml
+          WORKDIR /var/lib/silkgate
+          VOLUME ["/var/lib/silkgate/data"]
+          USER 1000:1000
+          EXPOSE 8080
+          HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+              CMD ["/usr/local/bin/silkgate", "healthcheck", "--config", "/etc/silkgate/silkgate.toml"]
+          ENTRYPOINT ["/usr/local/bin/silkgate"]
+          CMD ["serve", "--config", "/etc/silkgate/silkgate.toml"]
+          EOF
+
+          cat > Dockerfile.nginx.release <<'EOF'
+          ARG NGINX_IMAGE=nginx:1.27-alpine
+          FROM ${NGINX_IMAGE}
+          ARG TARGETARCH
+          COPY oci-bin/linux-${TARGETARCH}/silkgate /usr/local/bin/silkgate
+          COPY --chmod=0755 deploy/nginx-entrypoint.sh /usr/local/bin/silkgate-nginx-entrypoint.sh
+          COPY --chmod=0755 deploy/nginx-cli-shim.sh /usr/local/bin/nginx
+          COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/licenses/silkgate/
+          RUN mkdir -p /var/lib/silkgate /run/silkgate
+          VOLUME ["/var/lib/silkgate"]
+          EXPOSE 80 443
+          STOPSIGNAL SIGQUIT
+          HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+              CMD ["/usr/local/bin/silkgate", "nginx", "healthcheck"]
+          ENTRYPOINT ["/usr/local/bin/silkgate-nginx-entrypoint.sh"]
+          CMD ["nginx", "-g", "daemon off;"]
+          EOF
+
+      - name: Set up QEMU & Docker Buildx
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute channel-isolated OCI tags for standalone `silkgate`
+        id: meta_core
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+
+      - name: Build and push rootless UID 1000 `silkgate` image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta_core.outputs.tags }}
+          labels: ${{ steps.meta_core.outputs.labels }}
+
+      - name: Compute channel-isolated OCI tags for drop-in `silkgate-nginx`
+        id: meta_nginx
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}-nginx
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+
+      - name: Build and push drop-in `silkgate-nginx` image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.nginx.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta_nginx.outputs.tags }}
+          labels: ${{ steps.meta_nginx.outputs.labels }}
+
+  github-release:
+    name: Publish GitHub Release
+    needs: [linux-binaries, container-images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release binary archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Assemble & verify SHA256SUMS
+        run: |
+          cd dist
+          cat silkgate-linux-x86_64.tar.gz.sha256 silkgate-linux-arm64.tar.gz.sha256 > SHA256SUMS
+          sha256sum --check SHA256SUMS
+
+      - name: Create GitHub Release (pre-release channel isolated)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: SilkGate ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: |
+            dist/silkgate-linux-x86_64.tar.gz
+            dist/silkgate-linux-arm64.tar.gz
+            dist/SHA256SUMS

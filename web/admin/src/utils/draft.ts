@@ -1,0 +1,120 @@
+import type {
+  AdminConfigPatch,
+  AdminConfigResponse,
+  BotsConfig,
+  ProtectionMode,
+  RouteRule,
+} from "../api/client";
+import {
+  type AdvancedPolicyDraft,
+  createAdvancedPolicyDraft,
+  isValidBypassToken,
+  isValidLogSize,
+  parseAsnCsvInput,
+  splitIpCsvInput,
+} from "./policy-helpers";
+import {
+  validateContactEmailInput,
+  validateCookieDomainInput,
+  validateIpCidrListInput,
+  validateLegalUrlInput,
+} from "./field-validators";
+
+export interface PolicyDraft {
+  mode: ProtectionMode;
+  routes: readonly RouteRule[];
+  bots: BotsConfig;
+  advanced: AdvancedPolicyDraft;
+}
+
+export function createDraft(config: AdminConfigResponse): PolicyDraft {
+  return {
+    mode: config.security.protection_mode,
+    routes: config.routes,
+    bots: config.bots,
+    advanced: createAdvancedPolicyDraft(config),
+  };
+}
+
+export function advancedInputErrors(config: AdminConfigResponse, draft: AdvancedPolicyDraft) {
+  // An existing gateway may allow wider deny ranges. Only validate fields being edited.
+  const saved = createAdvancedPolicyDraft(config);
+  return {
+    cookieDomain: draft.cookieDomain !== saved.cookieDomain ? validateCookieDomainInput(draft.cookieDomain) : null,
+    contactEmail: draft.contactEmail !== saved.contactEmail ? validateContactEmailInput(draft.contactEmail) : null,
+    legalUrl: draft.legalUrl !== saved.legalUrl ? validateLegalUrlInput(draft.legalUrl) : null,
+    allowIps: draft.allowIpsInput !== saved.allowIpsInput ? validateIpCidrListInput(draft.allowIpsInput, "allow") : null,
+    denyIps: draft.denyIpsInput !== saved.denyIpsInput ? validateIpCidrListInput(draft.denyIpsInput, "deny") : null,
+  } as const;
+}
+
+export type AdvancedInputErrors = ReturnType<typeof advancedInputErrors>;
+
+function toPatch(config: AdminConfigResponse, { mode, routes, bots, advanced }: PolicyDraft): AdminConfigPatch | null {
+  const escalate = parseAsnCsvInput(advanced.escalateAsnsInput);
+  const deny = parseAsnCsvInput(advanced.denyAsnsInput);
+  const { event_log, max_file_size_mb } = advanced.logging;
+  if (!escalate || !deny || !isValidLogSize(max_file_size_mb)) return null;
+
+  let bypassToken: string | undefined;
+  if (advanced.bypassTokenMode === "set") {
+    bypassToken = advanced.bypassTokenInput.trim();
+    if (!isValidBypassToken(bypassToken)) return null;
+  } else if (advanced.bypassTokenMode === "clear" && config.security.bypass_token_configured) {
+    bypassToken = "";
+  }
+
+  return {
+    ...(bypassToken !== undefined && { bypass_token: bypassToken }),
+    logging: { event_log, max_file_size_mb },
+    protection_mode: mode,
+    expose_identity_headers: advanced.exposeIdentityHeaders,
+    cookie_ttl_secs: advanced.cookieTtl,
+    cookie_domain: advanced.cookieDomain.trim(),
+    strict_ip_binding: advanced.strictIp,
+    exempt_static_assets: advanced.exemptStaticAssets,
+    verify_rate_limit_per_min: advanced.verifyRpm,
+    allow_ips: splitIpCsvInput(advanced.allowIpsInput),
+    deny_ips: splitIpCsvInput(advanced.denyIpsInput),
+    challenge: {
+      contact_email: advanced.contactEmail.trim(),
+      legal_url: advanced.legalUrl.trim(),
+      legal_label: advanced.legalLabel.trim(),
+    },
+    bots: bots
+      ? {
+          ...bots,
+          emit_content_signals: Boolean(bots.emit_content_signals),
+        }
+      : bots,
+    geoip: {
+      escalate_datacenter_asn: advanced.escalateDatacenterAsn,
+      escalate_asns: escalate,
+      deny_asns: deny,
+    },
+    gearbox: advanced.gearbox,
+    routes: routes.map((rule) => ({
+      pattern: rule.pattern.trim(),
+      level: rule.level,
+      session_rpm: rule.session_rpm ?? null,
+      require_dynamic_sig: rule.require_dynamic_sig ?? false,
+    })),
+  };
+}
+
+/** Compare the actual payloads so reverting an edit also removes it from the write. */
+export function changedPolicy(
+  config: AdminConfigResponse,
+  draft: PolicyDraft,
+  errors = advancedInputErrors(config, draft.advanced),
+): AdminConfigPatch | null {
+  if (Object.values(errors).some(Boolean)) return null;
+  const baseline = toPatch(config, createDraft(config));
+  const edited = toPatch(config, draft);
+  if (!baseline || !edited) return null;
+  return Object.fromEntries(
+    Object.entries(edited).filter(
+      ([field, value]) => JSON.stringify(baseline[field as keyof AdminConfigPatch]) !== JSON.stringify(value),
+    ),
+  );
+}

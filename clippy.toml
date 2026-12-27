@@ -1,0 +1,6 @@
+# Anti-extreme guardrails: catch genuinely egregious spaghetti without forcing artificial splits
+cognitive-complexity-threshold = 30
+too-many-lines-threshold = 140
+too-many-arguments-threshold = 7
+max-fn-params-bools = 3
+type-complexity-threshold = 350

@@ -1,0 +1,297 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { act, flush, mount } from "./dom.mjs";
+import { LOCALES, messages, studio } from "./fixtures.mjs";
+import { loadTsModule } from "./loader.mjs";
+
+const { PolicyEditorPanel } = loadTsModule("../src/components/PolicyEditorPanel.tsx");
+const { TomlStudioCard } = loadTsModule("../src/components/TomlStudioCard.tsx");
+const { adminApi, UnauthorizedError } = loadTsModule("../src/api/client.ts");
+const source = Array.from({ length: 30 }, (_, index) => "# " + index).join("\n");
+const copy = messages.tomlStudio;
+
+async function openToml(context, options = {}) {
+  context.mock.method(adminApi, "fetchRawToml", async () => ({ toml: source }));
+  const root = mount(context, TomlStudioCard, { ...studio, ...options });
+  await flush();
+  return root;
+}
+
+describe("TOML editor", () => {
+  it("locates the parser's full line and keeps the raw diagnostic behind localized guidance", async (context) => {
+    const error = "TOML error at line 12, column 5: invalid cookie_domain";
+    context.mock.method(adminApi, "validateRawToml", async () => ({ valid: false, error }));
+    const chinese = LOCALES["zh-CN"];
+    const root = await openToml(context, { messages: chinese });
+    const editor = root.find(".toml");
+    assert.equal(root.find("kbd").textContent, chinese.ui.shortcut);
+    await act(() => editor.input(source + "\n"));
+    await act(() => root.button(chinese.tomlStudio.validateButton).click());
+    await flush();
+    assert.ok(root.find(".notice").textContent.includes(chinese.errors.cookieDomain));
+    assert.equal(root.find(".notice code").textContent, error);
+    assert.ok(root.button(chinese.tomlStudio.applyButton).disabled);
+    root.button("定位到第 12 行").click();
+    assert.equal(document.activeElement, editor);
+    assert.equal(editor.value.slice(...editor.selection), "# 11");
+    assert.deepEqual(editor.scroll, { top: 130, left: 0, behavior: "smooth" });
+    await act(() => editor.input(source));
+    assert.equal(root.querySelector(".notice"), null);
+  });
+
+  it("shows an unrecognized error without a jump and lets the operator reset the draft", async (context) => {
+    context.mock.method(adminApi, "validateRawToml", async () => { throw new Error("syntax diagnostic"); });
+    const root = await openToml(context);
+    await act(() => root.find(".toml").input("invalid"));
+    await act(() => root.button(copy.validateButton).click());
+    await flush();
+    assert.equal(root.find(".notice code").textContent, "syntax diagnostic");
+    assert.equal(root.find(".notice").querySelector("button"), null);
+    await act(() => root.button(copy.reloadFromActiveButton).click());
+    assert.equal(root.find(".toml").value, source);
+  });
+
+  it("displays validation totals and applies the latest edit once on the save shortcut", async (context) => {
+    const summary = {
+      upstream_target: "http://example.org", protection_mode: "observe", routes_count: 7,
+      dynamic_sig_routes_count: 1, allow_ips_count: 3, deny_ips_count: 6,
+    };
+    context.mock.method(adminApi, "validateRawToml", async () => ({ valid: true, summary }));
+    const apply = context.mock.method(adminApi, "applyRawToml", async (token, toml) => ({ config: {}, toml }));
+    const root = await openToml(context);
+    await act(() => root.find(".toml").input("updated"));
+    await act(() => root.button(copy.validateButton).click());
+    await flush();
+    assert.ok(root.find(".notice").textContent.includes(summary.upstream_target));
+    await act(() => {
+      window.emit("keydown", { key: "s", ctrlKey: true, repeat: true });
+      window.emit("keydown", { key: "S", metaKey: true });
+    });
+    await flush();
+    assert.deepEqual(apply.mock.calls.map((call) => call.arguments), [["", "updated"]]);
+    assert.ok(root.button(copy.applyButton).disabled);
+  });
+
+  it("offers a line jump on direct apply errors and respects reduced motion", async (context) => {
+    context.mock.method(adminApi, "applyRawToml", async () => { throw new Error("at line 1"); });
+    const root = await openToml(context, { write: (operation) => operation().catch(() => false) });
+    window.matchMedia = () => ({ matches: true });
+    const editor = root.find(".toml");
+    await act(() => editor.input("bad"));
+    await act(() => root.button(copy.applyButton).click());
+    await flush();
+    root.button("Jump to line 1").click();
+    assert.deepEqual(editor.selection, [0, 3]);
+    assert.equal(editor.scroll.behavior, "instant");
+  });
+
+  it("handles a failed initial read and treats an expired session separately on retry", async (context) => {
+    const expired = context.mock.fn();
+    const errors = [new Error("offline"), new UnauthorizedError()];
+    context.mock.method(adminApi, "fetchRawToml", async () => { throw errors.shift(); });
+    const root = mount(context, TomlStudioCard, { ...studio, expired });
+    await flush();
+    await act(() => root.button(messages.ui.retry).click());
+    await flush();
+    assert.equal(expired.mock.callCount(), 1);
+  });
+});
+
+describe("Visual policy form", () => {
+  it("opens a closed invalid textarea, focuses it and submits only corrected newline entries", async (context) => {
+    const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
+    const root = mount(context, PolicyEditorPanel, studio);
+    const [, deny] = root.querySelectorAll("textarea");
+    await act(() => deny.input("127.0.0.7"));
+    assert.equal(deny.getAttribute("aria-invalid"), "true");
+    assert.equal(deny.nextSibling.textContent, messages.errors.loopback);
+    assert.ok(deny.getAttribute("aria-describedby").includes(deny.nextSibling.id));
+    await act(() => window.emit("keydown", { key: "s", ctrlKey: true }));
+    assert.equal(update.mock.callCount(), 0);
+    assert.equal(deny.closest("details").open, true);
+    assert.equal(document.activeElement, deny);
+    assert.equal(deny.scrolled.block, "center");
+    await act(() => deny.input("192.0.2.0/24\n2001:db8::/32"));
+    assert.equal(deny.getAttribute("aria-invalid"), "false");
+    await act(() => root.button(messages.policyEditor.saveHotReload).click());
+    assert.deepEqual(update.mock.calls[0].arguments[1], { deny_ips: ["192.0.2.0/24", "2001:db8::/32"] });
+  });
+
+  it("shows inline feedback for each optional text field and removes it on discard", async (context) => {
+    const root = mount(context, PolicyEditorPanel, studio);
+    for (const [placeholder, invalid, issue] of [
+      ["cookieDomainPlaceholder", "localhost", "cookieDomain"],
+      ["contactEmailPlaceholder", "ops@", "contactEmail"],
+      ["legalUrlPlaceholder", "//invalid", "legalUrl"],
+      ["ipListPlaceholder", "invalid", "invalidIp"],
+    ]) {
+      const field = root.find('[placeholder="' + messages.policyEditor[placeholder] + '"]');
+      await act(() => field.input(invalid));
+      assert.equal(field.nextSibling.textContent, messages.errors[issue]);
+      await act(() => root.button(messages.policyEditor.discardChanges).click());
+      assert.equal(root.querySelector(".dock"), null);
+      assert.equal(field.getAttribute("aria-invalid"), "false");
+    }
+  });
+
+  it("keeps advanced edits in the same draft when logging and gearbox options change", async (context) => {
+    const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
+    const root = mount(context, PolicyEditorPanel, studio);
+    const advanced = root.find("#advanced");
+    const [logging, sensitivity] = advanced.querySelectorAll("select");
+    await act(() => {
+      logging.value = "file";
+      logging.emit("change");
+    });
+    await act(() => advanced.querySelectorAll(".switch").at(-1).click());
+    assert.ok(!sensitivity.disabled);
+    await act(() => {
+      sensitivity.value = "strict";
+      sensitivity.emit("change");
+    });
+    await act(() => window.emit("keydown", { key: "s", metaKey: true }));
+    assert.deepEqual(update.mock.calls[0].arguments[1], {
+      logging: { event_log: "file", max_file_size_mb: 10 },
+      gearbox: { enabled: true, sensitivity: "strict" },
+    });
+  });
+
+  it("moves between studio tabs by keyboard, including wraparound and Home/End", async (context) => {
+    context.mock.method(adminApi, "fetchRawToml", async () => ({ toml: source }));
+    const root = mount(context, PolicyEditorPanel, studio);
+    const visual = root.find("#studio-visual");
+    const raw = root.find("#studio-toml");
+    for (const [tab, key, destination] of [
+      [visual, "ArrowLeft", raw], [raw, "ArrowRight", visual], [visual, "End", raw], [raw, "Home", visual],
+    ]) {
+      await act(() => tab.emit("keydown", { key }));
+      assert.equal(document.activeElement, destination);
+      assert.equal(destination.getAttribute("aria-selected"), "true");
+    }
+    assert.equal(visual.emit("keydown", { key: "ArrowRight", altKey: true }).defaultPrevented, undefined);
+    assert.equal(visual.emit("keydown", { key: "Escape" }).defaultPrevented, undefined);
+  });
+});
+
+describe("Advanced setting interactions", () => {
+  it("submits numbers, switches, ASN rules and the legal label as typed values", async (context) => {
+    const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
+    const root = mount(context, PolicyEditorPanel, studio);
+    const [network, identity, , , footer] = root.find("#advanced").querySelectorAll("details");
+    const [escalate, deny] = network.querySelectorAll("input");
+    await act(() => escalate.input("AS24940"));
+    await act(() => deny.input("bad"));
+    assert.equal(deny.nextSibling.textContent, messages.statusBanner.invalidAsnFormat);
+    await act(() => deny.input("14061"));
+    await act(() => network.find(".switch").click());
+    const numericInputs = identity.querySelectorAll('[type="number"]');
+    for (const [index, value] of [600, 15, 40, 25].entries()) {
+      await act(() => numericInputs[index].input(String(value)));
+    }
+    for (const toggle of identity.querySelectorAll(".switch")) await act(() => toggle.click());
+    await act(() => footer.querySelectorAll("input").at(-1).input("Privacy"));
+    await act(() => root.button(messages.policyEditor.saveHotReload).click());
+    const patch = update.mock.calls[0].arguments[1];
+    assert.equal(patch.cookie_ttl_secs, 600);
+    assert.equal(patch.verify_rate_limit_per_min, 15);
+    assert.equal(patch.bots.social_preview_rpm, 40);
+    assert.equal(patch.bots.ai_coding_rpm, 25);
+    assert.equal(patch.strict_ip_binding, true);
+    assert.equal(patch.exempt_static_assets, false);
+    assert.equal(patch.expose_identity_headers, true);
+    assert.equal(patch.challenge.legal_label, "Privacy");
+    assert.deepEqual(patch.geoip, { escalate_datacenter_asn: false, escalate_asns: [24940], deny_asns: [14061] });
+  });
+
+  it("moves focus on a crawler shortcut and edits a preset before saving", async (context) => {
+    const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
+    const root = mount(context, PolicyEditorPanel, studio);
+    await root.update({ ...studio, crawlerJump: 1 });
+    assert.equal(document.activeElement.id, "crawlers");
+    const preset = root.find(".presets").querySelectorAll(".choice")[1];
+    assert.ok(preset.textContent.includes(messages.policyEditor.presetSeoOnlyTitle));
+    await act(() => preset.click());
+    await act(() => root.find("#protection").querySelectorAll(".choice")[1].click());
+    await act(() => root.button(messages.policyEditor.saveHotReload).click());
+    const patch = update.mock.calls[0].arguments[1];
+    assert.equal(patch.bots.ai_search, "deny");
+    assert.equal(patch.protection_mode, "observe");
+  });
+
+  it("reminds operators to exempt non-browser callers before switching to Enforce and inserts the App template at the top", async (context) => {
+    const observeConfig = {
+      ...studio.config,
+      security: { ...studio.config.security, protection_mode: "observe" },
+    };
+    const root = mount(context, PolicyEditorPanel, { ...studio, config: observeConfig });
+    assert.equal(root.find("#protection").querySelector(".notice"), null);
+    await act(() => root.find("#protection").querySelectorAll(".choice")[0].click());
+    assert.equal(
+      root.find("#protection .notice").textContent,
+      messages.policyEditor.enforceNonBrowserHint,
+    );
+
+    await root.update(studio);
+    assert.equal(
+      root.find("#protection .notice").textContent,
+      messages.policyEditor.enforceNonBrowserHint,
+    );
+    await act(() => root.button(messages.policyEditor.tplAppExempt).click());
+    assert.equal(root.find("#protection").querySelector(".notice"), null);
+    assert.equal(root.find("#rule-0 input").value, "/api/mobile/*");
+  });
+
+  it("scans origin agent readiness, exempts discovered files, aligns robots.txt conflicts and enables Content-Signal", async (context) => {
+    const discover = context.mock.method(adminApi, "discoverOrigin", async () => ({
+      discovered_files: ["/robots.txt", "/llms.txt", "/sitemap.xml"],
+      missing_exempt_routes: ["/llms.txt", "/docs/intro.md"],
+      bot_conflicts: [
+        {
+          field: "ai_coding",
+          gateway_action: "challenge",
+          robots_action: "allow",
+          source_hint: "User-agent: ChatGPT-User",
+        },
+      ],
+      content_signal_preview: "search=yes, ai-input=yes, ai-train=no",
+    }));
+    const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
+    const crawlerConfig = {
+      ...studio.config,
+      bots: {
+        ...studio.config.bots,
+        seo_engines: "allow",
+        social_previews: "allow",
+        ai_search: "allow",
+        ai_coding: "challenge",
+        ai_training: "deny",
+        spoofed_bots: "deny",
+      },
+    };
+    const root = mount(context, PolicyEditorPanel, { ...studio, config: crawlerConfig });
+
+    await act(() => root.button(messages.policyEditor.discoveryScanButton).click());
+    await flush();
+    assert.equal(discover.mock.calls.length, 1);
+    assert.ok(root.find("#crawlers").textContent.includes("/llms.txt"));
+
+    const exemptBtnLabel = messages.policyEditor.discoveryExemptButton.replace("{count}", "2");
+    await act(() => root.button(exemptBtnLabel).click());
+    assert.equal(root.find("#rule-0 input").value, "/llms.txt");
+    assert.equal(root.find("#rule-1 input").value, "/docs/intro.md");
+
+    await act(() => root.button(messages.policyEditor.discoveryAlignBotsButton).click());
+    assert.ok(root.find("#crawlers").textContent.includes(messages.policyEditor.discoveryAligned));
+
+    const crawlersSwitches = root.find("#crawlers").querySelectorAll(".switch");
+    await act(() => crawlersSwitches[1].click());
+    await act(() => root.button(messages.policyEditor.saveHotReload).click());
+
+    const patch = update.mock.calls[0].arguments[1];
+    assert.equal(patch.bots.ai_coding, "allow");
+    assert.equal(patch.bots.emit_content_signals, true);
+    assert.equal(patch.routes[0].pattern, "/llms.txt");
+    assert.equal(patch.routes[0].level, "exempt");
+    assert.equal(patch.routes[1].pattern, "/docs/intro.md");
+  });
+});

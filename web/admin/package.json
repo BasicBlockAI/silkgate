@@ -1,0 +1,21 @@
+{
+  "name": "silkgate-admin-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node ./scripts/test-frontend.mjs",
+    "test:coverage": "node --experimental-test-coverage ./scripts/test-frontend.mjs",
+    "build:challenge": "node ./scripts/build-challenge.mjs",
+    "build": "tsc --noEmit && node ./scripts/test-frontend.mjs && vite build && node ./scripts/build-challenge.mjs"
+  },
+  "dependencies": {
+    "preact": "^10.26.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}

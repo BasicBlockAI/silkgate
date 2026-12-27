@@ -1,0 +1,32 @@
+name: False-Positive / Compatibility Report
+description: Report legitimate browsers, mobile users, SPAs, webhooks, or verified SEO bots being unexpectedly challenged or blocked
+labels: ["false-positive"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: SilkGate Version & Topology
+      placeholder: "e.g., v0.1.0 behind Nginx 1.26 with $ssl_curves headers"
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Affected Client / Browser / Crawler
+      placeholder: "e.g., iOS 18.4 Safari over dual-stack 5G, Brave 1.75 with Shields Up, or Googlebot"
+    validations:
+      required: true
+  - type: textarea
+    id: symptoms
+    attributes:
+      label: Trigger Scenario & Observed Outcome
+      description: Did the client hit an unexpected Level 2 Checkbox, a loop, a broken SPA fetch/SSE stream, or an HTTP 403/429?
+    validations:
+      required: true
+  - type: textarea
+    id: intercept_log
+    attributes:
+      label: Sanitized Live Inspector Entry
+      description: Paste the sanitized entry from SilkGate Admin -> Live Inspector (redact client IPs/cookies if sensitive).
+    validations:
+      required: false

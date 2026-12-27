@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 68" width="340" height="68" fill="none">
+  <defs>
+    <linearGradient id="sg-bg-d" x1="34" y1="6" x2="34" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#13203B"/>
+      <stop offset="1" stop-color="#090E1A"/>
+    </linearGradient>
+    <linearGradient id="sg-arch-d" x1="18" y1="14" x2="49" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#93C5FD"/>
+      <stop offset="0.5" stop-color="#4F7CFF"/>
+      <stop offset="1" stop-color="#4338CA"/>
+    </linearGradient>
+    <linearGradient id="sg-portal-d" x1="34" y1="21" x2="34" y2="49" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#38BDF8" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="sg-silk-d" x1="26" y1="54" x2="39" y2="25" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#10B981"/>
+      <stop offset="0.55" stop-color="#34D399"/>
+      <stop offset="1" stop-color="#7DD3FC"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(6, 6) scale(1.5556)">
+    <rect width="36" height="36" rx="9" fill="url(#sg-bg-d)"/>
+    <rect x="0.5" y="0.5" width="35" height="35" rx="8.5" stroke="#94A3B8" stroke-opacity="0.26" stroke-width="1"/>
+    <path d="M12.3 27.2V16a5.7 5.7 0 0 1 11.4 0v11.2H12.3Z" fill="url(#sg-portal-d)"/>
+    <path fill-rule="evenodd" clip-rule="evenodd" d="M18 5.8C12.31 5.8 7.7 10.41 7.7 16.1V25.6C7.7 26.87 8.73 27.9 10 27.9C11.27 27.9 12.3 26.87 12.3 25.6V16.1C12.3 12.95 14.85 10.4 18 10.4C21.15 10.4 23.7 12.95 23.7 16.1V25.6C23.7 26.87 24.73 27.9 26 27.9C27.27 27.9 28.3 26.87 28.3 25.6V16.1C28.3 10.41 23.69 5.8 18 5.8Z" fill="url(#sg-arch-d)"/>
+    <path d="M12.4 29.8C12.2 27.3 14.3 25.6 17.3 24.3C20.1 23.1 20.7 21.7 18.3 20.2C15.4 18.5 15.4 15.6 19.8 13C20.5 12.6 21.3 13.4 20.6 14C17.9 16.3 18.2 17.7 20.8 19.2C23.8 21 23.2 24.1 19.1 25.9C16.4 27.1 15.2 28.3 15.2 29.9C15.2 30.8 14.5 31.4 13.7 31.4C12.9 31.4 12.4 30.7 12.4 29.8Z" fill="url(#sg-silk-d)"/>
+  </g>
+  <text x="78" y="45" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="38" font-weight="800" letter-spacing="-0.8">Silk<tspan fill="#34D399">Gate</tspan></text>
+  <rect x="242" y="21" width="90" height="24" rx="12" fill="#10B981" fill-opacity="0.14" stroke="#34D399" stroke-opacity="0.38"/>
+  <text x="287" y="37" text-anchor="middle" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">Pure Rust</text>
+</svg>

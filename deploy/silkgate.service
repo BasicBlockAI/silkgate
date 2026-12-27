@@ -1,0 +1,65 @@
+# Hardened systemd service template for SilkGate on bare-metal Linux (Nginx / Caddy / Traefik / Standalone HTTPS)
+#
+# Quick install:
+#   sudo useradd --system --home-dir /var/lib/silkgate --shell /usr/sbin/nologin silkgate
+#   sudo install -m 0755 silkgate /usr/local/bin/silkgate
+#   sudo install -d -m 0750 -o silkgate -g silkgate /etc/silkgate /var/lib/silkgate/data
+#   sudo install -m 0640 -o silkgate -g silkgate deploy/silkgate.example.toml /etc/silkgate/silkgate.toml
+#   sudo install -m 0644 deploy/silkgate.service /etc/systemd/system/silkgate.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now silkgate
+#
+# Zero-downtime configuration hot reload:
+#   sudo systemctl reload silkgate
+
+[Unit]
+Description=SilkGate Zero-PoW AI & Bot Traffic Gateway
+Documentation=https://silkgate.io/docs/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=silkgate
+Group=silkgate
+WorkingDirectory=/var/lib/silkgate
+
+# Managed directories:
+# - /etc/silkgate/silkgate.toml (writable by silkgate when Web Admin 0ms TOML persistence is used)
+# - /var/lib/silkgate/data      (0700 state dir for 0600 master.key, GeoIP .mmdb, and bot-feed snapshots)
+# - /run/silkgate               (0755 runtime dir for optional unix_socket = "/run/silkgate/silkgate.sock")
+ConfigurationDirectory=silkgate
+ConfigurationDirectoryMode=0750
+StateDirectory=silkgate
+StateDirectoryMode=0700
+RuntimeDirectory=silkgate
+RuntimeDirectoryMode=0755
+
+# Fail fast before starting or reloading if silkgate.toml contains invalid syntax or unsafe settings
+ExecStartPre=/usr/local/bin/silkgate check --config /etc/silkgate/silkgate.toml
+ExecStart=/usr/local/bin/silkgate serve --config /etc/silkgate/silkgate.toml
+ExecReload=/usr/local/bin/silkgate check --config /etc/silkgate/silkgate.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+LimitNOFILE=65535
+
+# Allow standalone Rustls HTTPS binding on :80/:443 without running as root
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+# Filesystem & kernel sandboxing
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/etc/silkgate /var/lib/silkgate /run/silkgate
+
+[Install]
+WantedBy=multi-user.target

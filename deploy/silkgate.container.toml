@@ -1,0 +1,81 @@
+# Default Rootless Container Configuration (`/etc/silkgate/silkgate.toml` inside `deploy/Dockerfile`)
+#
+# Quick one-liner overrides via environment variables:
+#   - `SILKGATE_TARGET`        (e.g. `http://app:3000` or `https://origin.internal:8443`)
+#   - `SILKGATE_BIND`          (default `0.0.0.0:8080` inside containers)
+#   - `SILKGATE_ADMIN_TOKEN`   (optional >= 24-char full admin bearer token for API automation)
+#   - `SILKGATE_METRICS_TOKEN` (optional >= 24-char read-only telemetry bearer token for Prometheus / `silkgate top`)
+#   - `SILKGATE_MASTER_SECRET` (optional 64-hex / Base64url 32-byte key for stateless multi-replica clusters)
+#   - `SILKGATE_BYPASS_TOKEN`  (optional >= 24-char `X-Silkgate-Bypass` secret for dynamic-IP uptime monitors)
+#   - `SILKGATE_EVENT_LOG`     (optional `"off" | "file" | "stdout"` non-blocking JSONL security event stream)
+
+[server]
+bind = "0.0.0.0:8080"
+target = "http://127.0.0.1:3000"
+preserve_host = true
+target_insecure_skip_verify = false
+expose_identity_headers = false
+# Add your Docker Compose / Kubernetes ingress reverse-proxy CIDR here when terminating TLS upstream:
+trusted_proxies = ["127.0.0.1/32", "::1/128"]
+
+[admin]
+enabled = true
+default_locale = "auto"
+
+[security]
+# Safe onboarding default: logs would-be challenges/blocks in Live Inspector without interrupting traffic.
+# Before switching to "enforce", exempt non-browser traffic (webhooks, mobile apps, partner APIs, uptime checks).
+protection_mode = "observe"
+master_secret_file = "/var/lib/silkgate/data/master.key"
+cookie_name = "__sg_pass"
+cookie_ttl_secs = 14400
+spa_grace_secs = 300
+strict_ip_binding = false
+exempt_static_assets = true
+verify_rate_limit_per_min = 0
+allow_ips = []
+deny_ips = []
+
+[bots]
+seo_engines = "allow"
+social_previews = "allow"
+social_preview_rpm = 12
+ai_search = "allow"
+ai_coding = "challenge"
+ai_coding_rpm = 10
+ai_training = "deny"
+spoofed_bots = "deny"
+emit_content_signals = false
+verified_bot_cidrs = []
+auto_sync_official_feeds = false
+feed_refresh_secs = 43200
+feeds_cache_file = "/var/lib/silkgate/data/bot-feeds-cache.json"
+
+[geoip]
+asn_db_file = "/var/lib/silkgate/data/silkgate-asn.mmdb"
+country_db_file = "/var/lib/silkgate/data/silkgate-country.mmdb"
+escalate_datacenter_asn = true
+escalate_asns = []
+deny_asns = []
+
+[gearbox]
+enabled = false
+sensitivity = "balanced"
+
+[logging]
+event_log = "off"
+file = "/var/lib/silkgate/data/events.jsonl"
+max_file_size_mb = 10
+
+# Pin non-browser machine endpoints (`level = "exempt"`) above `/api/*` and `/*` before switching to `enforce`:
+# [[routes]]
+# pattern = "/api/webhook/*"
+# level = "exempt"
+#
+# [[routes]]
+# pattern = "/api/mobile/*"
+# level = "exempt"
+
+[[routes]]
+pattern = "/*"
+level = "silent"

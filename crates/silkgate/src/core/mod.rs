@@ -1,0 +1,43 @@
+//! Pure deterministic domain layer (`0` network or OS socket imports).
+
+pub mod agent_readiness;
+pub mod api_shield;
+pub mod asn;
+pub mod bot_feeds;
+pub mod bot_policy;
+pub mod bots;
+pub mod challenge;
+mod challenge_physics;
+mod challenge_token;
+pub mod cookie;
+mod cookie_domain;
+pub mod diagnostics;
+pub(crate) mod epoch_cache;
+mod exemptions;
+pub mod gearbox;
+mod gearbox_types;
+pub mod metrics;
+pub mod metrics_lifecycle;
+pub mod metrics_persist;
+mod metrics_types;
+mod prometheus;
+pub mod route_policy;
+pub mod secret;
+pub mod session_rate;
+
+#[cfg(test)]
+mod tests_api_shield;
+#[cfg(test)]
+mod tests_api_shield_replay;
+#[cfg(test)]
+mod tests_bots;
+#[cfg(test)]
+mod tests_challenge;
+#[cfg(test)]
+mod tests_checkbox;
+#[cfg(test)]
+mod tests_core_coverage;
+#[cfg(test)]
+mod tests_crypto;
+#[cfg(test)]
+mod tests_gearbox;

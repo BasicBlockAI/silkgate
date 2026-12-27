@@ -1,0 +1,411 @@
+//! Lock-free `ArcSwap<SilkGateConfig>` runtime store with atomic disk persistence.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use arc_swap::{ArcSwap, Guard};
+use ipnet::IpNet;
+use serde::{Deserialize, Serialize};
+use toml_edit::DocumentMut;
+
+use super::atomic_fs::{AtomicFileMode, write_atomic_with_mode};
+use super::challenge::ChallengePageConfig;
+use super::gearbox::GearboxConfig;
+use super::geoip::{AsnRuleMode, GeoIpPolicyPatch};
+use super::logging::LoggingPolicyPatch;
+use super::schema::{
+    BotsConfig, ConfigError, IpRuleMode, ProtectionMode, RouteGateLevel, RouteRule, SilkGateConfig,
+    parse_flexible_ip_net,
+};
+use super::toml_patch::apply_patch_to_document;
+pub(super) use super::toml_patch::set_table_item;
+
+/// Control-plane mutation payload submitted by the embedded Web Admin UI.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminConfigPatch {
+    /// Updated global protection mode (`"enforce" | "observe"`).
+    #[serde(default)]
+    pub protection_mode: Option<ProtectionMode>,
+    /// Updated opt-in upstream `X-Silkgate-*` identity/GeoIP headers toggle.
+    #[serde(default)]
+    pub expose_identity_headers: Option<bool>,
+    /// Updated cookie lifetime in seconds.
+    #[serde(default)]
+    pub cookie_ttl_secs: Option<u32>,
+    /// Updated cross-subdomain cookie domain (`Some("")` clears back to host-only `None`).
+    #[serde(default)]
+    pub cookie_domain: Option<String>,
+    /// Updated strict IP subnet binding flag.
+    #[serde(default)]
+    pub strict_ip_binding: Option<bool>,
+    /// Updated catch-all static media subresource exemption flag.
+    #[serde(default)]
+    pub exempt_static_assets: Option<bool>,
+    /// Updated verify rate limit per minute.
+    #[serde(default)]
+    pub verify_rate_limit_per_min: Option<u32>,
+    /// Updated `X-Silkgate-Bypass` secret token (`Some("")` clears and disables the bypass token).
+    #[serde(default)]
+    pub bypass_token: Option<String>,
+    /// Updated custom allowlisted IPs / CIDRs.
+    #[serde(default)]
+    pub allow_ips: Option<Vec<String>>,
+    /// Updated custom blocklisted IPs / CIDRs.
+    #[serde(default)]
+    pub deny_ips: Option<Vec<String>>,
+    /// Updated optional visitor challenge support email and legal (`Impressum`) footer links.
+    #[serde(default)]
+    pub challenge: Option<ChallengePageConfig>,
+    /// Updated 5-category crawler policy configuration.
+    #[serde(default)]
+    pub bots: Option<BotsConfig>,
+    /// Updated cloud-datacenter ASN escalation and custom ASN overrides.
+    #[serde(default)]
+    pub geoip: Option<GeoIpPolicyPatch>,
+    /// Updated experimental Origin-Aware Auto-Gearbox configuration.
+    #[serde(default)]
+    pub gearbox: Option<GearboxConfig>,
+    /// Updated non-blocking `JSONL` security event stream mode (`"off" | "file" | "stdout"`).
+    #[serde(default)]
+    pub logging: Option<LoggingPolicyPatch>,
+    /// Updated ordered `[[routes]]` table list.
+    #[serde(default)]
+    pub routes: Option<Vec<RouteRule>>,
+}
+
+/// Thread-safe configuration holder giving `0 ms` wait-free reads on the request hot path.
+#[derive(Debug)]
+pub struct ConfigStore {
+    pub(super) active: ArcSwap<SilkGateConfig>,
+    pub(super) backing_path: Option<PathBuf>,
+    pub(super) honor_env_overrides: bool,
+    pub(super) write_gate: Mutex<()>,
+}
+
+impl ConfigStore {
+    /// Initializes a live store backed by a `silkgate.toml` file on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if the file cannot be read, parsed, or validated.
+    pub fn from_file(path: PathBuf) -> Result<Self, ConfigError> {
+        let initial = SilkGateConfig::from_file(&path)?;
+        Ok(Self {
+            active: ArcSwap::from_pointee(initial),
+            backing_path: Some(path),
+            honor_env_overrides: false,
+            write_gate: Mutex::new(()),
+        })
+    }
+
+    /// Initializes a live store backed by `silkgate.toml` while honoring `SILKGATE_BIND`,
+    /// `SILKGATE_TARGET`, `SILKGATE_ADMIN_TOKEN`, `SILKGATE_METRICS_TOKEN`,
+    /// `SILKGATE_BYPASS_TOKEN`, `SILKGATE_MASTER_SECRET`, and `SILKGATE_EVENT_LOG` across both
+    /// startup and disk reloads.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if the file or environment overrides fail validation.
+    pub fn from_file_with_env(path: PathBuf) -> Result<Self, ConfigError> {
+        let initial = SilkGateConfig::from_file_with_env(&path)?;
+        Ok(Self {
+            active: ArcSwap::from_pointee(initial),
+            backing_path: Some(path),
+            honor_env_overrides: true,
+            write_gate: Mutex::new(()),
+        })
+    }
+
+    /// Initializes an in-memory store (used for tests or zero-config CLI runs).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `initial` fails semantic validation.
+    pub fn in_memory(mut initial: SilkGateConfig) -> Result<Self, ConfigError> {
+        initial.validate()?;
+        initial.rebuild_compiled_indexes();
+        Ok(Self {
+            active: ArcSwap::from_pointee(initial),
+            backing_path: None,
+            honor_env_overrides: false,
+            write_gate: Mutex::new(()),
+        })
+    }
+
+    /// Wait-free hot-path snapshot read (`0` mutexes or rwlocks).
+    #[must_use]
+    pub fn load(&self) -> Guard<Arc<SilkGateConfig>> {
+        self.active.load()
+    }
+
+    /// Returns the backing `silkgate.toml` filesystem path, if any.
+    #[must_use]
+    pub fn backing_path(&self) -> Option<&Path> {
+        self.backing_path.as_deref()
+    }
+
+    /// Re-reads and validates `silkgate.toml` from disk, swapping atomically on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] and leaves the active snapshot untouched if the new file is invalid.
+    pub fn reload_from_disk(&self) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        let Some(path) = &self.backing_path else {
+            return Ok(self.active.load_full());
+        };
+        let _guard = self
+            .write_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let loaded = if self.honor_env_overrides {
+            SilkGateConfig::from_file_with_env(path)?
+        } else {
+            SilkGateConfig::from_file(path)?
+        };
+        let fresh = Arc::new(loaded);
+        self.active.store(Arc::clone(&fresh));
+        Ok(fresh)
+    }
+
+    /// Applies a Web Admin configuration patch, preserving manual TOML comments on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if validation or atomic disk persistence fails.
+    pub fn apply_admin_patch(
+        &self,
+        patch: &AdminConfigPatch,
+    ) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        self.apply_patch_locked(|_| Some(patch.clone()))
+    }
+
+    fn apply_patch_locked(
+        &self,
+        build_patch: impl FnOnce(&SilkGateConfig) -> Option<AdminConfigPatch>,
+    ) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        let _guard = self
+            .write_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let current = self.active.load_full();
+        let Some(patch) = build_patch(&current) else {
+            return Ok(current);
+        };
+        let base_toml = self.read_current_toml_text()?;
+        let mut document: DocumentMut = base_toml.parse()?;
+        apply_patch_to_document(&mut document, &patch);
+
+        let rendered = document.to_string();
+        let mut parsed: SilkGateConfig = toml::from_str(&rendered)?;
+        if self.honor_env_overrides {
+            parsed.apply_env_overrides();
+        }
+        super::raw_toml::ensure_http_hot_reload_safe(&current, &parsed)?;
+        parsed.validate()?;
+        parsed.rebuild_compiled_indexes();
+        let contains_secrets = parsed.contains_inline_secrets();
+        let validated = Arc::new(parsed);
+        self.persist_toml_if_backed(&rendered, contains_secrets)?;
+        self.active.store(Arc::clone(&validated));
+        Ok(validated)
+    }
+
+    /// Prepends an `"exempt"` route rule for 1-click false-positive allowlisting from the Admin UI.
+    ///
+    /// If an identical `"exempt"` rule already exists lower down in `[[routes]]` (potentially
+    /// shadowed by a broader `/api/*` rule), it is moved to index `0` and deduplicated under
+    /// the store write lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `path_pattern` is invalid or disk persistence fails.
+    pub fn prepend_exempt_route(
+        &self,
+        path_pattern: &str,
+    ) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        let trimmed = path_pattern.trim();
+        if !trimmed.starts_with('/') {
+            return Err(ConfigError::Validation(format!(
+                "allowlist path `{trimmed}` must start with `/`"
+            )));
+        }
+        if trimmed.contains('*') {
+            return Err(ConfigError::Validation(
+                "quick allowlist requires an exact path without `*` wildcards; edit `[[routes]]` explicitly for subtree exemptions"
+                    .to_owned(),
+            ));
+        }
+        let canonical = crate::core::bots::canonicalize_policy_path(trimmed);
+        if trimmed == "/" || canonical == "/" || canonical.contains('*') {
+            return Err(ConfigError::Validation(
+                "quick allowlist cannot exempt the site root `/` or wildcard patterns; edit `[[routes]]` explicitly if intentional"
+                    .to_owned(),
+            ));
+        }
+
+        let target_pattern = trimmed.to_owned();
+        self.apply_patch_locked(move |current| {
+            let is_target_exempt = |rule: &RouteRule| {
+                rule.pattern == target_pattern && rule.level == RouteGateLevel::Exempt
+            };
+            let already_pinned_first = current.routes.first().is_some_and(is_target_exempt)
+                && !current.routes.iter().skip(1).any(is_target_exempt);
+            if already_pinned_first {
+                return None;
+            }
+
+            let mut updated_routes = Vec::with_capacity(current.routes.len() + 1);
+            updated_routes.push(RouteRule::new(
+                target_pattern.clone(),
+                RouteGateLevel::Exempt,
+            ));
+            updated_routes.extend(
+                current
+                    .routes
+                    .iter()
+                    .filter(|rule| !is_target_exempt(rule))
+                    .cloned(),
+            );
+            Some(AdminConfigPatch {
+                routes: Some(updated_routes),
+                ..AdminConfigPatch::default()
+            })
+        })
+    }
+
+    /// Applies a 1-click ASN rule override (`escalate`, `deny`, or `clear`) and hot-reloads `silkgate.toml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `asn` is reserved/private or disk persistence fails.
+    pub fn upsert_asn_rule(
+        &self,
+        asn: u32,
+        mode: AsnRuleMode,
+    ) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        self.apply_patch_locked(move |current| {
+            let mut escalate_asns: Vec<u32> = current
+                .geoip
+                .escalate_asns
+                .iter()
+                .copied()
+                .filter(|&item| item != asn)
+                .collect();
+            let mut deny_asns: Vec<u32> = current
+                .geoip
+                .deny_asns
+                .iter()
+                .copied()
+                .filter(|&item| item != asn)
+                .collect();
+
+            match mode {
+                AsnRuleMode::Clear => {}
+                AsnRuleMode::Escalate => escalate_asns.push(asn),
+                AsnRuleMode::Deny => deny_asns.push(asn),
+            }
+            escalate_asns.sort_unstable();
+            escalate_asns.dedup();
+            deny_asns.sort_unstable();
+            deny_asns.dedup();
+
+            Some(AdminConfigPatch {
+                geoip: Some(GeoIpPolicyPatch {
+                    escalate_datacenter_asn: current.geoip.escalate_datacenter_asn,
+                    escalate_asns,
+                    deny_asns,
+                }),
+                ..AdminConfigPatch::default()
+            })
+        })
+    }
+
+    /// Applies a 1-click IP / CIDR access rule (`allow`, `deny`, or `clear`) and hot-reloads `silkgate.toml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `raw_ip_or_cidr` is malformed, violates loopback/broad-prefix guards,
+    /// or fails atomic disk persistence.
+    pub fn upsert_ip_rule(
+        &self,
+        raw_ip_or_cidr: &str,
+        mode: IpRuleMode,
+    ) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        let target_net = parse_flexible_ip_net(raw_ip_or_cidr)?;
+        self.apply_patch_locked(move |current| {
+            let mut allow_list: Vec<IpNet> = current
+                .security
+                .allow_ips
+                .iter()
+                .copied()
+                .filter(|&item| item != target_net)
+                .collect();
+            let mut deny_list: Vec<IpNet> = current
+                .security
+                .deny_ips
+                .iter()
+                .copied()
+                .filter(|&item| item != target_net)
+                .collect();
+
+            match mode {
+                IpRuleMode::Clear => {}
+                IpRuleMode::Allow => allow_list.push(target_net),
+                IpRuleMode::Deny => deny_list.push(target_net),
+            }
+
+            Some(AdminConfigPatch {
+                allow_ips: Some(
+                    allow_list
+                        .into_iter()
+                        .map(|network| network.to_string())
+                        .collect(),
+                ),
+                deny_ips: Some(
+                    deny_list
+                        .into_iter()
+                        .map(|network| network.to_string())
+                        .collect(),
+                ),
+                ..AdminConfigPatch::default()
+            })
+        })
+    }
+
+    pub(super) fn read_current_toml_text(&self) -> Result<String, ConfigError> {
+        if let Some(path) = &self.backing_path
+            && path.exists()
+        {
+            return fs::read_to_string(path).map_err(|source| ConfigError::Io {
+                path: path.clone(),
+                source,
+            });
+        }
+        let current = self.active.load_full();
+        toml::to_string_pretty(&*current).map_err(|err| {
+            ConfigError::Validation(format!("failed to serialize active config: {err}"))
+        })
+    }
+
+    pub(super) fn persist_toml_if_backed(
+        &self,
+        rendered: &str,
+        contains_secrets: bool,
+    ) -> Result<(), ConfigError> {
+        let Some(path) = &self.backing_path else {
+            return Ok(());
+        };
+        write_atomic_with_mode(
+            path,
+            rendered.as_bytes(),
+            AtomicFileMode::ConfigFile { contains_secrets },
+        )
+        .map_err(|source| ConfigError::Io {
+            path: path.clone(),
+            source,
+        })
+    }
+}

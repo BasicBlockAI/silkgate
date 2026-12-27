@@ -1,0 +1,182 @@
+//! Read-only Admin configuration and passive proxy-topology diagnostics view projection (`GET /api/config`).
+
+use serde::Serialize;
+
+use super::api::AdminState;
+use crate::config::{
+    BotsConfig, ChallengePageConfig, EventLogMode, GearboxConfig, GeoIpConfig, LoggingConfig,
+    ProtectionMode, RouteRule, SecurityConfig, SilkGateConfig,
+};
+use crate::core::metrics::GatewayMetrics;
+use crate::proxy::bot_feeds::BotFeedsStatusView;
+
+#[derive(Debug, Serialize)]
+pub(super) struct AdminConfigView {
+    proxy_bind: String,
+    upstream_target: String,
+    expose_identity_headers: bool,
+    default_locale: &'static str,
+    auth_required: bool,
+    admin_username: String,
+    admin_entry_path: Option<String>,
+    security: SecurityView,
+    challenge: ChallengePageConfig,
+    bots: BotsConfig,
+    bot_feeds_status: BotFeedsStatusView,
+    geoip: GeoIpView,
+    diagnostics: TopologyDiagnosticsView,
+    gearbox: GearboxConfig,
+    logging: LoggingView,
+    routes: Vec<RouteRule>,
+}
+
+#[derive(Debug, Serialize)]
+struct LoggingView {
+    event_log: EventLogMode,
+    file: String,
+    max_file_size_mb: u32,
+}
+
+impl From<&LoggingConfig> for LoggingView {
+    fn from(logging: &LoggingConfig) -> Self {
+        Self {
+            event_log: logging.event_log,
+            file: logging.file.display().to_string(),
+            max_file_size_mb: logging.max_file_size_mb,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+struct TopologyDiagnosticsView {
+    untrusted_private_proxy_hits: u64,
+    untrusted_private_proxy_ip: Option<String>,
+    untrusted_cdn_suspected: bool,
+    untrusted_cdn_hits: u64,
+    untrusted_cdn_sample_ip: Option<String>,
+    missing_forwarded_proto_hits: u64,
+    trusted_proxies: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct GeoIpView {
+    asn_db_file: String,
+    country_db_file: String,
+    asn_db_loaded: bool,
+    country_db_loaded: bool,
+    escalate_datacenter_asn: bool,
+    escalate_asns: Vec<u32>,
+    deny_asns: Vec<u32>,
+}
+
+impl From<&GeoIpConfig> for GeoIpView {
+    fn from(geoip: &GeoIpConfig) -> Self {
+        Self {
+            asn_db_file: geoip.asn_db_file.display().to_string(),
+            country_db_file: geoip.country_db_file.display().to_string(),
+            asn_db_loaded: geoip.asn_db_file.is_file(),
+            country_db_loaded: geoip.country_db_file.is_file(),
+            escalate_datacenter_asn: geoip.escalate_datacenter_asn,
+            escalate_asns: geoip.escalate_asns.clone(),
+            deny_asns: geoip.deny_asns.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct SecurityView {
+    protection_mode: ProtectionMode,
+    cookie_name: String,
+    cookie_domain: Option<String>,
+    cookie_ttl_secs: u32,
+    spa_grace_secs: u32,
+    strict_ip_binding: bool,
+    exempt_static_assets: bool,
+    verify_rate_limit_per_min: u32,
+    bypass_token_configured: bool,
+    allow_ips: Vec<String>,
+    deny_ips: Vec<String>,
+}
+
+impl From<&SecurityConfig> for SecurityView {
+    fn from(security: &SecurityConfig) -> Self {
+        Self {
+            protection_mode: security.protection_mode,
+            cookie_name: security.cookie_name.clone(),
+            cookie_domain: security.cookie_domain.clone(),
+            cookie_ttl_secs: security.cookie_ttl_secs,
+            spa_grace_secs: security.spa_grace_secs,
+            strict_ip_binding: security.strict_ip_binding,
+            exempt_static_assets: security.exempt_static_assets,
+            verify_rate_limit_per_min: security.verify_rate_limit_per_min,
+            bypass_token_configured: security.has_bypass_token(),
+            allow_ips: security.allow_ips.iter().map(ToString::to_string).collect(),
+            deny_ips: security.deny_ips.iter().map(ToString::to_string).collect(),
+        }
+    }
+}
+
+pub(super) fn build_config_view(config: &SilkGateConfig, state: &AdminState) -> AdminConfigView {
+    let admin_entry_path = config
+        .admin
+        .enabled
+        .then(|| format!("{}/", state.credentials.entry_path()));
+    AdminConfigView {
+        proxy_bind: config.server.bind.clone(),
+        upstream_target: config.server.target.clone(),
+        expose_identity_headers: config.server.expose_identity_headers,
+        default_locale: config.admin.default_locale.as_str(),
+        auth_required: true,
+        admin_username: state.credentials.username(),
+        admin_entry_path,
+        security: SecurityView::from(&config.security),
+        challenge: config.challenge.clone(),
+        bots: config.bots.clone(),
+        bot_feeds_status: state.bot_feeds.status_view(&config.bots),
+        geoip: GeoIpView::from(&config.geoip),
+        diagnostics: build_topology_diagnostics(config, &state.metrics),
+        gearbox: config.gearbox,
+        logging: LoggingView::from(&config.logging),
+        routes: config.routes.clone(),
+    }
+}
+
+fn build_topology_diagnostics(
+    config: &SilkGateConfig,
+    metrics: &GatewayMetrics,
+) -> TopologyDiagnosticsView {
+    let raw = metrics.diagnostics.snapshot();
+    let active_private_ip = raw
+        .untrusted_private_proxy_ip
+        .filter(|&ip| !config.is_trusted_proxy_ip(ip));
+    let active_private_hits = if active_private_ip.is_some() {
+        raw.untrusted_private_proxy_hits
+    } else {
+        0
+    };
+
+    let active_cdn_ip = raw
+        .untrusted_cdn_sample_ip
+        .filter(|&ip| !config.is_trusted_proxy_ip(ip));
+    let active_cdn_suspected = raw.untrusted_cdn_suspected && active_cdn_ip.is_some();
+    let active_cdn_hits = if active_cdn_suspected {
+        raw.untrusted_public_proxy_header_hits
+    } else {
+        0
+    };
+
+    TopologyDiagnosticsView {
+        untrusted_private_proxy_hits: active_private_hits,
+        untrusted_private_proxy_ip: active_private_ip.map(|ip| ip.to_string()),
+        untrusted_cdn_suspected: active_cdn_suspected,
+        untrusted_cdn_hits: active_cdn_hits,
+        untrusted_cdn_sample_ip: active_cdn_ip.map(|ip| ip.to_string()),
+        missing_forwarded_proto_hits: raw.missing_forwarded_proto_hits,
+        trusted_proxies: config
+            .server
+            .trusted_proxies
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    }
+}

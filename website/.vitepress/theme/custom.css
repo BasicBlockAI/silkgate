@@ -1,0 +1,117 @@
+@import "../../../web/admin/src/console.css";
+@import "./playground.css";
+@import "./product.css";
+
+:root, html.dark {
+  --vp-layout-max-width: 1256px;
+  --vp-nav-logo-height: 30px;
+  --vp-sidebar-bg-color: var(--bg);
+  --vp-nav-bg-color: color-mix(in srgb, var(--bg) 88%, transparent);
+  --vp-local-nav-bg-color: color-mix(in srgb, var(--bg) 90%, transparent);
+  --vp-c-bg: var(--bg);
+  --vp-c-bg-alt: var(--surface-alt);
+  --vp-c-bg-elv: var(--surface);
+  --vp-c-bg-soft: var(--surface);
+  --vp-c-divider: var(--border);
+  --vp-c-gutter: var(--border);
+  --vp-c-text-1: var(--fg);
+  --vp-c-text-2: var(--muted);
+  --vp-c-text-3: var(--muted);
+  --vp-c-brand-1: var(--ok);
+  --vp-c-brand-2: var(--ok);
+  --vp-c-brand-3: var(--ok-dot);
+  --vp-c-brand-soft: var(--ok-bg);
+  --vp-font-family-base: var(--sans);
+  --vp-font-family-mono: var(--mono);
+  --vp-code-block-bg: var(--surface);
+  --vp-code-bg: var(--surface-alt);
+}
+.vp-doc div[class*="language-"] { border: 1px solid var(--border); border-radius: 10px; }
+.vp-doc :is(h1, h2, h3) { text-wrap: balance; }
+.vp-doc td { vertical-align: top; }
+@media (max-width: 639px) {
+  .vp-doc :is(th, td) { padding: 8px 6px; font-size: 13px; line-height: 1.55; }
+  .vp-doc td code { overflow-wrap: anywhere; }
+  .vp-doc div[class*="language-"] code {
+    padding-inline: 16px;
+    font-size: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+html:not(.dark) .vp-doc div[class*="language-"] span[style*="#C2C3C5" i] { color: var(--muted) !important; }
+/* The product pages have their own section navigation. */
+.Layout:has(.sg-page) .VPLocalNav { display: none; }
+.Layout .VPNav .VPNavBar {
+  background: var(--vp-nav-bg-color);
+  backdrop-filter: blur(18px);
+  border-bottom: 1px solid var(--border);
+}
+.Layout .VPNav .VPNavBar.has-sidebar :is(.title, .content-body) {
+  background: transparent;
+  border-bottom: 0;
+}
+.Layout .VPNavBar > .divider { display: none; }
+.Layout .VPLocalNav { backdrop-filter: blur(18px); }
+.VPLocalNavOutlineDropdown .outline { min-width: 0; }
+.Layout :is(.VPLocalNavOutlineDropdown, .VPDocAsideOutline) .outline-link {
+  white-space: normal;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  padding-block: 6px;
+}
+.Layout :is(.VPDoc, .VPDocAside, .VPSidebar, .VPSidebar .curtain) { background: var(--bg); }
+.Layout .VPDocAsideOutline { border-left: 1px solid var(--border); }
+.Layout .VPDocAsideOutline .content { border: 0; }
+@media (min-width: 960px) {
+  .Layout .VPSidebar { border-right: 1px solid var(--border); }
+}
+.VPSidebarItem.is-active > .item > .link {
+  background: var(--ok-bg);
+  color: var(--ok);
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin-inline: -10px;
+}
+.VPSidebarItem.is-active > .item > .link .text { padding: 0; color: inherit; }
+.VPNavBar .VPNavBarTitle .title { font-size: 19px; letter-spacing: -.035em; font-weight: 680; }
+.VPNavBar .VPNavBarMenuLink { position: relative; margin-inline: 3px; font-weight: 550; }
+.VPNavBarMenuLink::after {
+  position: absolute;
+  content: "";
+  bottom: 0;
+  inset-inline: 12px;
+  height: 2px;
+  background: var(--ok);
+  transform: scaleX(0);
+  transition: transform .18s ease-out;
+}
+.VPNavBarMenuLink.active::after { transform: scaleX(1); }
+.VPNav :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sg-container { max-width: 1240px; margin: auto; padding-inline: 24px; }
+.sg-row, .sg-console-head, .sg-console .nav-bar, .sg-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}
+.sg-page :is(input, select, textarea) {
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--fg);
+  width: 100%;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+.sg-page input[type="search"] { max-width: 320px; }
+.sg-page :is(input, select, textarea):hover:not(:disabled) { border-color: var(--muted); }
+.sg-page .btn[aria-pressed="true"] { color: var(--ok); border-color: var(--ok-dot); background: var(--ok-bg); }
+.sg-page .btn-primary:hover:enabled { transform: translateY(-1px); box-shadow: 0 3px 10px #058f692b, 0 0 0 3px var(--ok-bg); }
+.sg-console, .sg-home .sg-band { scroll-margin-top: 84px; }
+.sg-dot { height: 7px; width: 7px; background: var(--ok-dot); border-radius: 50%; }
+.sg-footer { color: var(--muted); font-size: 13px; padding: 20px 0 30px; border-top: 1px solid var(--border); justify-content: space-between; }
+.sg-footer a { color: var(--accent); font-weight: 600; }
+@media (max-width: 639px) {
+  .sg-container { padding-inline: 18px; }
+}

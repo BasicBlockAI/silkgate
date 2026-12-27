@@ -1,0 +1,393 @@
+//! Lock-free atomic traffic & AI crawler telemetry and 200-entry intercept ring buffer.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use dashmap::DashMap;
+use silkgate_proto::{BotAction, GateLevel};
+
+use super::asn::{AsnTelemetryItem, AsnTrafficOutcome, IpNetworkIdentity};
+use super::bots::CrawlerKind;
+use super::diagnostics::ProxyTopologyDiagnostics;
+use super::gearbox::AutoGearbox;
+pub(super) use super::metrics_types::{
+    AsnAtomicStats, RouteAtomicStats, current_unix_sec, truncate_str,
+};
+use super::metrics_types::{AtomicCrawlerBucket, RollingWindow60s};
+pub use super::metrics_types::{
+    CrawlerBucketCounts, InterceptEvent, InterceptRecord, MetricsSnapshot, RouteTelemetryItem,
+};
+
+/// Exact capacity of the live intercept troubleshooting ring buffer (`200` recent records).
+pub const INTERCEPT_RING_CAPACITY: usize = 200;
+
+/// Maximum distinct upstream route prefixes tracked passively for latency/crawler diagnostics.
+pub(super) const MAX_TRACKED_ROUTES: usize = 256;
+
+/// Maximum distinct Autonomous System Numbers tracked concurrently for Top-ASN aggregation.
+pub(super) const MAX_TRACKED_ASNS: usize = 256;
+
+/// Shared zero-DB telemetry collector with lock-free hot-path counters and bounded ring buffers.
+#[derive(Debug)]
+pub struct GatewayMetrics {
+    pub(super) cumulative_since_unix: AtomicU64,
+    pub(super) persist_generation: AtomicU64,
+    pub(super) human_passed_total: AtomicU64,
+    pub(super) exempt_passed_total: AtomicU64,
+    rolling_60s: RollingWindow60s,
+    pub(super) silent_challenges_issued: AtomicU64,
+    pub(super) checkbox_challenges_issued: AtomicU64,
+    pub(super) silent_challenges_solved: AtomicU64,
+    pub(super) checkbox_challenges_solved: AtomicU64,
+    pub(super) challenges_escalated: AtomicU64,
+    pub(super) datacenter_escalations_total: AtomicU64,
+    pub(super) challenges_rejected: AtomicU64,
+    pub(super) cookie_exports_blocked: AtomicU64,
+    pub(super) replays_or_pools_blocked: AtomicU64,
+    pub(super) dynamic_sigs_blocked: AtomicU64,
+    pub(super) session_rate_limited_total: AtomicU64,
+    pub(super) upstream_errors_total: AtomicU64,
+    pub(super) event_logs_dropped_total: AtomicU64,
+    pub(super) verified_seo: AtomicCrawlerBucket,
+    pub(super) social_preview: AtomicCrawlerBucket,
+    pub(super) ai_search: AtomicCrawlerBucket,
+    pub(super) ai_coding: AtomicCrawlerBucket,
+    pub(super) ai_training: AtomicCrawlerBucket,
+    pub(super) spoofed_seo: AtomicCrawlerBucket,
+    pub(super) routes: DashMap<String, RouteAtomicStats>,
+    pub(super) asns: DashMap<u32, AsnAtomicStats>,
+    /// Embedded lock-free Origin-Aware Auto-Gearbox controller.
+    pub gearbox: AutoGearbox,
+    /// Passive lock-free reverse-proxy & CDN topology self-diagnostics.
+    pub diagnostics: ProxyTopologyDiagnostics,
+    pub(super) next_intercept_id: AtomicU64,
+    pub(super) intercepts: Mutex<VecDeque<InterceptRecord>>,
+}
+
+impl Default for GatewayMetrics {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GatewayMetrics {
+    /// Creates a fresh zeroed telemetry collector.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            cumulative_since_unix: AtomicU64::new(current_unix_sec()),
+            persist_generation: AtomicU64::new(0),
+            human_passed_total: AtomicU64::new(0),
+            exempt_passed_total: AtomicU64::new(0),
+            rolling_60s: RollingWindow60s::default(),
+            silent_challenges_issued: AtomicU64::new(0),
+            checkbox_challenges_issued: AtomicU64::new(0),
+            silent_challenges_solved: AtomicU64::new(0),
+            checkbox_challenges_solved: AtomicU64::new(0),
+            challenges_escalated: AtomicU64::new(0),
+            datacenter_escalations_total: AtomicU64::new(0),
+            challenges_rejected: AtomicU64::new(0),
+            cookie_exports_blocked: AtomicU64::new(0),
+            replays_or_pools_blocked: AtomicU64::new(0),
+            dynamic_sigs_blocked: AtomicU64::new(0),
+            session_rate_limited_total: AtomicU64::new(0),
+            upstream_errors_total: AtomicU64::new(0),
+            event_logs_dropped_total: AtomicU64::new(0),
+            verified_seo: AtomicCrawlerBucket::default(),
+            social_preview: AtomicCrawlerBucket::default(),
+            ai_search: AtomicCrawlerBucket::default(),
+            ai_coding: AtomicCrawlerBucket::default(),
+            ai_training: AtomicCrawlerBucket::default(),
+            spoofed_seo: AtomicCrawlerBucket::default(),
+            routes: DashMap::with_shard_amount(32),
+            asns: DashMap::with_shard_amount(32),
+            gearbox: AutoGearbox::new(),
+            diagnostics: ProxyTopologyDiagnostics::new(),
+            next_intercept_id: AtomicU64::new(1),
+            intercepts: Mutex::new(VecDeque::with_capacity(INTERCEPT_RING_CAPACITY)),
+        }
+    }
+
+    /// Increments verified human pass-cookie hits.
+    pub fn inc_human_passed(&self) {
+        self.human_passed_total.fetch_add(1, Ordering::Relaxed);
+        self.rolling_60s.record(current_unix_sec(), true);
+    }
+
+    /// Increments exempted route/protocol hits.
+    pub fn inc_exempt_passed(&self) {
+        self.exempt_passed_total.fetch_add(1, Ordering::Relaxed);
+        self.rolling_60s.record(current_unix_sec(), true);
+    }
+
+    /// Records issuance of a visitor challenge (`Silent` or `Checkbox`).
+    pub fn inc_challenge_issued(&self, level: GateLevel) {
+        self.rolling_60s.record(current_unix_sec(), false);
+        match level {
+            GateLevel::Checkbox => {
+                self.checkbox_challenges_issued
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            GateLevel::Exempt | GateLevel::Silent => {
+                self.silent_challenges_issued
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Records a solved visitor challenge (`Silent` or `Checkbox`).
+    pub fn inc_challenge_solved(&self, level: GateLevel) {
+        match level {
+            GateLevel::Checkbox => {
+                self.checkbox_challenges_solved
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            GateLevel::Exempt | GateLevel::Silent => {
+                self.silent_challenges_solved
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Records a zero-false-positive escalation from `Silent` to `Checkbox`.
+    pub fn inc_challenge_escalated(&self) {
+        self.challenges_escalated.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records a pre-challenge `Silent -> Checkbox` escalation caused by a cloud datacenter ASN.
+    pub fn inc_datacenter_escalation(&self) {
+        self.datacenter_escalations_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records traffic volume by ASN within a strictly bounded `256`-entry map.
+    pub fn record_asn_traffic(&self, identity: &IpNetworkIdentity, outcome: AsnTrafficOutcome) {
+        let Some(asn) = identity.asn else {
+            return;
+        };
+        if let Some(existing) = self.asns.get(&asn) {
+            existing.record(outcome);
+            return;
+        }
+        if self.asns.len() >= MAX_TRACKED_ASNS {
+            return;
+        }
+        let stats = AsnAtomicStats::new(identity);
+        stats.record(outcome);
+        self.asns.insert(asn, stats);
+    }
+
+    /// Records a rejected challenge verification attempt.
+    pub fn inc_challenge_rejected(&self) {
+        self.challenges_rejected.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records a blocked cookie-export attempt (`AES-256-GCM` protocol binding mismatch).
+    pub fn inc_cookie_export_blocked(&self) {
+        self.cookie_exports_blocked.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records a blocked nonce replay or multi-subnet proxy-pool session.
+    pub fn inc_replay_or_pool_blocked(&self) {
+        self.replays_or_pools_blocked
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records an API request rejected by `X-Silkgate-Sig` per-request dynamic signature verification.
+    pub fn inc_dynamic_sig_blocked(&self) {
+        self.rolling_60s.record(current_unix_sec(), false);
+        self.dynamic_sigs_blocked.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records a per-session (`session_id`) route rate-limit (`429`) hit.
+    pub fn inc_session_rate_limited(&self) {
+        self.rolling_60s.record(current_unix_sec(), false);
+        self.session_rate_limited_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records a passive upstream origin error (`502/503/504` or connect failure).
+    pub fn inc_upstream_error(&self) {
+        self.upstream_errors_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records a dropped non-blocking `JSONL` security stream line when the bounded queue is full.
+    pub fn inc_event_log_dropped(&self) {
+        self.event_logs_dropped_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records a classified crawler hit and its policy disposition.
+    pub fn record_crawler(&self, kind: CrawlerKind, action: BotAction) {
+        self.rolling_60s
+            .record(current_unix_sec(), action == BotAction::Allow);
+        match kind {
+            CrawlerKind::VerifiedSeo => self.verified_seo.record(action),
+            CrawlerKind::SocialPreview => self.social_preview.record(action),
+            CrawlerKind::AiSearch => self.ai_search.record(action),
+            CrawlerKind::AiCoding => self.ai_coding.record(action),
+            CrawlerKind::AiTraining => self.ai_training.record(action),
+            CrawlerKind::SpoofedSeo => self.spoofed_seo.record(action),
+        }
+    }
+
+    /// Passively records upstream origin latency for `path` within a strictly bounded `256`-route table.
+    pub fn record_route_latency(&self, path: &str, latency_us: u64) {
+        let key = truncate_str(path, 96);
+        if let Some(existing) = self.routes.get(key.as_str()) {
+            existing.hits.fetch_add(1, Ordering::Relaxed);
+            existing
+                .total_latency_us
+                .fetch_add(latency_us, Ordering::Relaxed);
+            existing
+                .max_latency_us
+                .fetch_max(latency_us, Ordering::Relaxed);
+            return;
+        }
+        if self.routes.len() >= MAX_TRACKED_ROUTES {
+            return;
+        }
+        let stats = RouteAtomicStats::default();
+        stats.hits.store(1, Ordering::Relaxed);
+        stats.total_latency_us.store(latency_us, Ordering::Relaxed);
+        stats.max_latency_us.store(latency_us, Ordering::Relaxed);
+        self.routes.insert(key, stats);
+    }
+
+    /// Appends an entry to the 200-item live intercept ring buffer (evicting oldest when full)
+    /// and returns its monotonic sequence `id`.
+    pub fn record_intercept(&self, event: InterceptEvent<'_>) -> u64 {
+        let id = self.next_intercept_id.fetch_add(1, Ordering::Relaxed);
+        let (asn, as_org, country, is_datacenter) = match event.network {
+            Some(network) => (
+                network.asn,
+                truncate_str(&network.as_org, 48),
+                truncate_str(&network.country_code, 4),
+                network.is_datacenter,
+            ),
+            None => (None, String::new(), String::new(), false),
+        };
+        let record = InterceptRecord {
+            id,
+            timestamp_unix: event.timestamp_unix,
+            client_ip: truncate_str(event.client_ip, 64),
+            asn,
+            as_org,
+            country,
+            is_datacenter,
+            method: truncate_str(event.method, 12),
+            path: truncate_str(event.path, 160),
+            user_agent: truncate_str(event.user_agent, 160),
+            category: truncate_str(event.category, 32),
+            reason: truncate_str(event.reason, 48),
+            action: truncate_str(event.action, 32),
+            verify_detail: None,
+            challenge_nonce: None,
+        };
+
+        let mut ring = self
+            .intercepts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ring.len() >= INTERCEPT_RING_CAPACITY {
+            ring.pop_front();
+        }
+        ring.push_back(record);
+        id
+    }
+
+    /// Returns the live intercept log ordered newest-first (`<= 200` items).
+    #[must_use]
+    pub fn recent_intercepts(&self) -> Vec<InterceptRecord> {
+        let ring = self
+            .intercepts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ring.iter().rev().cloned().collect()
+    }
+
+    /// Captures a consistent atomic telemetry snapshot for the Admin UI or `silkgate top`.
+    #[must_use]
+    pub fn snapshot(&self) -> MetricsSnapshot {
+        let mut top_routes: Vec<RouteTelemetryItem> = self
+            .routes
+            .iter()
+            .map(|entry| {
+                let hits = entry.value().hits.load(Ordering::Relaxed);
+                let total_us = entry.value().total_latency_us.load(Ordering::Relaxed);
+                let max_us = entry.value().max_latency_us.load(Ordering::Relaxed);
+                let avg_ms = total_us.checked_div(hits).map_or(0, |us| us / 1_000);
+                RouteTelemetryItem {
+                    path: entry.key().clone(),
+                    hits,
+                    avg_latency_ms: avg_ms,
+                    max_latency_ms: max_us / 1_000,
+                }
+            })
+            .collect();
+        top_routes.sort_by(|left, right| {
+            right
+                .hits
+                .cmp(&left.hits)
+                .then_with(|| left.path.cmp(&right.path))
+        });
+        top_routes.truncate(16);
+
+        let mut top_asns: Vec<AsnTelemetryItem> = self
+            .asns
+            .iter()
+            .map(|entry| AsnTelemetryItem {
+                asn: *entry.key(),
+                as_org: entry.value().as_org.clone(),
+                country: entry.value().country.clone(),
+                is_datacenter: entry.value().is_datacenter,
+                allowed: entry.value().allowed.load(Ordering::Relaxed),
+                challenged: entry.value().challenged.load(Ordering::Relaxed),
+                denied: entry.value().denied.load(Ordering::Relaxed),
+            })
+            .collect();
+        top_asns.sort_by(|left, right| {
+            let left_intercepted = left.challenged.saturating_add(left.denied);
+            let right_intercepted = right.challenged.saturating_add(right.denied);
+            right_intercepted
+                .cmp(&left_intercepted)
+                .then_with(|| right.allowed.cmp(&left.allowed))
+                .then_with(|| left.asn.cmp(&right.asn))
+        });
+        top_asns.truncate(12);
+
+        let (recent_60s_passed, recent_60s_intercepted) =
+            self.rolling_60s.sum_recent_60s(current_unix_sec());
+
+        MetricsSnapshot {
+            cumulative_since_unix: self.cumulative_since_unix.load(Ordering::Relaxed),
+            human_passed_total: self.human_passed_total.load(Ordering::Relaxed),
+            exempt_passed_total: self.exempt_passed_total.load(Ordering::Relaxed),
+            recent_60s_passed,
+            recent_60s_intercepted,
+            silent_challenges_issued: self.silent_challenges_issued.load(Ordering::Relaxed),
+            checkbox_challenges_issued: self.checkbox_challenges_issued.load(Ordering::Relaxed),
+            silent_challenges_solved: self.silent_challenges_solved.load(Ordering::Relaxed),
+            checkbox_challenges_solved: self.checkbox_challenges_solved.load(Ordering::Relaxed),
+            challenges_escalated: self.challenges_escalated.load(Ordering::Relaxed),
+            datacenter_escalations_total: self.datacenter_escalations_total.load(Ordering::Relaxed),
+            challenges_rejected: self.challenges_rejected.load(Ordering::Relaxed),
+            cookie_exports_blocked: self.cookie_exports_blocked.load(Ordering::Relaxed),
+            replays_or_pools_blocked: self.replays_or_pools_blocked.load(Ordering::Relaxed),
+            dynamic_sigs_blocked: self.dynamic_sigs_blocked.load(Ordering::Relaxed),
+            session_rate_limited_total: self.session_rate_limited_total.load(Ordering::Relaxed),
+            upstream_errors_total: self.upstream_errors_total.load(Ordering::Relaxed),
+            event_logs_dropped_total: self.event_logs_dropped_total.load(Ordering::Relaxed),
+            verified_seo: self.verified_seo.load(),
+            social_preview: self.social_preview.load(),
+            ai_search: self.ai_search.load(),
+            ai_coding: self.ai_coding.load(),
+            ai_training: self.ai_training.load(),
+            spoofed_seo: self.spoofed_seo.load(),
+            top_routes,
+            top_asns,
+            gearbox: self.gearbox.snapshot(),
+        }
+    }
+}

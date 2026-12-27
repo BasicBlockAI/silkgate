@@ -1,0 +1,188 @@
+# 路由怎么配，四套常用模板
+
+先保持[观察模式](/zh/docs/onboarding)。**防护策略**里的可视化配置和 `silkgate.toml` 编辑器改的是同一份文件。先把下面的路径配好，其他选项用到时再查。
+
+## 一条请求会用哪条规则？
+
+`[[routes]]` **从上往下匹配，命中第一条就停**。白名单放最上面，具体页面和接口放中间，`/*` 放最下面。如果 `/api/*` 排在 `/api/webhook/*` 前面，支付回调就会先命中大范围规则，后面的放行规则根本用不上。
+
+| `level` | 开启正式防护后 | 适合用在哪儿 |
+| --- | --- | --- |
+| `exempt` 直接放行 | 访问该路径的**所有人**都跳过浏览器验证，后端仍要核对身份。 | 支付回调、手机 App、订阅源 |
+| `silent` 无感验证 | 新访客打开页面时自动检查，必要时再请他点一下。 | 文章、首页、网页接口 |
+| `checkbox` 点击验证 | 还没通过这一档验证的访客需要点一下。 | 登录页、结账页 |
+
+只匹配登录页就写 `pattern = "/login"`。`/api/mobile/*` 包含 `/api/mobile` 本身以及 `/api/mobile/orders` 等下级路径。没有命中任何规则的路径按 `silent` 处理。
+
+## 四套可以直接改的模板
+
+**选一套**改现有文件的路由部分，其他配置段和原来需要的白名单都保留。换成自己网站的实际路径，删掉重复项，最后只留一条 `/*`。用**路径匹配测试**试一个应该命中的地址，再试一个不该命中的地址。
+
+### 1. 个人博客或文档站
+
+订阅工具不会点验证框，让它直接读取 `/rss.xml`。你的订阅地址如果是 `/feed.xml`，就把第一条改成这个地址。
+
+```toml
+[[routes]]
+pattern = "/rss.xml"
+level = "exempt"
+
+[[routes]]
+pattern = "/*"
+level = "silent"
+```
+
+### 2. AI 流式聊天
+
+这里每个会话每分钟最多发起 30 次请求。一条回答即使分 200 段发回来，也只算一次请求。聊天入口页要保留验证，这样浏览器才能先拿到通行凭证。
+
+```toml
+[[routes]]
+pattern = "/api/chat"
+level = "silent"
+session_rpm = 30
+
+[[routes]]
+pattern = "/*"
+level = "silent"
+```
+
+若网页用 `fetch` 发起对话，还想每次都检查签名，先[接入签名脚本](/zh/docs/api-shield)，再在 `session_rpm` 下一行加 `require_dynamic_sig = true`。
+
+### 3. 登录、结账和支付回调
+
+让用户在**打开页面时**完成点击，再提交表单。支付平台发通知走的是另一个地址。按商户后台填写的回调路径放行，并在后端检查支付签名。
+
+```toml
+[[routes]]
+pattern = "/api/webhook/*"
+level = "exempt"
+
+[[routes]]
+pattern = "/login"
+level = "checkbox"
+
+[[routes]]
+pattern = "/checkout"
+level = "checkbox"
+
+[[routes]]
+pattern = "/*"
+level = "silent"
+```
+
+### 4. 网页、App 和微信小程序共用一个域名 {#shared-api}
+
+假设三端都调 `/api/orders`，按路径放行会把三端一起放行。先保持观察模式，在应用里拆分路径或域名。只改 SilkGate 规则不会自动改掉后端的接口地址。
+
+这里让 App 和小程序调 `/api/mobile/orders`，网页用 `/api/web/orders`。网页要先[加入签名脚本](/zh/docs/api-shield)。两端的登录凭证都由后端照常检查。
+
+```toml
+[[routes]]
+pattern = "/api/mobile/*"
+level = "exempt"
+
+[[routes]]
+pattern = "/api/webhook/*"
+level = "exempt"
+
+[[routes]]
+pattern = "/api/web/*"
+level = "silent"
+require_dynamic_sig = true
+session_rpm = 60
+
+[[routes]]
+pattern = "/*"
+level = "silent"
+```
+
+## 按段查 silkgate.toml
+
+大部分设置保持原样就行。`[server]` 这样的单层方括号表示一个配置段，在原处修改即可。`[[routes]]` 这样的双层方括号每写一次就新增一项。行首带 `#` 的是注释，不生效。
+
+下面以 Linux 初始配置为准。安装脚本会把示例里的 `./data/` 改成 `/var/lib/silkgate/data/`。独立容器内部监听 `0.0.0.0:8080`。Nginx 一体化镜像把配置和数据放在 `/var/lib/silkgate/` 下。
+
+### `[server]` 和 `[tls]` · 请求从哪里来，发到哪里去
+
+| 字段 | 初始值和用途 |
+| --- | --- |
+| `bind` | `127.0.0.1:8080`，SilkGate 接收请求的地址。 |
+| `target` | `http://127.0.0.1:3000`，你的后端地址。也支持 `https://` 或 `unix:///run/app.sock`。 |
+| `unix_socket` | 可选，让同机代理通过本地套接字连接 SilkGate。 |
+| `preserve_host` | `true`，把访客访问的域名传给后端。 |
+| `target_host` | 可选。后端只认指定域名时填写，优先于 `preserve_host`。 |
+| `target_sni` | 可选。用 IP 连接 HTTPS 后端时，可以在这里指定证书对应的服务名。 |
+| `target_ca_cert_file` | 可选。内网证书由自己签发时，填对应的 CA 证书文件。 |
+| `target_insecure_skip_verify` | `false`，保留对后端证书的检查。 |
+| `trusted_proxies` | `["127.0.0.1/32", "::1/128"]`，信任本机代理。只添加你确认可信的代理地址。 |
+| `real_ip_header` | 可选。[使用 CDN](/zh/docs/modes#cdn) 时指定传递访客真实 IP 的请求头。 |
+| `expose_identity_headers` | `false`。开启后通过 `X-Silkgate-*` 请求头把流量类型、会话和可用的网络信息发给后端。 |
+
+`[tls]` 下的 `cert_file` 和 `key_file` 默认都没填。[直接提供 HTTPS](/zh/docs/#https) 时证书和私钥要一起填。Nginx 管证书时保留注释即可。
+
+### `[admin]` · Web 控制台
+
+- `enabled = true`，后台和网站共用端口，入口是随机路径。`default_locale = "auto"` 跟随浏览器，也可选 `en` 或 `zh-CN`。
+- `credentials_file` 默认是主密钥旁的 `admin.cred`，记录账号信息，密码只存哈希。`telemetry_file` 默认是同目录的 `telemetry.json`，保存统计和近期记录。
+- `auth_token` 允许脚本管理整个后台。`metrics_token` 只允许读取统计和近期事件。两项默认都不填。需要时分别生成 24–256 个可打印的 ASCII 随机字符，不含空格。
+
+### `[security]` · 观察模式、通行凭证和白名单
+
+**接入时请明确写上 `protection_mode = "observe"`。** 初始配置里已经有这一行。自己从头写文件时如果省略它，程序会按 `enforce` 正式防护运行。
+
+| 字段 | 初始值和用途 |
+| --- | --- |
+| `master_secret_file` | `./data/master.key`。妥善保管，重启时保留原文件，之前发出的凭证才能继续用。 |
+| `cookie_name` | `__sg_pass`，浏览器用这个 Cookie 记住验证结果。 |
+| `cookie_domain` | 默认只限当前主机。只在多个可信子域需要共用凭证时填父域名，如 `example.com`。 |
+| `cookie_ttl_secs` | `14400` 秒（4 小时），范围 60–604800 秒。 |
+| `spa_grace_secs` | `300` 秒（5 分钟），给闲置页面上符合条件的请求留出宽限时间。范围 0–3600 秒。 |
+| `strict_ip_binding` | `false`，方便手机切换网络。设为 `true` 会绑定 IPv4 的 `/24` 或 IPv6 的 `/48` 网段。 |
+| `verify_rate_limit_per_min` | `0`，不限制同一网段每分钟的验证次数。限制单个会话调用接口请用 `session_rpm`。 |
+| `allow_ips`、`deny_ips` | 都是 `[]`。按单个 IP 或网段放行、封禁，先于路由判断。多人共用的 IP 会影响所有人。 |
+| `bypass_token` | 默认不填。自有服务器的定时任务可通过 `X-Silkgate-Bypass` 发送 24–256 位无空格的可打印 ASCII 随机密钥。转发前会移除该头。别写进网页或客户端。 |
+
+**静态文件。** `exempt_static_assets = true` 时，普通 `/*` 下的脚本、字体和图片等资源随页面加载，一般无需另行验证。仅适用于加载资源的 `GET` 和 `HEAD` 请求。更具体的规则、`/*` 上的限频或签名要求优先生效。
+
+反向代理能检查文件实际返回的是不是 HTML 或 JSON。ForwardAuth 只能看到请求，一体化镜像还可能直接提供静态文件。如果有付费图片，或带图片后缀的动态接口，建议关掉这项，只放行 `/assets/*` 等公开目录。
+
+### `[challenge]` · 验证页上的帮助信息
+
+三项默认都留空，卡片底部不显示额外的联系邮箱或隐私链接。`contact_email` 填联系邮箱，`legal_url` 填隐私声明链接。`legal_label` 可以自定义链接文字，不填就跟随访客语言。
+
+### `[bots]` · 搜索和自动抓取
+
+每类可以单独选 `allow` 放行、`challenge` 验证或 `deny` 拒绝。[了解如何核实爬虫身份](/zh/docs/bots-and-geoip)。
+
+| 字段 | 初始值和用途 |
+| --- | --- |
+| `seo_engines`、`ai_search` | `allow`，允许身份核实过的搜索引擎和 AI 搜索访问。 |
+| `social_previews`、`social_preview_rpm` | `allow`，每个网段每分钟 12 次链接预览。 |
+| `ai_coding`、`ai_coding_rpm` | `challenge`。若选择放行，每个网段每分钟 10 次。 |
+| `ai_training`、`spoofed_bots` | `deny`，拒绝已识别的训练爬虫和身份核实失败的爬虫。 |
+| `emit_content_signals` | `false`。开启后可通过 `Content-Signal` 响应头告知爬虫你的选择。 |
+| `verified_bot_cidrs` | `[]`。只添加已经核实的爬虫 IP 网段。 |
+| `auto_sync_official_feeds` | `false`。开启后定期下载官方地址列表。 |
+| `feed_refresh_secs` | `43200` 秒（12 小时），范围 300–604800 秒。 |
+| `feeds_cache_file` | `./data/bot-feeds-cache.json`，保存下载好的网段列表。 |
+
+默认没有自定义订阅源。每个 `[[bots.remote_feeds]]` 都要填 `name` 和 `url`。用 `target` 指定对应的爬虫，如 `googlebot`。默认的 `verified_bots` 适用于所有支持核实的爬虫身份，只有能为这些身份背书的来源才适合用这个值。
+
+### `[geoip]` · 访客从哪里来
+
+- `asn_db_file` 用 `./data/silkgate-asn.mmdb` 查网络运营方，`country_db_file` 用 `./data/silkgate-country.mmdb` 查国家或地区。缺少相应文件会跳过查询。
+- `escalate_datacenter_asn = true`，安装网络归属库后，来自云机房的新访客可能需要点一下。
+- `escalate_asns` 和 `deny_asns` 初始都是 `[]`。前者给指定网络增加点击验证，后者在正式防护时直接封禁整个网络。
+
+### `[gearbox]` · 网站忙不过来时
+
+实验功能，初始为 `enabled = false`，`sensitivity = "balanced"`。灵敏度也可以选 `relaxed` 或 `strict`。如果每次新访客激增，后端都会变慢或报错，再考虑开启。
+
+### `[logging]` · 长期保存事件
+
+`event_log = "off"` 时仍能在控制台看近期记录。想写入容器日志就用 `stdout`，想按行保存 JSON 就用 `file`。默认 `file` 是 `./data/events.jsonl`。`max_file_size_mb = 10` 表示文件到 10 MiB 时轮换，保留一份 `.1` 备份，可设 1–100。
+
+### `[[routes]]` · 路由的可选项
+
+每条规则要有 `pattern` 和 `level`。`silent` 和 `checkbox` 可用 `session_rpm` 限制每个会话每分钟命中这条规则的请求数，范围 1–100000，不填就不限。`require_dynamic_sig` 默认是 `false`。`exempt` 规则不加这两项。

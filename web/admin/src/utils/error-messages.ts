@@ -1,0 +1,54 @@
+import type { AdminLocaleMessages } from "../i18n/types";
+
+type ErrorKey = keyof AdminLocaleMessages["errors"];
+
+const gatewayErrors: readonly [RegExp, ErrorKey][] = [
+  [/request_body_too_large|^HTTP 413$/i, "bodyTooLarge"],
+  [/csrf_header_required/i, "csrf"],
+  [/csrf_origin_mismatch/i, "csrfOrigin"],
+  [/rate_limited|^HTTP 429$/i, "rateLimited"],
+  [/immutable over HTTP hot reload|requires? a process restart|startup listener|restart or send SIGHUP/i, "immutable"],
+  [/cookie_domain/i, "cookieDomain"],
+  [/contact_email/i, "contactEmail"],
+  [/legal_url/i, "legalUrl"],
+  [/invalid IP(?: address)? or CIDR/i, "invalidIp"],
+  [/too broad|overly broad|prefix length|minimum prefix/i, "broadCidr"],
+  [/reserved|private(?:-use)? ASN|\bASN\s*0\b/i, "reservedAsn"],
+  [/checksum|sha-?256 mismatch|\.mmdb|geoip.*(?:download|update|network)|download.*geoip/i, "geoIp"],
+  [/network(?:error| error)|failed to fetch|fetch failed|HTTP request failed/i, "network"],
+  [
+    /\bloopback\b|deny[\s\S]*(?:\b127\.0\.0\.1\b|(?:^|[^\da-f:])::1\b)|(?:\b127\.0\.0\.1\b|(?:^|[^\da-f:])::1\b)[\s\S]*deny/i,
+    "loopback",
+  ],
+];
+
+export function formatGatewayErrorDetail(rawError: string, messages: AdminLocaleMessages): string {
+  const detail = rawError.trim();
+  if (/non-loopback|loopback mirror/i.test(detail)) return detail;
+  const diagnostic = detail.replace(/^\s*\d*\s*\|.*$/gm, "");
+  const match = gatewayErrors.find(([pattern]) => pattern.test(diagnostic));
+  return match ? messages.errors[match[1]] : detail;
+}
+
+export function extractTomlErrorLocation(errorText: string): { line: number; column?: number } | null {
+  const match = /\bline\s+(\d+)\b(?:,?\s+column\s+(\d+)\b)?/i.exec(errorText);
+  if (!match) return null;
+  const line = Number(match[1]);
+  const column = Number(match[2]);
+  if (!Number.isSafeInteger(line) || line < 1) return null;
+  return Number.isSafeInteger(column) && column > 0 ? { line, column } : { line };
+}
+
+/** Textarea offsets use UTF-16 code units. Exclude the newline, including a CR in CRLF input. */
+export function tomlLineRange(text: string, line: number) {
+  if (!Number.isSafeInteger(line) || line < 1) return null;
+  let start = 0;
+  for (let current = 1; current < line; current++) {
+    const newline = text.indexOf("\n", start);
+    if (newline < 0) return null;
+    start = newline + 1;
+  }
+  const newline = text.indexOf("\n", start);
+  const end = newline < 0 ? text.length : newline;
+  return { start, end: end > start && text[end - 1] === "\r" ? end - 1 : end };
+}

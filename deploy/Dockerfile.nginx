@@ -1,0 +1,51 @@
+# Drop-in All-in-One `silkgate-nginx` Image (`image: nginx:*` -> `image: silkgate-nginx:*`)
+#
+# Compatible out-of-the-box with ANY official Docker `nginx` base tag across `linux/amd64` & `linux/arm64`
+# (`nginx:1.27-alpine`, `nginx:stable-alpine`, `nginx:1.27`, `nginx:stable`, `nginx:latest`) because
+# `/usr/local/bin/silkgate` is compiled as a 100% statically linked `musl` ELF binary with built-in
+# read-only Nginx AST configuration weaving and dual-daemon supervision (zero `apk` / `apt` installs).
+ARG NGINX_IMAGE=nginx:1.27-alpine
+
+# Stage 1: Prepare Rust musl toolchain & compile path-remapped `#![no_std]` WASM micro-probe (`< 16 KiB`)
+FROM rust:1-alpine AS wasm-builder
+RUN apk add --no-cache binutils build-base cmake linux-headers musl-dev perl && \
+    rustup target add wasm32-unknown-unknown
+WORKDIR /build/silkgate-workspace
+COPY .cargo ./.cargo
+COPY Cargo.toml Cargo.lock clippy.toml ./
+COPY crates ./crates
+COPY xtask ./xtask
+RUN cargo xtask build-wasm
+
+# Stage 2: Build & test bilingual Web Admin UI (`< 100 KiB` gzipped) & Challenge HTML/SDK against fresh WASM
+FROM node:22-alpine AS ui-builder
+WORKDIR /build/silkgate-workspace/web
+COPY --from=wasm-builder /build/silkgate-workspace/crates/silkgate/assets/silkgate_wasm.wasm /build/silkgate-workspace/crates/silkgate/assets/silkgate_wasm.wasm
+COPY web/challenge ./challenge
+COPY web/admin ./admin
+RUN corepack enable && pnpm --dir ./admin install --frozen-lockfile && pnpm --dir ./admin run build
+
+# Stage 3: Compile stripped, path-remapped, 100% static musl Rust binary (`PT_INTERP`-free across Alpine & Debian)
+FROM wasm-builder AS rust-builder
+COPY deploy ./deploy
+COPY --from=ui-builder /build/silkgate-workspace/web ./web
+RUN HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')" && \
+    RUSTFLAGS="-C target-feature=+crt-static" cargo xtask release --skip-assets --target "$HOST_TRIPLE" && \
+    mkdir -p /out && \
+    cp "target/${HOST_TRIPLE}/release/silkgate" /out/silkgate
+
+# Stage 4: Layer single static binary + hooks directly onto official `nginx` image (zero OS package edits)
+FROM ${NGINX_IMAGE}
+COPY --from=rust-builder /out/silkgate /usr/local/bin/silkgate
+COPY --chmod=0755 deploy/nginx-entrypoint.sh /usr/local/bin/silkgate-nginx-entrypoint.sh
+COPY --chmod=0755 deploy/nginx-cli-shim.sh /usr/local/bin/nginx
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/licenses/silkgate/
+RUN mkdir -p /var/lib/silkgate /run/silkgate
+
+VOLUME ["/var/lib/silkgate"]
+EXPOSE 80 443
+STOPSIGNAL SIGQUIT
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD ["/usr/local/bin/silkgate", "nginx", "healthcheck"]
+ENTRYPOINT ["/usr/local/bin/silkgate-nginx-entrypoint.sh"]
+CMD ["nginx", "-g", "daemon off;"]

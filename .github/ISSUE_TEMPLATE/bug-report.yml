@@ -1,0 +1,37 @@
+name: Bug Report
+description: Report a reproducible crash, proxy forwarding issue, config reload error, or Admin UI defect
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: SilkGate Version & Commit
+      placeholder: "e.g., v0.1.0 (commit abc1234) on Linux x86_64"
+    validations:
+      required: true
+  - type: dropdown
+    id: topology
+    attributes:
+      label: Deployment Topology
+      options:
+        - Standalone HTTPS Reverse Proxy
+        - Behind Nginx (auth_request / ForwardAuth)
+        - Behind Nginx / Caddy (reverse_proxy)
+        - Behind Public CDN + Origin Proxy
+        - Docker / Kubernetes
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Observed vs. Expected Behavior
+      description: Describe what actually happened versus what should have happened. Distinguish gateway responses from upstream origin errors.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction & Sanitized Config
+      description: Provide steps to reproduce and relevant `silkgate.toml` / proxy headers. REDACT `MASTER_SECRET`, cookies, and private keys.
+    validations:
+      required: true

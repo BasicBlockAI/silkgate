@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Workspace Gate (xtask verify & size budgets)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 & pnpm
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install frontend & documentation dependencies and build site
+        run: |
+          corepack enable
+          pnpm --dir web/admin install --frozen-lockfile
+          npm --prefix website ci --no-audit --no-fund
+          npm --prefix website run build
+
+      - name: Setup Rust toolchain (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run single-command verification gate
+        run: cargo xtask verify
+
+      - name: Build hardened release binary & enforce zero embedded metadata leaks
+        run: |
+          cargo xtask release --skip-assets
+          ./target/release/silkgate --version
+          ./target/release/silkgate check --config deploy/silkgate.example.toml
+          ./target/release/silkgate init --nginx > /dev/null
