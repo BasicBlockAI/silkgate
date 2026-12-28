@@ -1,6 +1,6 @@
 ---
 layout: page
-title: 用 Rust 写的防爬反向代理
+title: 面向网站与 API 的自托管防爬网关
 sidebar: false
 ---
 

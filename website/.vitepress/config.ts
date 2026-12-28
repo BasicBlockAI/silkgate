@@ -24,7 +24,7 @@ const LOCALE_PERSIST_HEAD_SCRIPT = `(() => {
 export default defineConfig({
   title: "SilkGate",
   description:
-    "SilkGate is a Rust reverse proxy that blocks scrapers and protects APIs from abuse. It ships as a single binary with a built-in web console.",
+    "Self-hosted bot protection for websites and APIs. Verify real browsers first, then rate-limit and protect APIs by session instead of by IP.",
   appearance: "dark",
   cleanUrls: true,
   markdown: {
@@ -97,7 +97,7 @@ export default defineConfig({
       lang: "zh-CN",
       link: "/zh/",
       description:
-        "SilkGate 是用 Rust 写的反向代理，能拦截恶意抓取，防止 API 被滥用。代理和 Web 控制台打包在同一个可执行文件里。",
+        "面向网站与 API 的自托管防爬网关。先核验真实浏览器，再按会话而非 IP 限流与保护接口，单个静态文件内置 Web 控制台。",
       themeConfig: {
         logoLink: "/zh/",
         nav: [

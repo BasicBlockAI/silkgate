@@ -7,19 +7,19 @@
   </picture>
 </a>
 
-<h3>Block scrapers. Let the real Googlebot through.</h3>
+<h3>Self-hosted bot protection for websites and APIs</h3>
 
 <p>
-  A self-hosted Rust reverse proxy for websites and APIs, with a built-in Web Console.<br>
-  <strong>9.1 MiB</strong> static Linux binary · <strong>13.1 MiB</strong> idle RSS · <a href="#benchmarks"><strong>89,600 req/s</strong> ForwardAuth / <strong>36,500 req/s</strong> full proxy on 4 workers</a>
+  <strong>Verify real browsers first, then rate-limit and protect APIs by session instead of by IP.</strong><br>
+  <strong>9.1 MiB</strong> static Rust binary · <strong>13.1 MiB</strong> idle RSS · Built-in Web Console · Standalone or alongside Nginx
 </p>
 
 </div>
 
-- **Skip the proof-of-work spinner.** A `15.6 KiB` WebAssembly check finishes in `< 15 ms` without burning visitor CPU. Uncertain requests fall back to a simple checkbox.
-- **Give each session its own quota.** Rate-limit `/api/search` or `/api/chat` per browser session. One busy user can’t use up everyone else’s quota on the same office or campus Wi-Fi.
-- **Block copied cookies and API replays.** Cookies bind to the client’s TLS profile while surviving Wi-Fi ↔ 5G switches. An optional `1.98 KiB` script signs API calls with no backend changes.
-- **Verify search and AI crawlers.** Checks DNS and official IP lists so real `Googlebot`, `Bingbot`, `OAI-SearchBot`, and `PerplexityBot` pass through while fake `User-Agent`s and AI training scrapers get blocked.
+- **Local `< 15 ms` browser check.** Runs a WebAssembly environment check in the browser without proof-of-work hashing; uncertain requests fall back to a checkbox.
+- **Per-session rate limits.** Quotas apply per verified browser session rather than per public IP, so one busy client behind an office or campus NAT never blocks everyone else.
+- **TLS-bound cookies & API signing.** Pass cookies bind to the client’s TLS profile (surviving Wi-Fi ↔ cellular switches while failing in `curl`); optional client-side signing stops API replays with zero backend changes.
+- **Verified crawler rules.** Checks DNS and official IP ranges to let real search and AI search crawlers through while blocking spoofed `User-Agent`s and bulk scrapers.
 
 <div align="center">
 
@@ -59,26 +59,32 @@
 
 ## Why SilkGate?
 
-Give `/api/search` a per-IP limit of 1 request per second in Nginx: **50 people in one office** share 1 request per second combined, while **1 scraper with 50 residential IPs** gets 50 requests per second. SilkGate counts requests per verified browser session instead. Only the session that hits the limit gets `HTTP 429`; everyone else on the same network keeps working.
+Per-IP rate limits struggle on shared networks and high-cost endpoints: set the threshold too low and legitimate users behind an office or campus NAT block each other; set it high enough for a shared IP and automated clients can hammer `/api/search` or `/api/chat`. SilkGate verifies the client environment first, then enforces limits per session and per request:
 
-SilkGate runs directly at your origin as **one `9.1 MiB` static binary** (`Tokio + Rustls + Hyper 1.x`) with TLS 1.3, the browser probe, the API signing SDK, and the Web Console built in. Keep your existing DNS and CDN. No Redis, no PostgreSQL. Verified visitors get your upstream HTML, JSON, `SSE` token streams, and `WebSocket` upgrades byte for byte.
+| Scenario | Per-IP limits / plain page gates | SilkGate |
+| :--- | :--- | :--- |
+| Multiple browsers share an office or campus NAT IP | Everyone shares one quota; one noisy client blocks the whole IP | Each verified browser session gets its own quota; only that session receives `HTTP 429` |
+| A mobile user switches between Wi-Fi and cellular | Treated as a new IP or re-challenged | Pass cookie binds to the client’s TLS profile rather than locking to one IP |
+| Browser cookie exported to `curl` or Python scripts | Calls backend APIs directly until the cookie expires | Rejected on TLS profile mismatch; optional request signing blocks packet replays |
+
+SilkGate is written in pure Rust (`Tokio + Rustls + Hyper 1.x`) and packages TLS 1.3 termination, the WASM browser probe, the client signing SDK, and the Web Console into a single static binary. Deploy it directly at your origin while keeping your existing DNS and CDN, with no Redis or PostgreSQL. Upstream HTML, JSON, `SSE` token streams, and `WebSocket` upgrades pass through unmodified.
 
 ---
 
 ## Quick Start
 
-SilkGate boots in **`observe` (dry-run) mode** out of the box, so nothing is blocked until you review live traffic in the Web Console.
+SilkGate starts in **`observe` (dry-run) mode** by default, logging decisions without blocking traffic until you review live requests in the Web Console.
 
-### Option 1: Static Linux binary (`x86_64` / `arm64`)
+### Static Linux binary (`x86_64` / `arm64`)
 
 ```bash
 curl -fsSL https://silkgate.io/install.sh | sudo sh
 # Point `target` in /etc/silkgate/silkgate.toml to your app port (default http://127.0.0.1:3000), then start:
 sudo systemctl enable --now silkgate
-sudo journalctl -u silkgate -n 25 --no-pager   # prints your Web Console URL & initial password
+sudo journalctl -u silkgate -n 25 --no-pager   # prints Web Console URL & initial password
 ```
 
-### Option 2: Docker (`UID 1000`)
+### Docker (`UID 1000`)
 
 ```bash
 docker run -d --name silkgate --restart unless-stopped \
@@ -88,27 +94,27 @@ docker run -d --name silkgate --restart unless-stopped \
   -v silkgate-config:/etc/silkgate -v silkgate-data:/var/lib/silkgate/data \
   ghcr.io/basicblockai/silkgate:latest
 
-docker logs silkgate   # prints your Web Console URL & initial password
+docker logs silkgate   # prints Web Console URL & initial password
 ```
 
-- **Already running Nginx in Docker Compose?** Swap `image: nginx:*` to `ghcr.io/basicblockai/silkgate-nginx:latest` ([example](./deploy/compose.nginx.yaml)). Your `nginx.conf`, certificates, and ports stay untouched.
-- **Using host Nginx, Caddy, or Traefik?** Run `silkgate init --nginx` (or `--caddy` / `--traefik`) to generate a paste-ready integration snippet.
+- **Docker Compose + Nginx:** Replace `image: nginx:*` with `ghcr.io/basicblockai/silkgate-nginx:latest` ([Compose example](./deploy/compose.nginx.yaml)). Your existing `nginx.conf`, certificates, and ports stay unchanged.
+- **Host Nginx, Caddy, or Traefik:** Run `silkgate init --nginx` (or `--caddy` / `--traefik`) to generate a ForwardAuth integration snippet.
 
 > [!IMPORTANT]
-> Before switching from `observe` to `enforce` in the Web Console, exempt any non-browser endpoints (payment webhooks, native mobile app APIs, health checks) in **Live Inspector → Exempt path**. For Linux host-loopback origins (`--network host`), direct `:443` HTTPS, and Nginx TLS forwarding, see the **[5-Minute Deployment Guide](https://silkgate.io/docs/)**.
+> Payment webhooks, native mobile app endpoints, and health checks cannot run browser checks. Before switching from `observe` to `enforce`, exempt those paths in the Web Console under **Live Inspector → Exempt path**. For Linux host-loopback origins (`--network host`), direct `:443` HTTPS, and Nginx TLS header forwarding, see the **[5-Minute Deployment Guide](https://silkgate.io/docs/)**.
 
 ---
 
 ## Benchmarks
 
-**4 workers · 64 keep-alive connections · same origin (`65%` of bare Nginx `proxy_pass` throughput while running full cookie + TLS profile checks, adding `< 0.8 ms` at `p50`).**
+4 workers · 64 HTTP keep-alive connections · same origin. Full reverse-proxy mode includes pass-cookie validation, TLS profile checks, and request-header sanitization (`65%` of bare Nginx 1.27 `proxy_pass` throughput, `+0.79 ms` at `p50`):
 
 ```text
 HTTP path (4 workers, 64 conns)          Throughput (req/s)                       p50       p99
 
 Direct HTTP Origin (no proxy)            ############################  140,900   0.41 ms   0.94 ms
 SilkGate ForwardAuth (/__silkgate/auth)  ##################             89,600   0.69 ms   1.48 ms
-Bare Nginx 1.27 (proxy_pass, 0 checks)   ###########                    56,000   0.93 ms   4.18 ms
+Nginx 1.27 proxy_pass (no bot checks)    ###########                    56,000   0.93 ms   4.18 ms
 SilkGate Reverse Proxy (pass + headers)  #######                        36,500   1.72 ms   2.83 ms
 ```
 
@@ -116,12 +122,12 @@ SilkGate Reverse Proxy (pass + headers)  #######                        36,500  
 | :--- | ---: | :--- |
 | **Static Linux binary (`silkgate`)** | **`9.1 MiB`** | `musl` static executable (`< 10 MiB` CI limit, zero dynamic libraries) |
 | **Resident memory (`VmRSS`)** | **`13.1 MiB` idle** | **`30.8 MiB`** under 64-conn load (`< 50 MiB` with offline Country + ASN `.mmdb`) |
-| **Client payloads** | **`15.6 KiB` WASM** | `3.9 KiB` challenge HTML · `1.98 KiB` API SDK · `70.9 KiB` Web Console (gzipped) |
+| **Embedded web assets** | **`15.6 KiB` WASM** | `3.9 KiB` challenge HTML · `1.98 KiB` API SDK · `70.9 KiB` Web Console (gzipped) |
 | **Pass cookie check (1 core)** | **`137.6 ns`** (`7.27 M/s`) | Cached session + TLS/HTTP profile check (`3.09 µs` on cold `AES-256-GCM` decrypt) |
 | **API signature & replay check (1 core)** | **`1.11 µs`** (`900 K/s`) | `X-Silkgate-Sig` MAC + `2,048`-request sliding replay window |
 | **IP range lookup (1 core)** | **`22.5 ns`** (`44.5 M/s`) | Binary search across `8,192` merged IPv4 `/24` ranges |
 
-Reproduce on your machine ([source](./crates/silkgate/examples/bench.rs), measured above on Linux `x86_64`, AMD EPYC 7642, Rust `1.99.1`, `nginx:1.27-alpine` with `worker_processes 4; keepalive 64; access_log off`):
+Measured on Linux `x86_64`, AMD EPYC 7642, Rust `1.99.1`, and `nginx:1.27-alpine` (`worker_processes 4; keepalive 64; access_log off`). Reproduce locally ([benchmark source](./crates/silkgate/examples/bench.rs)):
 
 ```bash
 cargo run --release -p silkgate --example bench -- --with-nginx-docker
@@ -131,19 +137,19 @@ cargo run --release -p silkgate --example bench -- --with-nginx-docker
 
 ## How It Compares
 
-| Approach | What it checks | Visitor experience | What you run |
+| Approach | What it checks | Shared IPs & API traffic | Deployment |
 | :--- | :--- | :--- | :--- |
-| **Nginx per-IP limits** | Request rate per IP | Everyone behind one office/campus NAT shares one quota | Your existing Nginx |
-| **SHA-256 proof of work** | CPU time spent hashing | Spinner delay before reading; unbound cookies still replay APIs | A challenge proxy |
-| **Cloud bot filtering** | Provider signals & IP reputation | Provider-managed challenge pages | DNS / CNAME pointed at the provider |
-| **Multi-container WAF** | Request rules & payload signatures | Depends on enabled ruleset | Multiple services, often an external DB |
-| **SilkGate** | `< 15 ms` WASM probe, TLS-bound cookies, DNS/IP crawler checks, optional API signatures | Hidden for `200 ms` so most browsers pass unseen; checkbox fallback; per-session quotas | **One `9.1 MiB` binary (`13.1 MiB` idle RAM) at your origin** |
+| **Nginx per-IP limits** | Request rate per source IP | Users behind one office or campus NAT share one quota | Existing Nginx |
+| **SHA-256 proof of work** | Client CPU time spent hashing | First visit waits on hashing; unbound cookies remain reusable across HTTP tools | Challenge proxy |
+| **Cloud bot filtering** | Provider signals & IP reputation | Challenge behavior and quotas managed by the provider | DNS / CNAME routed through provider |
+| **Rule-based WAF** | Request rules & payload signatures | Focuses on exploit payloads; rate rules typically key on IP | Gateway service, often with external cache or DB |
+| **SilkGate** | `< 15 ms` WASM probe, TLS-bound cookies, API request signatures, DNS/IP crawler checks | Card delayed `200 ms` with checkbox fallback; per-session quotas and replay checks | **One `9.1 MiB` binary (`13.1 MiB` idle RAM) at your origin** |
 
 ---
 
 ## Documentation & Community
 
-- **[Documentation](https://silkgate.io/docs/)** · **[Interactive Playground](https://silkgate.io/playground)** · **[Architecture & Wire Format](./docs/architecture.md)** · **[Changelog](./CHANGELOG.md)**
-- **Build & test from source:** `cargo xtask verify` (full test & size gate) · `cargo xtask release` (stripped binary) — see **[CONTRIBUTING.md](./CONTRIBUTING.md)**
-- **Security:** Report vulnerabilities privately via GitHub Private Vulnerability Reporting — see **[SECURITY.md](./SECURITY.md)**
+- **[Documentation](https://silkgate.io/docs/)** · **[Interactive Playground](https://silkgate.io/playground)** · **[5-Minute Quickstart](./docs/guide/en/overview.md)** · **[Architecture & Wire Format](./docs/architecture.md)** · **[Changelog](./CHANGELOG.md)**
+- **Build & test from source:** `cargo xtask verify` (full test & size gate) · `cargo xtask release` (stripped binary). See **[CONTRIBUTING.md](./CONTRIBUTING.md)**.
+- **Security:** Report vulnerabilities privately via GitHub Private Vulnerability Reporting. See **[SECURITY.md](./SECURITY.md)**.
 - **License:** [Apache License, Version 2.0](./LICENSE)

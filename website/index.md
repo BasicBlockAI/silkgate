@@ -1,6 +1,6 @@
 ---
 layout: page
-title: Rust Reverse Proxy for Sites and APIs
+title: Self-Hosted Bot Protection for Websites and APIs
 sidebar: false
 ---
 
