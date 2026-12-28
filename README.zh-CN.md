@@ -7,19 +7,19 @@
   </picture>
 </a>
 
-<h3>面向网站与 API 的自托管防爬网关</h3>
+<h3>自托管防爬网关，适用于网站和 API</h3>
 
 <p>
-  <strong>把广谱扫描与脚本采集挡在源站门外，对真实浏览器按「会话」限流与保护接口。</strong><br>
-  单个 <strong>9.1 MiB</strong> Rust 静态文件 · 空载内存 <strong>13.1 MiB</strong> · 内置 Web 控制台 · 可独立反代或接入现有 Nginx
+  <strong>把漏洞扫描器和采集脚本拦在源站外，对真实浏览器按会话限流。</strong><br>
+  一个 <strong>9.1 MiB</strong> 的 Rust 静态可执行文件 · 空载内存占用 <strong>13.1 MiB</strong> · 内置 Web 控制台 · 可独立用作反向代理，也可配合现有的 Nginx 使用
 </p>
 
 </div>
 
-- **未过校验的探测与采集不回源**：转发第一条请求前先核验客户端环境。无论是扫 `/.env`、`/wp-admin` 的漏扫工具，还是低频直调 `/api/search` 的采集脚本，未通过校验均止步于网关。
-- **正常访客几乎无感，不篡改源站响应**：浏览器本地 `< 15 ms` 完成 WebAssembly 校验，验证卡片延迟 `200 ms` 显示，仅存疑请求需勾选确认；放行后不向 HTML 注入脚本，SSR、严格 `CSP`、`SSE` 流式输出与 `WebSocket` 原样透传。
-- **共享出口 IP 互不误伤，接口防复制凭证与重放**：按浏览器会话独立计数，办公网一人超限不影响同事；通行 Cookie 绑定 TLS 特征（手机切网不断连，复制到 `curl` / Python 即拒绝），核心接口支持前端签名防重放，后端零改动。
-- **先观察再拦截，接入零外部依赖**：默认 `observe` 模式只记录不拦截，在内置 Web 控制台核对真实流量、设好免验路径后再切 `enforce`；结合 DNS 与官方 IP 段核验放行 Google、Bing 及 AI 搜索爬虫。
+- **在网关拦住扫描器和采集脚本**：转发第一个请求前先检查浏览器环境。不管是探测 `/.env`、`/wp-admin` 的扫描器，还是直接请求 `/api/search` 的脚本，只要没通过验证，请求就到不了源站。
+- **大多数访客看不到验证提示，网关不改写源站 HTML**：浏览器在本地运行 WebAssembly 完成验证（`< 15 ms`），验证卡片等 `200 ms` 才会显示，只有自动验证结果不明确时才需要勾选确认；放行后不往 HTML 里注入脚本，SSR、严格的 `CSP`、`SSE` 事件流和 `WebSocket` 均不受影响。
+- **按会话限流，防止脚本冒用 Cookie 刷接口**：每个浏览器会话单独计数，办公室共用一个公网 IP 时，一人触发限流不会影响同事；通行 Cookie 绑定客户端 TLS 特征（手机切网后原会话仍然有效，复制到 `curl` 或 Python 脚本里则会被拒绝），关键接口还可在前端给请求签名防重放，后端不用改代码。
+- **默认观察模式，放行已验证的搜索爬虫**：启动后默认处于 `observe` 模式，只记录判定结果、不拦截请求，可在内置 Web 控制台查看实时流量、设好免验路径后再切换到 `enforce`；通过 DNS 和官方公布的 IP 段核实 Google、Bing 和 AI 搜索引擎的爬虫身份后再放行。
 
 <div align="center">
 
@@ -59,37 +59,37 @@
 
 ## 为什么用 SilkGate？
 
-公网服务的访问日志里，经常同时出现下面两类请求：
+在公网服务的访问日志里，经常能看到这样的记录：
 
 ```text
 GET /.env                 404
 GET /api/search?q=rust    200
 ```
 
-第一条是广谱漏扫或目录枚举；第二条路径与参数完全合法，业务后端已经实打实执行了一次检索（若是 `/api/chat`，则已经消耗了一次推理算力）。只要脚本轮换代理 IP、每个 IP 只请求一两次，传统的按 IP 限流和路径黑名单对这两类请求都很难奏效。
+扫描器批量查找漏洞、逐个尝试常见的文件和目录时，就会发出第一类请求；第二个请求的路径和参数都没问题，后端已经执行了一次搜索（换成 `/api/chat`，后端就已经调用了一次模型）。脚本每发一两次请求就换一个代理 IP，很难触发按 IP 设置的限流规则；光靠路径黑名单也很难拦全，因为扫描器会不断尝试新路径，而 `/api/search` 这样的接口正常用户也要用。
 
-**SilkGate 把准入校验放在转发第一条请求之前：** 在 `enforce` 模式下，除显式免验的路径和经 DNS / 官方网段核验的搜索爬虫外，客户端必须先通过浏览器 WASM 环境校验（或勾选确认），取得绑定自身 TLS 握手特征的通行 Cookie，请求才会到达源站。
+**SilkGate 先验证浏览器，再把第一个请求转发给源站：** 在 `enforce` 模式下，除你指定免验的路径和经 DNS / 官方 IP 段核实的搜索爬虫外，客户端必须先通过浏览器里的 WASM 验证（或按提示勾选确认），拿到与自身 TLS 握手特征绑定的通行 Cookie，请求才能到达源站。
 
-- **日常免追规则**：`nuclei`、`ffuf`、`sqlmap` 等命令行扫描器及 Python / Go 采集脚本不会执行页面内的浏览器校验，第一条请求就会在网关层被拦下。扫描器更新了漏洞路径字典，或脚本换了一批代理 IP，只要目标路径在保护范围内，你都无需新增拦截规则。
-- **站内精准管住高成本接口**：
-  - **办公网 / 校园网共享 IP**：按通过验证的浏览器会话独立计数，仅超限会话收到 `HTTP 429`，同出口其他用户不受影响。
-  - **手机从 Wi-Fi 切到 5G**：通行 Cookie 绑定客户端 TLS 特征而非绑死单 IP，网络切换保持原会话。
-  - **导出 Cookie 或抓包重放**：将浏览器 Cookie 复制到 `curl` / Python 会因 TLS 特征不匹配被拒绝；关键接口前端引入一行 `1.98 KiB` 脚本即可开启逐请求签名防重放，后端无需改代码。
-- **单文件原位部署**：纯 Rust（`Tokio + Rustls + Hyper 1.x`）编写，内置 TLS 1.3 反代与双语 Web 控制台，沿用现有 DNS 和 CDN，无需 Redis 或 PostgreSQL。
+- **不用跟着扫描器和采集脚本反复改规则**：`nuclei`、`ffuf`、`sqlmap` 这些命令行工具，以及直接用 Python 或 Go 发 HTTP 请求的采集脚本，都不会运行验证页面里的代码，访问受保护路径时第一个请求就会被网关拦下。以后扫描器往字典里加了新路径，或者采集脚本换了一批代理 IP，也不用为此再加拦截规则。
+- **通过验证后，继续保护开销大的接口**：
+  - **办公室或学校共用一个公网 IP**：每个通过验证的浏览器会话单独计数，只有触发限流的会话会收到 `HTTP 429`，共用这个公网 IP 的其他人不受影响。
+  - **手机从 Wi-Fi 切到 5G**：通行 Cookie 绑定的是客户端的 TLS 特征，切换网络后即使 IP 地址变了，原来的会话仍然有效。
+  - **复制 Cookie 或重放请求**：把浏览器里的 Cookie 复制到 `curl` 或 Python 脚本里，如果 TLS 特征不匹配，网关就会拒绝请求；关键接口只要在前端加一行代码引入 `1.98 KiB` 的签名 SDK，就能给每个请求签名，由网关负责验签和拦截重放请求，后端不用改代码。
+- **一个可执行文件就能部署**：完全用 Rust 编写（`Tokio + Rustls + Hyper 1.x`），内置支持 TLS 1.3 的反向代理和中英文 Web 控制台。现有的 DNS 和 CDN 都可以继续用，也不需要 Redis 或 PostgreSQL。
 
 ---
 
 ## 快速上手
 
-SilkGate 默认以 **`observe`（观察模式）** 启动，只记录判定日志，不拦截请求。启动后可在内置 Web 控制台查看实时流量、调整规则并开启拦截。
+SilkGate 启动后默认处于**观察模式（`observe`）**，只记录每个请求的判定结果，不拦截请求。你可以在内置的 Web 控制台查看实时请求和判定结果，调整好规则后再开启拦截。
 
 ### Linux 静态二进制（`x86_64` / `arm64`）
 
 ```bash
 curl -fsSL https://silkgate.io/install.sh | sudo sh
-# 将 /etc/silkgate/silkgate.toml 中的 target 改为后端服务地址（默认 http://127.0.0.1:3000），随后启动：
+# 把 /etc/silkgate/silkgate.toml 里的 target 改成后端服务地址（默认 http://127.0.0.1:3000），然后启动 SilkGate：
 sudo systemctl enable --now silkgate
-sudo journalctl -u silkgate -n 25 --no-pager   # 输出 Web 控制台访问路径与初始密码
+sudo journalctl -u silkgate -n 25 --no-pager   # 查看 Web 控制台的访问路径和初始密码
 ```
 
 ### Docker 部署（`UID 1000`）
@@ -102,40 +102,40 @@ docker run -d --name silkgate --restart unless-stopped \
   -v silkgate-config:/etc/silkgate -v silkgate-data:/var/lib/silkgate/data \
   ghcr.io/basicblockai/silkgate:latest
 
-docker logs silkgate   # 输出 Web 控制台访问路径与初始密码
+docker logs silkgate   # 查看 Web 控制台的访问路径和初始密码
 ```
 
-- **Docker Compose + Nginx**：将现有 `image: nginx:*` 替换为 `ghcr.io/basicblockai/silkgate-nginx:latest`（[Compose 示例](./deploy/compose.nginx.yaml)），原有的 `nginx.conf`、证书和端口无需改动。
-- **宿主机 Nginx、Caddy 或 Traefik**：运行 `silkgate init --nginx`（或 `--caddy` / `--traefik`）生成旁路鉴权接入配置片段。
+- **Docker Compose + Nginx**：把 Compose 文件里 Nginx 服务使用的镜像从 `nginx:*` 换成 `ghcr.io/basicblockai/silkgate-nginx:latest`（[Compose 示例](./deploy/compose.nginx.yaml)），原来的 `nginx.conf`、证书和端口都不用改。
+- **Nginx、Caddy 或 Traefik 直接运行在宿主机上**：运行 `silkgate init --nginx`（或 `--caddy` / `--traefik`）生成旁路鉴权所需的配置片段。
 
 > [!IMPORTANT]
-> 支付回调 Webhook、原生 App 接口和健康检查无法执行浏览器验证。切换到 `enforce` 拦截模式前，请在 Web 控制台的「**实时日志 → 放行路径**」中将这些路径设为免验。宿主机 `127.0.0.1` 回环源站（`--network host`）、直连 `443` 证书及 Nginx 转发头配置见 **[5 分钟安装与接入指南](https://silkgate.io/zh/docs/)**。
+> 发送支付回调（Webhook）的服务、原生 App 和健康检查程序都无法完成浏览器验证。切换到拦截模式（`enforce`）前，请在 Web 控制台打开「**实时日志 → 放行路径**」，把对应的路径设为免验。如果后端只监听宿主机上的 `127.0.0.1`（`--network host`）、需要让 SilkGate 直接监听 `443` 端口并配置 HTTPS 证书，或需要让 Nginx 转发 TLS 请求头，请参考 **[5 分钟安装与接入指南](https://silkgate.io/zh/docs/)**。
 
 ---
 
 ## 性能与资源占用
 
-4 个工作线程、64 条 HTTP 长连接访问同一源站。完整反代模式包含通行 Cookie 校验、客户端 TLS 特征比对与请求头清洗，吞吐量约为同配置 Nginx 1.27（仅 `proxy_pass` 转发）的 `65%`，`p50` 延迟增加 `0.79 ms`：
+压测使用 4 个工作线程，通过 64 条 HTTP 长连接访问同一个源站。SilkGate 用作完整反向代理时，会校验通行 Cookie、比对客户端的 TLS 特征并清洗请求头；同配置下 Nginx 1.27 仅通过 `proxy_pass` 转发请求，SilkGate 的吞吐量约为 Nginx 的 `65%`，`p50` 延迟比 Nginx 高 `0.79 ms`：
 
 ```text
-HTTP 链路 (4 线程, 64 条长连接)           吞吐量 (req/s)                           p50       p99
+HTTP 请求路径 (4 线程, 64 条长连接)       吞吐量 (req/s)                           p50       p99
 
-直连 HTTP 源站 (无代理基线)               ############################  140,900   0.41 ms   0.94 ms
+直连 HTTP 源站 (无代理基准)               ############################  140,900   0.41 ms   0.94 ms
 SilkGate 旁路鉴权 (/__silkgate/auth)      ##################             89,600   0.69 ms   1.48 ms
 Nginx 1.27 反代 (proxy_pass, 无防爬检查)  ###########                    56,000   0.93 ms   4.18 ms
-SilkGate 完整反代 (验票 + 请求头清洗)      #######                        36,500   1.72 ms   2.83 ms
+SilkGate 完整反代 (校验 Cookie + 请求头)  #######                        36,500   1.72 ms   2.83 ms
 ```
 
 | 指标 | 实测值 | 说明 |
 | :--- | ---: | :--- |
-| **Linux 静态可执行文件（`silkgate`）** | **`9.1 MiB`** | `musl` 静态链接（CI 上限 `< 10 MiB`，无动态库依赖） |
-| **常驻内存（`VmRSS`）** | **空载 `13.1 MiB`** | 64 连接压测下 **`30.8 MiB`**（加载离线国家 + ASN 库后 `< 50 MiB`） |
-| **内嵌前端资源** | **`15.6 KiB` WASM** | 验证页 `3.9 KiB` · 签名 SDK `1.98 KiB` · Web 控制台 `70.9 KiB`（均为 gzip 后） |
-| **通行 Cookie 校验（单核）** | **`137.6 ns`**（`727 万次/秒`） | 命中会话缓存 + TLS/HTTP 特征比对（未命中缓存完整解密 `3.09 µs`） |
-| **接口验签 + 防重放（单核）** | **`1.11 µs`**（`90 万次/秒`） | `X-Silkgate-Sig` 验签 + `2,048` 容量滑动防重放窗口 |
-| **IP 网段匹配（单核）** | **`22.5 ns`**（`4,450 万次/秒`） | 在 `8,192` 个合并后的 IPv4 `/24` 网段上做二分查找 |
+| **Linux 静态可执行文件（`silkgate`）** | **`9.1 MiB`** | 使用 `musl` 静态链接，不依赖动态库（CI 要求文件大小 `< 10 MiB`） |
+| **常驻内存（`VmRSS`）** | **空载 `13.1 MiB`** | 64 条长连接压测时占用 **`30.8 MiB`**（加载查询 IP 所属国家和 ASN 的离线库后 `< 50 MiB`） |
+| **内置前端资源** | **`15.6 KiB` WASM** | 验证页 `3.9 KiB` · 签名 SDK `1.98 KiB` · Web 控制台 `70.9 KiB`（均为 gzip 压缩后的大小） |
+| **通行 Cookie 校验（单核）** | **`137.6 ns`**（`727 万次/秒`） | 命中会话缓存时含 TLS/HTTP 特征比对（未命中缓存完整解密耗时 `3.09 µs`） |
+| **接口验签和防重放（单核）** | **`1.11 µs`**（`90 万次/秒`） | 验证 `X-Silkgate-Sig` 签名，用大小为 `2,048` 个请求的滑动窗口检测重放 |
+| **IP 网段匹配（单核）** | **`22.5 ns`**（`4,450 万次/秒`） | 在合并后的 `8,192` 个 IPv4 `/24` 网段中用二分法查找 |
 
-测试环境为 Linux `x86_64`、AMD EPYC 7642、Rust `1.99.1`、`nginx:1.27-alpine`（`worker_processes 4; keepalive 64; access_log off`）。在仓库根目录运行以下命令即可复现（[压测源码](./crates/silkgate/examples/bench.rs)）：
+测试环境为 Linux `x86_64`、AMD EPYC 7642、Rust `1.99.1`、`nginx:1.27-alpine`（`worker_processes 4; keepalive 64; access_log off`）。在仓库根目录运行下面的命令就能复现这组测试（[压测源码](./crates/silkgate/examples/bench.rs)）：
 
 ```bash
 cargo run --release -p silkgate --example bench -- --with-nginx-docker
@@ -145,19 +145,19 @@ cargo run --release -p silkgate --example bench -- --with-nginx-docker
 
 ## 方案对比
 
-| 方案 | 判定依据 | 共享 IP 与接口行为 | 部署依赖 |
+| 方案 | 检查什么 | 共用 IP 或调用接口时的表现 | 部署要求 |
 | :--- | :--- | :--- | :--- |
-| **Nginx 按 IP 限流** | 来源 IP 的请求速率 | 同一办公网/校园网出口共用一份额度 | 现有 Nginx |
-| **SHA-256 工作量证明** | 客户端提交的哈希计算结果 | 首次访问需等待哈希计算；未绑定 TLS 的 Cookie 仍可跨工具调用接口 | 验证代理组件 |
-| **云端托管防爬** | 服务商风控模型与 IP 信誉库 | 由服务商策略接管验证页与限流粒度 | 修改 DNS / CNAME 接入第三方网络 |
-| **传统规则型 WAF** | 请求特征规则与载荷签名 | 侧重漏洞载荷匹配，通常按 IP 统计频次 | 网关进程，部分方案需外部缓存或数据库 |
-| **SilkGate** | `< 15 ms` WASM 校验、TLS 绑定 Cookie、请求签名、DNS/IP 爬虫核验 | 验证卡片延迟 `200 ms` 显示，存疑降级勾选框；按会话独立限流并拦截重放 | **源站单个 `9.1 MiB` 可执行文件（空载 `13.1 MiB` 内存）** |
+| **Nginx 按 IP 限流** | 每个来源 IP 的请求速率 | 办公室或学校里，共用一个公网 IP 的用户也共用限额 | 使用现有的 Nginx |
+| **SHA-256 工作量证明** | 客户端提交的哈希值 | 首次访问时要等浏览器算出哈希值；如果 Cookie 未绑定 TLS 特征，复制到其他 HTTP 工具里也能继续调用接口 | 需要部署负责验证的代理 |
+| **云端托管防爬** | 服务商的风控模型和 IP 信誉库 | 由服务商决定何时显示验证页、按什么方式限流 | 修改 DNS 记录（如 CNAME），让流量经过服务商网络 |
+| **传统规则型 WAF** | 请求是否命中规则、是否包含已知攻击特征 | 主要针对利用已知漏洞的请求，通常按 IP 统计请求次数 | 需要部署网关，部分方案还需额外的缓存或数据库 |
+| **SilkGate** | WASM 浏览器验证（`< 15 ms`）、绑定 TLS 特征的 Cookie、请求签名，以及通过 DNS 和 IP 段核实爬虫身份 | 验证卡片等 `200 ms` 才显示，自动验证结果不明确时再提示访客勾选确认；每个会话单独限流，网关拦截重放请求 | **在源站部署一个 `9.1 MiB` 的可执行文件（空载占用 `13.1 MiB` 内存）** |
 
 ---
 
 ## 文档与社区
 
-- **[安装与配置文档](https://silkgate.io/zh/docs/)** · **[在线试用](https://silkgate.io/zh/playground)** · **[5 分钟首次部署指南](./docs/guide/zh-CN/overview.md)** · **[技术架构与协议](./docs/architecture.md)** · **[更新日志](./CHANGELOG.md)**
-- **从源码构建与测试**：`cargo xtask verify`（全量测试与体积检查）· `cargo xtask release`（编译静态发布包），详见 **[CONTRIBUTING.md](./CONTRIBUTING.md)**
-- **安全漏洞报告**：请通过 GitHub Private Vulnerability Reporting 私下提交，详见 **[SECURITY.md](./SECURITY.md)**
+- **[安装与配置文档](https://silkgate.io/zh/docs/)** · **[在线试用](https://silkgate.io/zh/playground)** · **[5 分钟部署指南](./docs/guide/zh-CN/overview.md)** · **[技术架构与协议](./docs/architecture.md)** · **[更新日志](./CHANGELOG.md)**
+- **从源码构建和测试**：`cargo xtask verify` 运行全部测试并检查可执行文件大小 · `cargo xtask release` 构建静态发布包，详见 **[CONTRIBUTING.md](./CONTRIBUTING.md)**
+- **报告安全漏洞**：请使用 GitHub 的私密漏洞报告功能（Private Vulnerability Reporting）提交，详见 **[SECURITY.md](./SECURITY.md)**
 - **开源协议**：[Apache License 2.0](./LICENSE)

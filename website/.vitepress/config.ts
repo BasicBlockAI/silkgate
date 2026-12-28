@@ -24,7 +24,7 @@ const LOCALE_PERSIST_HEAD_SCRIPT = `(() => {
 export default defineConfig({
   title: "SilkGate",
   description:
-    "Self-hosted bot protection for websites and APIs. Keep broad web scanners and scrapers off your origin, and rate-limit real browsers by session.",
+    "Self-hosted bot protection for websites and APIs. Stop vulnerability scanners and scrapers before their requests reach your origin, and rate-limit real browsers by session.",
   appearance: "dark",
   cleanUrls: true,
   markdown: {
@@ -97,7 +97,7 @@ export default defineConfig({
       lang: "zh-CN",
       link: "/zh/",
       description:
-        "面向网站与 API 的自托管防爬网关。把广谱扫描与脚本采集挡在源站门外，对真实浏览器按会话限流与保护接口。",
+        "适用于网站和 API 的自托管防爬网关。把漏洞扫描器和采集脚本拦在源站外，对真实浏览器按会话限流，单个可执行文件内置 Web 控制台。",
       themeConfig: {
         logoLink: "/zh/",
         nav: [
