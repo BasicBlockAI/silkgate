@@ -10,16 +10,16 @@
 <h3>Self-hosted bot protection for websites and APIs</h3>
 
 <p>
-  <strong>Verify real browsers first, then rate-limit and protect APIs by session instead of by IP.</strong><br>
+  <strong>Keep broad web scanners and scrapers off your origin. Rate-limit real browsers by session.</strong><br>
   <strong>9.1 MiB</strong> static Rust binary · <strong>13.1 MiB</strong> idle RSS · Built-in Web Console · Standalone or alongside Nginx
 </p>
 
 </div>
 
-- **Local `< 15 ms` browser check.** Runs a WebAssembly environment check in the browser without proof-of-work hashing; uncertain requests fall back to a checkbox.
-- **Per-session rate limits.** Quotas apply per verified browser session rather than per public IP, so one busy client behind an office or campus NAT never blocks everyone else.
-- **TLS-bound cookies & API signing.** Pass cookies bind to the client’s TLS profile (surviving Wi-Fi ↔ cellular switches while failing in `curl`); optional client-side signing stops API replays with zero backend changes.
-- **Verified crawler rules.** Checks DNS and official IP ranges to let real search and AI search crawlers through while blocking spoofed `User-Agent`s and bulk scrapers.
+- **Unverified probes and scrapers stop before your origin.** Checks client legitimacy before forwarding the very first request, whether a script is probing `/.env` and `/wp-admin` or scraping `/api/search` at low per-IP rates.
+- **Unseen by most visitors, zero HTML mutation.** Runs a local WebAssembly check in `< 15 ms` and delays the verification card by `200 ms`, prompting with a checkbox only when inconclusive. Injects no scripts into upstream HTML, keeping SSR, strict `CSP`, `SSE` streams, and `WebSocket` upgrades intact.
+- **Shared-IP safe quotas & API replay defense.** Rate-limits per verified browser session instead of public IP (no office or campus NAT collateral damage). Pass cookies bind to TLS traits (surviving Wi-Fi ↔ cellular switches while failing in `curl`), with optional client-side request signing and zero backend changes.
+- **Observe first, zero external services.** Boots in `observe` (dry-run) mode so you can inspect live traffic and exempt paths in the Web Console before enabling `enforce`. Verifies Google, Bing, and AI search crawlers via DNS and official IP ranges.
 
 <div align="center">
 
@@ -59,15 +59,23 @@
 
 ## Why SilkGate?
 
-Per-IP rate limits struggle on shared networks and high-cost endpoints: set the threshold too low and legitimate users behind an office or campus NAT block each other; set it high enough for a shared IP and automated clients can hammer `/api/search` or `/api/chat`. SilkGate verifies the client environment first, then enforces limits per session and per request:
+Public access logs routinely show these two requests side by side:
 
-| Scenario | Per-IP limits / plain page gates | SilkGate |
-| :--- | :--- | :--- |
-| Multiple browsers share an office or campus NAT IP | Everyone shares one quota; one noisy client blocks the whole IP | Each verified browser session gets its own quota; only that session receives `HTTP 429` |
-| A mobile user switches between Wi-Fi and cellular | Treated as a new IP or re-challenged | Pass cookie binds to the client’s TLS profile rather than locking to one IP |
-| Browser cookie exported to `curl` or Python scripts | Calls backend APIs directly until the cookie expires | Rejected on TLS profile mismatch; optional request signing blocks packet replays |
+```text
+GET /.env                 404
+GET /api/search?q=rust    200
+```
 
-SilkGate is written in pure Rust (`Tokio + Rustls + Hyper 1.x`) and packages TLS 1.3 termination, the WASM browser probe, the client signing SDK, and the Web Console into a single static binary. Deploy it directly at your origin while keeping your existing DNS and CDN, with no Redis or PostgreSQL. Upstream HTML, JSON, `SSE` token streams, and `WebSocket` upgrades pass through unmodified.
+The first is an opportunistic vulnerability or directory probe. The second hits a real route with valid parameters: your backend has already run a database query (or paid for an LLM inference call on `/api/chat`). When a script rotates proxy IPs and sends only one or two requests per IP, per-IP rate limits and static path blocklists rarely catch either one.
+
+**SilkGate checks admission before forwarding the very first request.** In `enforce` mode, aside from explicitly exempted routes and DNS/IP-verified search crawlers, a client must pass the browser WASM check (or a checkbox prompt) to obtain a TLS-bound pass cookie before any request reaches your origin.
+
+- **Stop chasing scanner wordlists and proxy pools.** CLI vulnerability scanners (`nuclei`, `ffuf`, `sqlmap`) and plain Python or Go HTTP scripts do not run the in-page browser check, so their first packet stops at the gateway. When scanners add new exploit paths to their wordlists or scrapers rotate residential IPs, protected routes require no new rules.
+- **Protect expensive APIs after verification:**
+  - **Shared office and campus NATs:** Quotas are tracked per verified browser session. Only the session that exceeds its budget receives `HTTP 429`; coworkers on the same IP keep working.
+  - **Mobile Wi-Fi to cellular handovers:** Pass cookies bind to client TLS traits rather than locking to a single IP, keeping active sessions intact across network switches.
+  - **Copied cookies and API replays:** Exporting a browser cookie into `curl` or Python fails on TLS profile mismatch; adding a `1.98 KiB` frontend script enables per-request signature and replay checks with zero backend code changes.
+- **Single-binary origin deployment:** Written in pure Rust (`Tokio + Rustls + Hyper 1.x`) with TLS 1.3 termination and a bilingual Web Console built in. Keep your existing DNS and CDN, with no Redis or PostgreSQL.
 
 ---
 
