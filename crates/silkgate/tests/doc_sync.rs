@@ -5,7 +5,10 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use silkgate::config::{RemoteBotFeedConfig, RouteGateLevel, RouteRule, SilkGateConfig};
+use silkgate::config::{
+    BotPolicyAction, RemoteBotFeedConfig, RouteGateLevel, RouteRule, SilkGateConfig,
+};
+use silkgate::core::agent_readiness::{OriginDiscoveryInput, analyze_origin_discovery};
 use silkgate::core::bot_feeds::RemoteFeedTarget;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -227,6 +230,59 @@ fn markdown_relative_links_across_repo_and_website_docs_resolve_cleanly() -> Tes
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn official_website_robots_and_llms_txt_align_with_agent_readiness_policy() -> TestResult {
+    let root = workspace_root()?;
+    let robots_txt = fs::read_to_string(root.join("website/public/robots.txt"))?;
+    let llms_txt = fs::read_to_string(root.join("website/public/llms.txt"))?;
+
+    let mut cfg = SilkGateConfig::default_local();
+    cfg.bots.seo_engines = BotPolicyAction::Allow;
+    cfg.bots.ai_search = BotPolicyAction::Allow;
+    cfg.bots.ai_coding = BotPolicyAction::Allow;
+    cfg.bots.ai_training = BotPolicyAction::Deny;
+    cfg.routes = vec![
+        RouteRule::new("/install.sh", RouteGateLevel::Exempt),
+        RouteRule::new("/downloads/*", RouteGateLevel::Exempt),
+        RouteRule::new("/docs/*", RouteGateLevel::Exempt),
+        RouteRule::new("/zh/docs/*", RouteGateLevel::Exempt),
+        RouteRule::new("/llms.txt", RouteGateLevel::Exempt),
+        RouteRule::new("/llms-full.txt", RouteGateLevel::Exempt),
+        RouteRule::new("/sitemap.xml", RouteGateLevel::Exempt),
+        RouteRule::new("/*", RouteGateLevel::Silent),
+    ];
+
+    let report = analyze_origin_discovery(
+        &OriginDiscoveryInput {
+            expected_host: Some(String::from("silkgate.io")),
+            robots_txt: Some(robots_txt),
+            llms_txt: Some(llms_txt),
+            has_llms_full_txt: true,
+            has_api_catalog: false,
+            has_mcp_json: false,
+        },
+        &cfg.bots,
+        &cfg.routes,
+        cfg.security.exempt_static_assets,
+    );
+
+    assert!(
+        report.bot_conflicts.is_empty(),
+        "unexpected robots.txt vs [bots] policy conflicts: {:?}",
+        report.bot_conflicts
+    );
+    assert!(
+        report.missing_exempt_routes.is_empty(),
+        "agent discovery paths not exempted on silkgate.io: {:?}",
+        report.missing_exempt_routes
+    );
+    assert_eq!(
+        report.content_signal_preview,
+        "search=yes, ai-input=yes, ai-train=no"
+    );
     Ok(())
 }
 

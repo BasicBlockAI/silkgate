@@ -530,3 +530,42 @@ test("Vue display copy and accessible labels come from the dictionaries", () => 
     checkNode(descriptor.template.ast, name);
   }
 });
+
+test("agent discovery files and raw Markdown documentation mirrors resolve in dist", () => {
+  const distUrl = (rel) => new URL("../dist/" + rel, import.meta.url);
+  for (const rel of [
+    "robots.txt",
+    "sitemap.xml",
+    "llms.txt",
+    "llms-full.txt",
+    "docs/architecture.md",
+    "docs/index.md",
+    "zh/docs/index.md",
+  ]) {
+    assert.ok(existsSync(distUrl(rel)), "Missing built agent asset: " + rel);
+    const text = readFileSync(distUrl(rel), "utf8").trim();
+    assert.ok(text.length > 100, "Unexpectedly short agent asset: " + rel);
+    assert.ok(!/^<!doctype html/i.test(text), "Agent asset resolved to HTML shell: " + rel);
+  }
+
+  const llms = readFileSync(distUrl("llms.txt"), "utf8");
+  const sitemap = readFileSync(distUrl("sitemap.xml"), "utf8");
+  const urls = [
+    ...Array.from(llms.matchAll(/https:\/\/silkgate\.io(\/[^\s)`]*)/g), (m) => m[1]),
+    ...Array.from(sitemap.matchAll(/<loc>https:\/\/silkgate\.io(\/[^<]*)<\/loc>/g), (m) => m[1]),
+  ];
+  assert.ok(urls.length >= 40, "Expected comprehensive silkgate.io URLs in llms.txt & sitemap.xml");
+
+  for (const urlPath of urls) {
+    const clean = urlPath.replace(/^\//, "");
+    const candidates = clean === ""
+      ? ["index.html"]
+      : clean.endsWith("/")
+        ? [clean + "index.html"]
+        : [clean, clean + ".html", clean + "/index.html"];
+    assert.ok(
+      candidates.some((rel) => existsSync(distUrl(rel))),
+      "Unresolved silkgate.io URL in llms.txt/sitemap.xml: " + urlPath,
+    );
+  }
+});
