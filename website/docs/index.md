@@ -1,94 +1,322 @@
 # 5-Minute Quickstart & Setup
 
-Suppose your blog runs at `127.0.0.1:3000`. Visitors keep using the same address. Nginx now sends their requests through SilkGate on `127.0.0.1:8080`.
+SilkGate sits in front of your app. Visitors keep using the same URL.  
+A fresh install starts in **Observe** mode (`observe`). It logs what the rules would challenge or block and lets those requests through.  
+The installer leaves your existing Nginx configuration alone.  
+You'll test SilkGate on the server before sending visitors through it.  
+Once it's running, you can manage rules, exempt paths and review traffic in the Web Console.
 
 ```text
-Before  Browser -> Nginx :443 -> App :3000
-After   Browser -> Nginx :443 -> SilkGate :8080 -> App :3000
+Before  Browser → Nginx :443 → App :3000
+After   Browser → Nginx :443 → SilkGate :8080 → App :3000
 ```
 
-A fresh install starts in **Observe** (`observe`). SilkGate lets 100% of normal site traffic through and logs what its rules would have challenged or blocked. The installer leaves your running site alone. We'll check the connection to your app before switching Nginx over.
+## Choose one setup
 
-After setup, use the built-in **Web Console** to edit rules, exempt paths and download the IP database (GeoIP). You can do all three without opening another SSH session.
-
-## Pick one path
-
-| What you already have | Where to start |
+| What's running on your server? | Which setup to use |
 | --- | --- |
-| **A · Nginx** on the VPS, including a panel such as aaPanel or 1Panel | Most common. Nginx keeps port `443` and the certificate. Do steps 1, 2A and 3. |
-| **B · No Nginx** and port `443` is free | SilkGate serves HTTPS with your certificate. Do steps 1, 2B and 3. |
-| **C · Docker or Compose** | [Skip to 2C](#docker). Replace the Nginx image or run SilkGate on its own. |
+| Nginx already serves your site | **[A · Keep Nginx and your certificate](#nginx)**. This is the most common setup. |
+| No Nginx, and port `443` is free | **[B · Let SilkGate serve HTTPS](#https)** |
+| Docker or Docker Compose | **[C · Run SilkGate in Docker](#docker)** |
 
-A assumes Nginx and the app run on the same host. If the panel runs Nginx in a container, use C. If Nginx serves files directly or routes to several apps, see [ForwardAuth](/docs/modes#forwardauth).
+**Follow just one setup.** Each one takes you through to signing in.
 
-## 1. Install on the VPS and find your app port (A or B)
+The examples use Ubuntu or Debian. Setups A and B use systemd. We'll assume your app is already running, your domain is `example.com` and your app listens on port `3000`. Substitute your own domain and port throughout.
 
-These steps use Ubuntu or Debian with systemd. In a terminal on your laptop, replace `user` and `SERVER_IP` with the SSH login and public IP from your VPS provider. Run the rest on the VPS unless marked **laptop**.
+**First time logging in to a server?** Open PowerShell on Windows or Terminal on macOS or Linux. Replace `user` with your SSH username and `SERVER_IP` with the server's public IP address.
 
 ```bash
 ssh user@SERVER_IP
 ```
 
-If you’re missing `curl` or `nano`, run `sudo apt update && sudo apt install -y curl nano`.
+Once you're connected, run the commands **on the server** until the guide tells you to switch back to your computer.
 
-The installer checks the download, installs `/usr/local/bin/silkgate`, creates the `silkgate` service account and registers a systemd service. It creates `/etc/silkgate/silkgate.toml` once and keeps existing settings on later runs.
+If `curl`, `nano` or `less` is missing, install them first.
+
+```bash
+sudo apt update && sudo apt install -y curl nano less
+```
+
+::: tip New to nano?
+Use the arrow keys to move, Backspace to delete, and type or paste to edit. Press **Ctrl+W**, type what you're looking for and press **Enter** to search.
+
+To save, press **Ctrl+O** (the letter O), then **Enter** to confirm the filename. Press **Ctrl+X** to exit. To discard your changes, press **Ctrl+X**, then **N**.
+:::
+
+## A · Keep your existing Nginx setup {#nginx}
+
+Nginx keeps handling HTTPS and your certificate. You'll edit your site's configuration to send requests through SilkGate.
+
+This setup assumes Nginx and your app run on the same server. If Nginx runs in a container, use setup C. If Nginx serves static files directly or routes requests to several apps, [ForwardAuth](/docs/modes#forwardauth) lets you keep that routing in place.
+
+### A1. Find your site configuration and app port {#app-port}
+
+Run this **on the server**.
+
+```bash
+sudo nginx -T 2>&1 | less
+```
+
+1. Type `/example.com`, substituting your domain, and press Enter.
+2. Find the `server_name` that contains your domain. If this block just redirects to HTTPS, press `n` to find the next match. Look for the `server` block that listens on `443`.
+3. Find `location /` and note the address after `proxy_pass`.
+4. Type `?^# configuration file` and press Enter to search backward for the filename. Note the path, then press `q` to quit.
+
+For example, you might find this filename:
+
+```nginx
+# configuration file /etc/nginx/sites-enabled/example.com:
+```
+
+And this upstream address:
+
+```nginx
+proxy_pass http://127.0.0.1:3000;
+```
+
+Here the app listens on port `3000`. Call it directly so you know what a working response looks like.
+
+```bash
+curl -i -H 'Host: example.com' http://127.0.0.1:3000/
+```
+
+If your app doesn't have a homepage, replace `/` with a working endpoint such as `/health`.
+
+You should see the usual page, JSON response or redirect. If you get `Connection refused`, check that the app is running and that you're using the right port.
+
+```bash
+sudo ss -ltnp
+```
+
+### A2. Install SilkGate and set the app address
+
+Run this **on the server**.
 
 ```bash
 curl -fsSL https://silkgate.io/install.sh | sudo sh
 ```
 
-Prefer to [download and verify the archive yourself](#manual)? Use that option in place of the installer.
+The installer verifies the download, installs the executable, creates a `silkgate` service account and registers a systemd service. It creates a configuration file on the first install and preserves existing settings on subsequent runs.
 
-### Check the app port {#app-port}
-
-Find the port in your current Nginx `proxy_pass` line or app startup log. Check it here, replacing `3000` with your port. Use a known page or `/health` if your API has no homepage.
-
-```bash
-sudo ss -ltnp
-curl -i http://127.0.0.1:3000/
-```
-
-Look for your app’s usual response. If you get `Connection refused`, start the app or correct the port first. Open the generated file.
+Open the configuration file.
 
 ```bash
 sudo nano /etc/silkgate/silkgate.toml
 ```
 
-Under `[server]`, **usually only `target` needs changing**. It points to the app that already works. Keep `3000` for a Next.js app on that port, or change it to e.g. `5000` for Flask or `8000` for FastAPI.
+Find `[server]` and set `target` to the app address you just tested. If your app runs on `3000`, both lines may already be correct.
 
 ```toml
+[server]
+bind = "127.0.0.1:8080"
 target = "http://127.0.0.1:3000"
 ```
 
-**`bind` is where SilkGate listens.** Edit existing lines in place throughout this guide. Don't paste a second `[server]` or `[tls]`. Keep `protection_mode = "observe"` in `[security]`. In nano press **Ctrl+O**, **Enter**, then **Ctrl+X** to save and exit.
+- `bind` is where SilkGate listens. Nginx will send requests here.
+- `target` is the address of your existing app.
 
-## 2A. Keep Nginx and your certificate {#nginx}
+Edit these lines in place. Don't add a second `[server]` section. Leave `protection_mode = "observe"` under `[security]`.
 
-Leave `bind = "127.0.0.1:8080"` for local Nginx. Keep this port closed to the internet.
+**Already using port `8080` for your app?** Keep the app where it is and put SilkGate on `18080`.
 
-::: warning Spring Boot, Tomcat or Go already using 8080?
-Keep the app on `8080`. Set `target = "http://127.0.0.1:8080"` and change SilkGate to `bind = "127.0.0.1:18080"`. Use `18080` for the Nginx `proxy_pass`, local tests and the **remote** end of the tunnel below.
+```toml
+[server]
+bind = "127.0.0.1:18080"
+target = "http://127.0.0.1:8080"
+```
+
+If you make this change, use `18080` in the SilkGate test and the Nginx `proxy_pass` below.
+
+Press **Ctrl+O**, **Enter**, then **Ctrl+X**. SilkGate listens only on the local machine. Leave `8080` and `18080` closed to the internet.
+
+### A3. Start SilkGate and test it locally {#start}
+
+Check the configuration as the account that runs the service.
+
+```bash
+sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
+```
+
+Look for `configuration OK` and `mode=observe`. The message `geoip=not-installed` just means you haven't downloaded the optional IP database yet.
+
+If the check fails, fix the reported error before continuing. See [startup troubleshooting](/docs/faq#startup) if you need help.
+
+```bash
+sudo systemctl enable --now silkgate
+sudo journalctl -u silkgate -n 30 --no-pager
+```
+
+**Save the `Secret Path`, `Username` and `Password` from the log now.** SilkGate prints the initial password only when it creates the account.
+
+Repeat the earlier request using the same domain and path, this time through SilkGate on port `8080`.
+
+```bash
+curl -i -H 'Host: example.com' http://127.0.0.1:8080/
+```
+
+You should get the same response you saw in A1.
+
+- `Connection refused` means nothing is listening at that address. Check the startup log and `bind`.
+- `502 Bad Gateway` usually means SilkGate can't reach your app. Check `target` and try the app directly again.
+
+**Leave Nginx alone until this test passes.** Visitors are still using the original setup.
+
+### A4. Back up and edit your site's Nginx configuration {#whole-site}
+
+Replace the first line with the actual path you found in A1. Keep the backup in your home directory so Nginx won't load it as another site configuration.
+
+```bash
+site=/etc/nginx/sites-enabled/example.com
+sudo cp -p "$site" "$HOME/site-before-silkgate.conf"
+sudo nano "$site"
+```
+
+Keep this SSH session open. You can use `$site` to restore the file later. Make the backup only once so you don't overwrite the original.
+
+Find the existing `location /` in the HTTPS `server` block. It probably contains a line like this:
+
+```nginx
+proxy_pass http://127.0.0.1:3000;
+```
+
+Point it at SilkGate and merge in the proxy settings below. Update any matching directives already in the file. Keep settings your app needs, such as upload limits and timeouts.
+
+**This configuration covers regular web pages, JSON APIs and streaming responses such as AI chat over SSE.**
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+
+    proxy_set_header Host              $http_host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    proxy_set_header X-Silkgate-TLS-Ciphers $ssl_ciphers;
+    proxy_set_header X-Silkgate-TLS-Curves  $ssl_curves;
+    proxy_set_header X-Silkgate-HTTP-Proto  $server_protocol;
+    proxy_set_header X-Silkgate-TLS-Peer    $remote_addr;
+}
+```
+
+Don't add a second `location /`. Leave the `proxy_pass` address without a trailing slash.
+
+`proxy_buffering off` lets streamed responses reach the browser as they arrive. `Host` and `X-Forwarded-Proto` tell the console which domain and protocol the visitor used. The four `X-Silkgate-` headers pass along details about the browser's connection.
+
+::: tip If your site uses WebSockets, add these four lines
+Skip this for regular pages, JSON and SSE.
+
+If Nginx includes your site file directly inside `http { }`, you can put this at the **top of the same site file, outside all `server` blocks**. Skip the map if `$connection_upgrade` is already defined.
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+```
+
+Then **replace** `proxy_set_header Connection "";` in `location /` with these two lines:
+
+```nginx
+proxy_set_header Upgrade    $http_upgrade;
+proxy_set_header Connection $connection_upgrade;
+```
+
+A `map` belongs at the `http` level. It can't go inside `server` or `location`. If your site file is included inside a `server` block, put the map in an existing file included at the `http` level. Back up that file before editing it.
 :::
 
-Leave Nginx as it is for now. [Start SilkGate in step 3](#start), then follow the Nginx instructions there.
+Press **Ctrl+O**, **Enter**, then **Ctrl+X** to save and exit.
 
-## 2B. Let SilkGate serve HTTPS on port 443 {#https}
+### Only sending some paths through SilkGate? {#partial}
 
-Point your domain to the VPS public IP. Allow incoming TCP `443` in your cloud firewall and on the VPS. For Certbot's HTTP check, also allow `80` and leave it free for renewals. If you already use UFW, the corresponding rules are below.
+**Skip this section if the `location /` above handles your whole site.**
+
+For a partial setup, send the protected entry page, its API endpoints and `/__silkgate/` through SilkGate. Add a separate location inside the HTTPS `server` block so you can reach the console too.
+
+Replace the entire `/k9m2p4x8q1w5n3r64t/` below with the `Secret Path` from your startup log, including both slashes.
+
+```nginx
+location ^~ /k9m2p4x8q1w5n3r64t/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host              $http_host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+For [ForwardAuth](/docs/modes#forwardauth), use the verification locations in the generated configuration.
+
+### A5. Check and reload Nginx {#reload}
+
+Run this **on the server**.
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Look for `syntax is ok` and `test is successful`. If the reload completes without errors, open your site.
+
+If the configuration check fails, the reload won't run. Fix the file and line shown in the error, then try again. Use `sudo nano "$site"` to reopen the file without overwriting your backup.
+
+If the site stops working after the reload, [restore the original configuration](#rollback).
+
+**Setup A is complete.** [Sign in and check your traffic](#login).
+
+## B · Let SilkGate serve HTTPS {#https}
+
+Use this setup if your app is running, you don't have Nginx and port `443` is free. SilkGate will use your certificate to serve the site over HTTPS.
+
+### B1. Check your domain, ports and app
+
+Point your domain's A record at the server's public IPv4 address. Allow incoming TCP traffic on port `443` in your cloud firewall and on the server.
+
+Run these commands **on the server**.
+
+```bash
+sudo ss -ltnp
+curl -i -H 'Host: example.com' http://127.0.0.1:3000/
+```
+
+Check two things before continuing.
+
+- Nothing else is listening on `443`. If Nginx already uses it, choose setup A.
+- Your app returns its usual response. Substitute its actual port for `3000`. If it has no homepage, use a working endpoint.
+
+Install SilkGate.
+
+```bash
+curl -fsSL https://silkgate.io/install.sh | sudo sh
+```
+
+This creates the `silkgate` account you'll use for the certificate files.
+
+### B2. Get an HTTPS certificate
+
+**Already have a certificate and private key?** Skip the certificate request and use your existing files.
+
+Otherwise, you can request a certificate with [Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html#standalone). The HTTP validation method below requires public access to TCP port `80`. Leave that port free for Certbot during issuance and renewal.
+
+If you already use UFW, allow the required ports.
 
 ```bash
 sudo ufw allow 443/tcp
 sudo ufw allow 80/tcp
 ```
 
-Already have a certificate? Skip issuance. Otherwise, with port 80 free, replace `example.com` with your domain and follow the [Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html#standalone) prompts.
+Install Certbot **on the server**. Replace `example.com` with your domain and follow the prompts.
 
 ```bash
 sudo apt update && sudo apt install -y certbot
 sudo certbot certonly --standalone -d example.com
 ```
 
-Replace both example paths with the ones Certbot printed. The service runs as the low-privilege `silkgate` user, which usually can't read the root-only `/etc/letsencrypt/live` directory. Give it its own copies.
+Certbot will print the paths to your certificate and private key.
+
+The `silkgate` service account usually can't read files under `/etc/letsencrypt/live`. Give it its own copies. Replace the source paths below with the actual paths to your files.
 
 ```bash
 sudo install -o silkgate -g silkgate -m 0644 \
@@ -97,7 +325,13 @@ sudo install -o silkgate -g silkgate -m 0600 \
   /etc/letsencrypt/live/example.com/privkey.pem /etc/silkgate/privkey.pem
 ```
 
-Run `sudo nano /etc/silkgate/silkgate.toml` again. Change `bind`, keep your own `target` and remove the leading `#` from both certificate lines in `[tls]`.
+### B3. Set the app address and certificate paths
+
+```bash
+sudo nano /etc/silkgate/silkgate.toml
+```
+
+Find the existing `[server]` and `[tls]` sections. Edit them in place and remove any leading `#` from the certificate settings.
 
 ```toml
 [server]
@@ -109,26 +343,123 @@ cert_file = "/etc/silkgate/fullchain.pem"
 key_file = "/etc/silkgate/privkey.pem"
 ```
 
-This listens on IPv4. After each renewal, repeat both copy commands and run `sudo systemctl reload silkgate`. You can put those three commands in a Certbot deploy hook. [Go to step 3](#start).
+Set `target` to the app address you tested in B1. The address `0.0.0.0:443` accepts HTTPS connections on the server's IPv4 addresses.
 
-## 2C. Docker or Docker Compose {#docker}
+Leave `protection_mode = "observe"` under `[security]`.
 
-**Already using the official Nginx image in Compose?** In your existing service replace just `image: nginx:…` with this line. Keep your Nginx files, ports and certificates unchanged.
+Press **Ctrl+O**, **Enter**, then **Ctrl+X** to save and exit.
+
+### B4. Start SilkGate and test HTTPS
+
+Check the configuration and certificate permissions.
+
+```bash
+sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
+```
+
+Continue when you see `configuration OK` and `mode=observe`. The message `geoip=not-installed` is fine.
+
+```bash
+sudo systemctl enable --now silkgate
+sudo journalctl -u silkgate -n 30 --no-pager
+```
+
+Save the **`Secret Path`, `Username` and `Password`** from the log. The initial password is printed only when the account is created.
+
+Test HTTPS from the server using your own domain. This command connects directly to the local listener and checks the certificate against the domain.
+
+```bash
+curl -i --resolve example.com:443:127.0.0.1 https://example.com/
+```
+
+If you get the same response as in B1, SilkGate is serving your app over HTTPS.
+
+::: warning Update the certificate copies after renewal
+After each successful renewal, repeat the two certificate copy commands in B2, then run:
+
+```bash
+sudo systemctl reload silkgate
+```
+
+You can put all three commands in a Certbot deploy hook to run them automatically.
+:::
+
+**Setup B is complete.** [Sign in and check your traffic](#login).
+
+## C · Run SilkGate in Docker {#docker}
+
+Choose one of the following.
+
+| Your current setup | What to do |
+| --- | --- |
+| A Compose service already uses the official Nginx image | C1. Replace that service's image. |
+| You want a standalone container and your app runs on the Linux host | C2. Start a separate SilkGate container. |
+
+Run the Docker commands **on the server**. These instructions assume Docker is installed and your account can run `docker`.
+
+### C1. Replace the Nginx image in Compose
+
+Open your existing Compose project directory and list the services.
+
+```bash
+docker compose config --services
+```
+
+The examples use a file named `compose.yaml` and an Nginx service named `web`. Substitute your own names if you use something like `docker-compose.yml` and `nginx`.
+
+Back up the file before editing it.
+
+```bash
+cp -p compose.yaml "$HOME/compose-before-silkgate.yaml"
+nano compose.yaml
+```
+
+Find your Nginx service and replace its `image: nginx:...` line with:
 
 ```yaml
 image: ghcr.io/basicblockai/silkgate-nginx:latest
 ```
 
-To keep rules and credentials across container replacements, add `- ./silkgate-state:/var/lib/silkgate` under the service’s `volumes:`. From your Compose directory, replace `web` with your service name.
+Under the service's existing `volumes:`, add this line at the same indentation as the other mounts.
+
+```yaml
+- ./silkgate-state:/var/lib/silkgate
+```
+
+If the service has no `volumes:` section, add one at the same level as `image:`.
+
+```yaml
+volumes:
+  - ./silkgate-state:/var/lib/silkgate
+```
+
+Keep the existing ports, certificates and Nginx configuration mounts. The `silkgate-state` directory preserves your rules, keys and sign-in details when you recreate the container.
+
+Save the file, check the Compose configuration and update just the Nginx service.
 
 ```bash
-docker compose up -d web
+docker compose config -q && docker compose up -d --no-deps web
+docker compose ps
 docker compose logs web
 ```
 
-[Read the first-start message](#credentials). This image handles console routing for you.
+Recreating the Nginx container can briefly interrupt connections. Once it's running, open your usual site and check that it loads.
 
-**Running the gateway alone?** For a Linux VPS with the app on the host, [host networking](https://docs.docker.com/engine/network/drivers/host/) lets the container reach the same `127.0.0.1`. Change the app port and, if needed, SilkGate's port before running this. Keep `SILKGATE_BIND` on loopback.
+Save the **`Secret Path`, `Username` and `Password`** from the log. The combined image sets up console routing for you.
+
+**Setup C1 is complete.** [Sign in and check your traffic](#login).
+
+### C2. Run a standalone SilkGate container
+
+This example assumes your app runs on the Linux host. With [host networking](https://docs.docker.com/engine/network/drivers/host/), the container can reach services on the host's `127.0.0.1`.
+
+First, check the app directly from the server.
+
+```bash
+curl -i -H 'Host: example.com' http://127.0.0.1:3000/
+```
+
+Replace `3000` with your app's actual port. If the app already uses `8080`, change `SILKGATE_BIND` below to `127.0.0.1:18080`.
 
 ```bash
 docker run -d --name silkgate --restart unless-stopped \
@@ -138,29 +469,94 @@ docker run -d --name silkgate --restart unless-stopped \
   -v silkgate-config:/etc/silkgate \
   -v silkgate-data:/var/lib/silkgate/data \
   ghcr.io/basicblockai/silkgate:latest
+```
+
+The first volume preserves your configuration. The second keeps your keys and sign-in details. If the app also runs in a container, see [Docker networking](/docs/modes#containers) for the network and app address settings.
+
+Read the first startup log and save the **`Secret Path`, `Username` and `Password`**.
+
+```bash
 docker logs silkgate
 ```
 
-Both volumes matter. One keeps console edits and the other keeps keys and sign-in details. For an app in a separate container, see [Docker networking](/docs/modes#containers). [Read the first-start message](#credentials) in the Docker logs.
-
-## 3. Start, get your password and check the site {#start}
-
-**A and B only.** Check the file as the same user that runs the service.
+Check that requests reach your app through the container.
 
 ```bash
-sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
+curl -i -H 'Host: example.com' http://127.0.0.1:8080/
 ```
 
-Look for `configuration OK` and `mode=observe`. `geoip=not-installed` is fine. If the check fails, [fix the error](/docs/faq#startup) first. Then start the service, enable it at boot and read the last 30 lines.
+You should get the same response as before. If you get a `502`, check `SILKGATE_TARGET`.
+
+**No domain or Nginx yet?** Use the SSH tunnel in the sign-in section below to try the site and console from your computer. Public traffic won't be going through SilkGate yet.
+
+**Already running Nginx on the host?** Run the following on the server.
 
 ```bash
-sudo systemctl enable --now silkgate
-sudo journalctl -u silkgate -n 30 --no-pager
+sudo nginx -T 2>&1 | less
 ```
 
-### Save your own Secret Path and password {#credentials}
+Search for your domain with `/example.com`. Find the site listening on `443`, then type `?^# configuration file` to search backward for its filename. Press `q` to quit.
 
-This example is from a local install. Docker and direct HTTPS may show a domain placeholder or a different file path. The password is printed **only on first creation**. Keep it private and [reset it if needed](/docs/faq#password).
+Replace the first line below with the actual path. Back up the file before editing it.
+
+```bash
+site=/etc/nginx/sites-enabled/example.com
+sudo cp -p "$site" "$HOME/site-before-silkgate.conf"
+sudo nano "$site"
+```
+
+Merge the following settings into the existing `location /`. Keep any other settings your app needs. If you chose `18080` for the container, update `proxy_pass` accordingly.
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+
+    proxy_set_header Host              $http_host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    proxy_set_header X-Silkgate-TLS-Ciphers $ssl_ciphers;
+    proxy_set_header X-Silkgate-TLS-Curves  $ssl_curves;
+    proxy_set_header X-Silkgate-HTTP-Proto  $server_protocol;
+    proxy_set_header X-Silkgate-TLS-Peer    $remote_addr;
+}
+```
+
+::: tip Only needed for WebSockets
+If `$connection_upgrade` isn't already defined, add these four lines at the top of a site file included directly inside `http`, outside the `server` blocks.
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+```
+
+Replace `proxy_set_header Connection "";` in `location /` with:
+
+```nginx
+proxy_set_header Upgrade    $http_upgrade;
+proxy_set_header Connection $connection_upgrade;
+```
+:::
+
+Save the file, check the configuration and reload Nginx.
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Once the check passes and Nginx reloads, open your usual site and make sure it works.
+
+## Sign in to the Web Console and check your traffic {#login}
+
+### Find your console URL and password {#credentials}
+
+The first startup log contains a message like the one below. The path and password shown here are examples.
 
 ```text
 ====================================================================
@@ -174,133 +570,175 @@ This example is from a local install. Docker and direct HTTPS may show a domain 
 ====================================================================
 ```
 
-**Direct HTTPS or the combined Nginx image?** [Go straight to sign-in](#login). For A or the standalone container, run this on the VPS before editing Nginx. Use your actual port, domain and test path.
+Save these three values.
+
+| Log field | What to keep |
+| --- | --- |
+| `Secret Path` | Your randomly generated console path, including both slashes. |
+| `Username` | Your sign-in name, `sgadmin` in this example. |
+| `Password` | Your initial password. SilkGate prints it only when it creates the account. |
+
+Keep this part of the log private. If you can't find the password, [reset the administrator password](/docs/faq#password).
+
+### If you have an HTTPS domain
+
+Open a browser **on your computer**. Append the `Secret Path` from your log to your site's domain.
+
+For example, if your site is `https://example.com` and your path is `/k9m2p4x8q1w5n3r64t/`, your console URL is:
+
+```text
+https://example.com/k9m2p4x8q1w5n3r64t/
+```
+
+Use your own domain and path, including the final slash. Sign in with the username and password from your log.
+
+The console shares your site's HTTPS port. You don't need to open a separate admin port.
+
+### If you want to try it without a domain
+
+**Don't paste the log's `http://127.0.0.1:8080/...` URL straight into your computer's browser.**
+
+`127.0.0.1` always refers to the machine you're using. On the server it means the server. In your browser it means your own computer.
+
+If you're using the local HTTP listener in setup A or C2, SSH can connect the two.
+
+Open **another terminal on your computer**. Use your usual SSH username and server IP address.
 
 ```bash
-curl -i -H 'Host: example.com' http://127.0.0.1:8080/
+ssh -N -L 8080:127.0.0.1:8080 user@SERVER_IP
 ```
 
-Expect the usual app response from step 1. A `502` means you should check `target` before continuing. No domain or Nginx yet? [Use the tunnel](#login).
+The terminal may stay blank after you connect. That's expected. Leave it open.
 
-### Case A · Forward the whole site {#whole-site}
+You can now open these addresses in your browser.
 
-In your panel open the site's Nginx configuration. On the command line, `sudo nginx -T 2>&1 | less` shows the active files. Search for your domain with `/example.com`, press `Enter`, then `q` to exit. Use the actual file path below and keep a backup outside Nginx's include directories.
+- Site: `http://127.0.0.1:8080/`
+- Console: `http://127.0.0.1:8080/k9m2p4x8q1w5n3r64t/`, with your own path.
+
+The first `8080` is the port on your computer. The last one is the port on the server. If SilkGate listens on `18080` on the server, use:
 
 ```bash
-site=/etc/nginx/sites-available/example.com
-sudo cp "$site" "$HOME/site-before-silkgate.conf"
+ssh -N -L 8080:127.0.0.1:18080 user@SERVER_IP
 ```
 
-**Before the change**, look for a line like this inside `location /` in your HTTPS `server { }` block.
+Press **Ctrl+C** when you're done to close the tunnel.
 
-```nginx
-proxy_pass http://127.0.0.1:3000;
-```
+### How do I know it's working?
 
-**After the change**, that line will read `proxy_pass http://127.0.0.1:8080;`.
+1. Open **Overview** in the Web Console and note the **Requests · 60s** count.
+2. Open your site in another browser tab. Visit a few pages or call a working API endpoint.
+3. Check that the pages, sign-in flow and API responses work as usual. If you run a chat app, send a message and check that the reply streams as it arrives.
+4. Go back to the console, refresh and check whether **Requests · 60s** has gone up.
 
-First run `sudo nano /etc/nginx/nginx.conf`. Add this map once inside `http { }` so the site can use WebSockets. If `$connection_upgrade` is already defined, skip this block.
+**If the site works and you can see the traffic you just generated, those requests are going through SilkGate.**
 
-```nginx
-map $http_upgrade $connection_upgrade {
-    default upgrade;
-    ''      '';
-}
-```
+If the counter stays flat, try a page your browser or CDN hasn't cached. If it still doesn't move, check which Nginx `location` actually handles that page.
 
-Now run `sudo nano "$site"`. Merge this into the site's existing `location /`. Keep any settings specific to your app. Only requests that match this location pass through SilkGate.
+A test through the SSH tunnel confirms that the local setup works. To check the public route, repeat the test using your usual HTTPS domain.
 
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:8080;
-    proxy_http_version 1.1;
-    proxy_set_header Host              $http_host;
-    proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
+::: warning Before you switch to Enforce
+Leave the site in Observe for a while and review the requests that would trigger a browser check.
 
-    proxy_set_header X-Silkgate-TLS-Ciphers $ssl_ciphers;
-    proxy_set_header X-Silkgate-TLS-Curves  $ssl_curves;
-    proxy_set_header X-Silkgate-HTTP-Proto  $server_protocol;
-    proxy_set_header X-Silkgate-TLS-Peer    $remote_addr;
+Mobile apps, mini-programs, payment webhooks, partner scripts and scheduled jobs usually can't complete a browser check. In **Live Inspector → Observed**, expand a request you recognize and click **Exempt path**.
 
-    proxy_buffering off;
-    proxy_set_header Upgrade    $http_upgrade;
-    proxy_set_header Connection $connection_upgrade;
-}
-```
+If you're editing rules by hand, put the appropriate `level = "exempt"` rules above broader matches such as `/api/*` and `/*`. Keep checking credentials and payment signatures in your app.
 
-`Host` and `X-Forwarded-Proto` preserve the public domain and HTTPS so the console can check where logins and saves came from. The four `X-Silkgate-` lines tell SilkGate how the browser connected and who connected to Nginx, helping it recognize a returning browser.
-
-### Case B · Selected paths or ForwardAuth {#partial}
-
-If `location /` already sends everything to SilkGate, skip this block. Otherwise add a separate location inside the HTTPS `server` for the console. Replace the placeholder with the 18 characters from **Secret Path**. Keep both slashes and leave `proxy_pass` without a trailing slash.
-
-```nginx
-location ^~ /<console-path>/ {
-    proxy_pass http://127.0.0.1:8080;
-    proxy_set_header Host              $http_host;
-    proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-}
-```
-
-For partial proxying, send the protected entry page, its APIs and `/__silkgate/` through the same settings as the whole-site example. For [ForwardAuth](/docs/modes#forwardauth) use the generated verification locations instead.
-
-### Test and apply Nginx changes {#reload}
-
-```bash
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-If the test fails, fix the reported file and line before reloading. In a panel, use its test and reload controls. If your site stops responding after the switch, restore the site file with `sudo cp "$HOME/site-before-silkgate.conf" "$site"` in the same terminal and run the command above again. Continue to [sign in](#login).
-
-### Sign in from your laptop {#login}
-
-**Don't paste the log's `127.0.0.1:8080` into your laptop browser.** It means “this machine”. In the log that's the VPS. On your laptop it points back to the laptop.
-
-With HTTPS, append your **Secret Path** to your public domain, including the final slash. For example, open `https://example.com/k9m2p4x8q1w5n3r64t/` and sign in as `sgadmin` with your own password. There’s no separate console port.
-
-**Testing without a domain?** For the local HTTP listener, open a second terminal **on your laptop**. Use your SSH account in place of `root` if different and replace `SERVER_IP`. Keep this terminal open.
-
-```bash
-ssh -L 8080:127.0.0.1:8080 root@SERVER_IP
-```
-
-Now open `http://127.0.0.1:8080/k9m2p4x8q1w5n3r64t/` with **your** path. The first port is on your laptop. Change the last port to `18080` if that's where SilkGate listens on the VPS.
-
-### How do I know it worked?
-
-1. Open your site in another browser tab (through the tunnel, use `http://127.0.0.1:8080/`). Open a couple of pages and check they load normally.
-2. Refresh **Overview** in the Web Console right away. **Requests · 60s** should rise. If it stays flat, try an uncached page and check which Nginx location serves it.
-
-::: warning Before switching to Enforce
-Mobile apps, WeChat mini-programs, Alipay, WeChat Pay and Stripe webhooks, and partner scripts can't do a browser check. In **Live Inspector → Observed**, expand each known callback and click **Exempt path**. Or place `level = "exempt"` rules above `/api/*` and `/*`. Keep checking credentials and payment signatures in your app.
-
-[Walk through the console](/docs/onboarding) before selecting **Enforce** (`enforce`). If the app and website use identical paths, [separate them first](/docs/configuration#shared-api).
+Follow the [console walkthrough](/docs/onboarding) before switching to **Enforce** (`enforce`). If your website and mobile app share an endpoint, read [handling shared APIs](/docs/configuration#shared-api) first.
 :::
 
-## Manual download instead of the installer {#manual}
+## Roll back in 10 seconds or uninstall {#rollback}
 
-Run `uname -m` on the VPS. Download the matching archive and the checksum list.
+If something breaks after the switch, restore the original route first. Once the site works again, you can decide whether to uninstall SilkGate.
 
-| CPU | File |
-| --- | --- |
-| Intel / AMD (`x86_64`) | [silkgate-linux-x86_64.tar.gz](https://silkgate.io/downloads/silkgate-linux-x86_64.tar.gz) |
-| ARM (`aarch64`) | [silkgate-linux-arm64.tar.gz](https://silkgate.io/downloads/silkgate-linux-arm64.tar.gz) |
-| SHA-256 | [SHA256SUMS](https://silkgate.io/downloads/SHA256SUMS) |
+### Setup A or C2 · Restore the original Nginx configuration
 
-For a **fresh** Ubuntu or Debian VPS, run `mkdir -p ~/silkgate-install && cd ~/silkgate-install`. Run both blocks below in this same terminal. On ARM change `x86_64` to `arm64`. Continue only if the file shows `OK`.
+Run this in the **same SSH session** you used to edit the site.
 
 ```bash
+sudo cp "$HOME/site-before-silkgate.conf" "$site" &&
+sudo nginx -t &&
+sudo systemctl reload nginx
+```
+
+If you've opened a new SSH session, set the site filename again first.
+
+```bash
+site=/etc/nginx/sites-enabled/example.com
+```
+
+Then run the restore command above. If you edited any additional configuration files, restore their backups too.
+
+Open your site and check that it works. Once Nginx sends requests directly to your app again, you can stop SilkGate.
+
+### Setup B · Stop the HTTPS listener
+
+```bash
+sudo systemctl disable --now silkgate
+```
+
+This frees port `443` and takes the HTTPS endpoint offline. Your app keeps running on its own port. If the site needs to remain available over HTTPS, have another HTTPS service ready to take over.
+
+### Setup C1 · Restore the original Compose image
+
+Run the following in your original Compose project directory. Substitute your actual filename and service name.
+
+```bash
+cp "$HOME/compose-before-silkgate.yaml" compose.yaml &&
+docker compose config -q &&
+docker compose up -d --no-deps web
+```
+
+Compose recreates the original Nginx service using your backup. Your `silkgate-state` directory stays in place.
+
+### Uninstall a script or archive installation
+
+Once your site no longer depends on SilkGate, run these commands **on the server**.
+
+```bash
+sudo systemctl disable --now silkgate
+sudo rm -f /etc/systemd/system/silkgate.service
+sudo rm -f /usr/local/bin/silkgate
+sudo systemctl daemon-reload
+```
+
+This keeps `/etc/silkgate`, `/var/lib/silkgate` and the service account so you can restore the installation later. Protect the configuration directory if it contains certificates or private keys.
+
+### Remove a standalone Docker container
+
+```bash
+docker stop silkgate
+docker rm silkgate
+```
+
+This removes the container and keeps the `silkgate-config` and `silkgate-data` volumes.
+
+## Install from a downloaded archive {#manual}
+
+Use these commands in place of `curl ... | sudo sh` in setup A or B if you prefer to install the files yourself. They assume a fresh installation on Ubuntu or Debian.
+
+Check your processor type **on the server**.
+
+```bash
+uname -m
+```
+
+| Output | Download |
+| --- | --- |
+| `x86_64`, Intel or AMD | [silkgate-linux-x86_64.tar.gz](https://silkgate.io/downloads/silkgate-linux-x86_64.tar.gz) |
+| `aarch64`, ARM | [silkgate-linux-arm64.tar.gz](https://silkgate.io/downloads/silkgate-linux-arm64.tar.gz) |
+| SHA-256 checksums | [SHA256SUMS](https://silkgate.io/downloads/SHA256SUMS) |
+
+Run the following blocks in the same terminal. On ARM, change `x86_64` to `arm64` in the first block.
+
+```bash
+mkdir -p ~/silkgate-install && cd ~/silkgate-install
 pkg=silkgate-linux-x86_64.tar.gz
 curl -fLO "https://silkgate.io/downloads/$pkg"
 curl -fLO https://silkgate.io/downloads/SHA256SUMS
 grep -F "$pkg" SHA256SUMS | sha256sum -c -
 ```
 
-Set up the same account, file locations and service as the installer. [Continue with the app port in step 1](#app-port).
+**Continue only if the archive's filename is followed by `OK`.** If verification fails, download the files again before extracting anything.
 
 ```bash
 tar -xzf "$pkg"
@@ -315,60 +753,78 @@ sudo systemctl daemon-reload
 silkgate version
 ```
 
+Once you see the version number, the executable, service account and configuration file are ready. Continue with the app address and certificate settings for your chosen setup, then check the configuration and start the service. You can skip the installer.
+
 ## Command reference
 
-On a systemd install, run commands marked `*` with `sudo -u silkgate` before the command and `--config /etc/silkgate/silkgate.toml` after it. Let systemd start `serve` so you don't start a second copy.
+Run these commands on the server.
 
-| Command | When to use it |
+For installations made with the script or archive above, commands marked `*` need the `silkgate` account and the configuration file path. For example, the full command to look up your console address is:
+
+```bash
+sudo -u silkgate silkgate admin info --config /etc/silkgate/silkgate.toml
+```
+
+| Command | What it does |
 | --- | --- |
-| `silkgate check` * | Check the config and read the certificate files. |
-| `silkgate serve` * | Start the gateway and console in the foreground. |
-| `silkgate healthcheck` * | Test the local listener. Exit code `0` means it answered. |
-| `silkgate admin info` * | Find the console path and credential file. |
-| `silkgate admin reset-password` * | Print a new password once. Add `--rotate-path` to change the URL too. |
-| `silkgate admin rotate-path` * | Change only the console path. Update any separate Nginx location. |
-| `silkgate geoip update` * | Download and check the IP databases. Optional `--base-url` selects the source. |
-| `silkgate bots sync` * | Refresh configured crawler address lists now. |
-| `silkgate top` * | Watch live traffic. Use `--once` for one snapshot, `--admin` and `--token` for remote access. |
-| `silkgate init --nginx` | Print proxy settings. Choose `--caddy` or `--traefik` for those servers. |
-| `silkgate nginx weave` | Build a runtime copy of the Nginx configuration. |
+| `silkgate check` * | Check the configuration and certificate permissions. |
+| `silkgate serve` * | Run the gateway and console in the foreground. Let systemd handle this on a service installation. |
+| `silkgate healthcheck` * | Check the local listener. Exit code `0` means it answered. |
+| `silkgate admin info` * | Show the console URL and credential file location. |
+| `silkgate admin reset-password` * | Reset the password and print it once. Add `--rotate-path` to change the console path too. |
+| `silkgate admin rotate-path` * | Change just the console path. Update any separate Nginx location for the console. |
+| `silkgate geoip update` * | Download and verify the IP databases. Use `--base-url` to select a download source. |
+| `silkgate bots sync` * | Refresh the configured crawler address lists immediately. |
+| `silkgate top` * | Watch live traffic. Use `--once` for a snapshot or `--admin` and `--token` for remote access. |
+| `silkgate init --nginx` | Print proxy settings. Use `--caddy` or `--traefik` for those servers. |
+| `silkgate nginx weave` | Generate a runtime copy of the Nginx configuration. |
 | `silkgate nginx supervise` | Run SilkGate and Nginx together. |
-| `silkgate nginx healthcheck` | Check both processes in the combined image. |
-| `silkgate version` / `silkgate help` | Print the version or usage. See also `silkgate admin help` and `silkgate nginx help`. |
+| `silkgate nginx healthcheck` | Check both services in the combined image. |
+| `silkgate version` | Print the installed version. |
+| `silkgate help` | Show available commands. See also `silkgate admin help` and `silkgate nginx help`. |
 
-After editing rules on disk or resetting the password from the terminal, use `sudo systemctl reload silkgate`. Changes to the listening address or certificate paths require `sudo systemctl restart silkgate`.
+### Common service commands
 
-### Environment variables
-
-Set these on the service or container. Overrides take priority over matching file settings. Keep secrets out of source control.
-
-| Variable | Effect |
+| Task | Command |
 | --- | --- |
-| `SILKGATE_BIND` | Listener (`server.bind`) |
-| `SILKGATE_TARGET` | App address (`server.target`) |
-| `SILKGATE_WORKERS` | Worker threads, 1–256. Automatically selected by default. |
-| `SILKGATE_MASTER_SECRET` | Use a shared 32-byte key instead of the key file, encoded as 64 hex digits or Base64url. |
-| `SILKGATE_ADMIN_TOKEN` | Full console API access (`admin.auth_token`) |
-| `SILKGATE_METRICS_TOKEN` | Read-only monitoring (`admin.metrics_token`) |
-| `SILKGATE_BYPASS_TOKEN` | Trusted server requests (`security.bypass_token`) |
-| `SILKGATE_EVENT_LOG` | Event output, `off`, `file` or `stdout` |
+| Check service status | `sudo systemctl status silkgate` |
+| Read the last 50 log lines | `sudo journalctl -u silkgate -n 50 --no-pager` |
+| Follow the log until you press Ctrl+C | `sudo journalctl -u silkgate -f` |
+| Reload after editing rules or resetting the password | `sudo systemctl reload silkgate` |
+| Restart after changing the listener or certificate paths | `sudo systemctl restart silkgate` |
+| Stop the service | `sudo systemctl stop silkgate` |
 
-### Installer settings
+## Environment variables
 
-| Variable | Default |
+Set these on the systemd service or container. Environment variables take precedence over the corresponding file settings. Keep passwords and keys out of source control.
+
+| Variable | Purpose |
 | --- | --- |
-| `SILKGATE_DOWNLOAD_BASE` | `https://silkgate.io/downloads` for archives and checksums |
-| `SILKGATE_BIN_DIR` | `/usr/local/bin` for the executable |
+| `SILKGATE_BIND` | Listening address, `server.bind`. |
+| `SILKGATE_TARGET` | App address, `server.target`. |
+| `SILKGATE_WORKERS` | Worker threads, from 1 to 256. Selected automatically by default. |
+| `SILKGATE_MASTER_SECRET` | Shared 32-byte master key, encoded as 64 hexadecimal digits or Base64url. |
+| `SILKGATE_ADMIN_TOKEN` | Full administrative access, `admin.auth_token`. |
+| `SILKGATE_METRICS_TOKEN` | Read-only monitoring access, `admin.metrics_token`. |
+| `SILKGATE_BYPASS_TOKEN` | Secret for exempting trusted service requests, `security.bypass_token`. |
+| `SILKGATE_EVENT_LOG` | Event log destination. Choose `off`, `file` or `stdout`. |
+
+### Installer variables
+
+| Variable | Default and purpose |
+| --- | --- |
+| `SILKGATE_DOWNLOAD_BASE` | `https://silkgate.io/downloads` for archives and checksums. |
+| `SILKGATE_BIN_DIR` | `/usr/local/bin` for the executable. |
 
 ### Combined Nginx image only
 
-| Variable | Purpose or default |
+| Variable | Default and purpose |
 | --- | --- |
-| `SILKGATE_INITIAL_MODE` | First config creation only, `observe` unless set to `enforce`. |
-| `SILKGATE_STATE_DIR` | Persistent files in `/var/lib/silkgate` |
-| `SILKGATE_CONFIG` | `silkgate.toml` in the state directory |
-| `SILKGATE_RUNTIME_DIR` | Temporary files in `/run/silkgate` |
-| `SILKGATE_NGINX_CONF` | Input file, `/etc/nginx/nginx.conf` |
-| `SILKGATE_NGINX_OUT_DIR` | Generated copy in the runtime directory's `nginx` folder |
-| `SILKGATE_NGINX_BIN` | Path to the actual Nginx executable |
-| `SILKGATE_AUTO_INJECT` | Automatically add checks to the runtime copy. `off` disables this. |
+| `SILKGATE_INITIAL_MODE` | Mode used when creating the first configuration. Defaults to `observe`. Also accepts `enforce`. |
+| `SILKGATE_STATE_DIR` | Persistent storage directory. Defaults to `/var/lib/silkgate`. |
+| `SILKGATE_CONFIG` | Configuration file. Defaults to `silkgate.toml` in the state directory. |
+| `SILKGATE_RUNTIME_DIR` | Temporary directory. Defaults to `/run/silkgate`. |
+| `SILKGATE_NGINX_CONF` | Original Nginx configuration. Defaults to `/etc/nginx/nginx.conf`. |
+| `SILKGATE_NGINX_OUT_DIR` | Generated configuration directory. Defaults to the `nginx` subdirectory of the runtime directory. |
+| `SILKGATE_NGINX_BIN` | Path to the Nginx executable. |
+| `SILKGATE_AUTO_INJECT` | Adds verification to the runtime configuration copy automatically. Set to `off` to disable it. |

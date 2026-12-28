@@ -96,9 +96,9 @@ sudo journalctl -u silkgate -n 25 --no-pager   # 查看 Web 控制台的访问�
 
 ```bash
 docker run -d --name silkgate --restart unless-stopped \
-  --add-host=host.docker.internal:host-gateway \
-  -p 127.0.0.1:8080:8080 \
-  -e SILKGATE_TARGET=http://host.docker.internal:3000 \
+  --network host \
+  -e SILKGATE_BIND=127.0.0.1:8080 \
+  -e SILKGATE_TARGET=http://127.0.0.1:3000 \
   -v silkgate-config:/etc/silkgate -v silkgate-data:/var/lib/silkgate/data \
   ghcr.io/basicblockai/silkgate:latest
 
@@ -109,7 +109,7 @@ docker logs silkgate   # 查看 Web 控制台的访问路径和初始密码
 - **Nginx、Caddy 或 Traefik 直接运行在宿主机上**：运行 `silkgate init --nginx`（或 `--caddy` / `--traefik`）生成旁路鉴权所需的配置片段。
 
 > [!IMPORTANT]
-> 发送支付回调（Webhook）的服务、原生 App 和健康检查程序都无法完成浏览器验证。切换到拦截模式（`enforce`）前，请在 Web 控制台打开「**实时日志 → 放行路径**」，把对应的路径设为免验。如果后端只监听宿主机上的 `127.0.0.1`（`--network host`）、需要让 SilkGate 直接监听 `443` 端口并配置 HTTPS 证书，或需要让 Nginx 转发 TLS 请求头，请参考 **[5 分钟安装与接入指南](https://silkgate.io/zh/docs/)**。
+> 发送支付回调（Webhook）的服务、原生 App 和健康检查程序都无法完成浏览器验证。切换到拦截模式（`enforce`）前，请在 Web 控制台打开「**实时日志 → 放行路径**」，把对应的路径设为免验。如果后端同样运行在 Docker Compose 网络内、需要让 SilkGate 直接监听 `443` 端口并配置 HTTPS 证书，或需要让 Nginx 转发 TLS 请求头，请参考 **[5 分钟安装与接入指南](https://silkgate.io/zh/docs/)**。
 
 ---
 

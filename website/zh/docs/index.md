@@ -1,94 +1,322 @@
 # 5 分钟快速安装与部署
 
-假设你的博客跑在 `127.0.0.1:3000`。访客照常打开原来的网址，Nginx 会先把请求交给运行在 `127.0.0.1:8080` 的 SilkGate。
+SilkGate 装在网站后端前面，访客照常打开原来的网址。  
+首次安装默认开启**观察模式**（`observe`），只记日志，不弹验证，不按规则拦截请求。  
+安装脚本不会修改你现有的 Nginx 配置。  
+我们会先在服务器上试通 SilkGate，再把网站流量转过来。  
+装好后，改规则、加白名单、查看访问记录都可以在 Web 控制台里完成。
 
 ```text
-安装前  浏览器 -> Nginx :443 -> 后端 :3000
-安装后  浏览器 -> Nginx :443 -> SilkGate :8080 -> 后端 :3000
+安装前  浏览器 → Nginx :443 → 网站后端 :3000
+安装后  浏览器 → Nginx :443 → SilkGate :8080 → 网站后端 :3000
 ```
 
-首次安装默认开启**观察模式**（`observe`）。网站的正常请求 100% 放行，规则原本会拦下或要求验证的请求只记日志。安装脚本不会改动正在运行的网站。先试通后端，再让 Nginx 把流量转过来。
+## 先选一条路线
 
-装好后，日常改规则、加白名单、下载 IP 归属库（GeoIP），都能在内置的 **Web 控制台**里点几下完成，不用反复登录服务器改文件。
-
-## 先看你的服务器属于哪一种
-
-| 服务器现状 | 跟着哪几步做 |
+| 你的服务器现状 | 安装路线 |
 | --- | --- |
-| **方式 A（最常见）** 已装 Nginx，或用宝塔、1Panel 管理网站 | Nginx 继续管 `443` 和证书。做第 1、2A、3 步。 |
-| **方式 B** 没有 Nginx，`443` 空着 | SilkGate 直接用你的证书提供 HTTPS。做第 1、2B、3 步。 |
-| **方式 C** 用 Docker 或 Docker Compose 部署 | [直接看第 2C 步](#docker)，可以只换 Nginx 镜像，也可以单独跑一个容器。 |
+| 已经有 Nginx，网站能正常打开 | **[路线 A · 保留现有 Nginx 和证书](#nginx)**，最常见 |
+| 没有 Nginx，服务器的 `443` 端口空着 | **[路线 B · 让 SilkGate 直接提供 HTTPS](#https)** |
+| 已经在用 Docker 或 Docker Compose | **[路线 C · 使用容器部署](#docker)** |
 
-方式 A 适合同一台机器上的 Nginx 和后端。面板里的 Nginx 如果跑在容器中，选 C。若 Nginx 直接提供静态文件或转发到多个服务，先看 [ForwardAuth](/zh/docs/modes#forwardauth)。
+**只做其中一条。** 每条路线走到最后，都可以直接登录控制台。
 
-## 1. 登录服务器，安装并确认后端端口（A、B）
+下面以 Ubuntu 或 Debian 为例。路线 A、B 使用 systemd 管理服务。假设你的网站后端已经在运行，域名是 `example.com`，后端端口是 `3000`。照着操作时，换成你自己的域名和端口。
 
-下面以使用 systemd 的 Ubuntu 或 Debian 为例。在**自己电脑**的终端里，把 `user` 和 `SERVER_IP` 换成云厂商给你的登录名和公网 IP。登录后，除非特别说明，命令都在服务器上执行。
+**第一次登录服务器？** 在自己电脑上打开终端。Windows 可以打开 PowerShell，macOS 可以打开“终端”。把 `user` 换成服务器的登录账号，`SERVER_IP` 换成公网 IP。
 
 ```bash
 ssh user@SERVER_IP
 ```
 
-如果提示找不到 `curl` 或 `nano`，先执行 `sudo apt update && sudo apt install -y curl nano`。
+登录成功后，下面的命令都在**服务器上**执行，直到文中明确说要回到自己电脑。
 
-脚本会校验下载文件，安装 `/usr/local/bin/silkgate`，创建 `silkgate` 账号并注册系统服务。首次安装会生成 `/etc/silkgate/silkgate.toml`，再次运行会保留已有配置。
+如果提示找不到 `curl`、`nano` 或 `less`，先安装这几个工具。
+
+```bash
+sudo apt update && sudo apt install -y curl nano less
+```
+
+::: tip 第一次用 nano 编辑文件？
+用方向键移动光标，按退格键删除，直接打字或粘贴就能修改。按 **Ctrl+W**，输入要找的内容，再按回车搜索。
+
+改完按 **Ctrl+O**（字母 O），按**回车**确认保存，再按 **Ctrl+X** 退出。想放弃修改就按 **Ctrl+X**，然后按 **N**。
+:::
+
+## 路线 A · 服务器上已有 Nginx {#nginx}
+
+Nginx 继续负责 HTTPS 和证书。我们只改当前网站的配置，让它把请求交给 SilkGate。
+
+下面假设 Nginx 和网站后端都运行在这台服务器上。如果 Nginx 在容器里，请选路线 C。如果 Nginx 直接提供静态文件，或者一个网站背后有多个服务，可以用 [ForwardAuth](/zh/docs/modes#forwardauth) 保留现有的转发方式。
+
+### A1. 找到网站配置和后端端口 {#app-port}
+
+在**服务器上**执行：
+
+```bash
+sudo nginx -T 2>&1 | less
+```
+
+1. 输入 `/example.com`，把域名换成你自己的，按回车搜索。
+2. 找到包含你域名的 `server_name`。如果当前这一段只负责跳转到 HTTPS，按 `n` 找下一处，直到看到监听 `443` 的 `server`。
+3. 看看里面的 `location /`，记下 `proxy_pass` 后面的地址。
+4. 输入 `?^# configuration file`，按回车向上查找文件名。记下这一行里的文件路径，按 `q` 退出。
+
+例如，你可能会看到：
+
+```nginx
+# configuration file /etc/nginx/sites-enabled/example.com:
+```
+
+以及：
+
+```nginx
+proxy_pass http://127.0.0.1:3000;
+```
+
+这说明网站后端用的是 `3000` 端口。先直接访问它，记住正常返回的内容。
+
+```bash
+curl -i -H 'Host: example.com' http://127.0.0.1:3000/
+```
+
+如果网站没有首页，就把 `/` 换成一个你知道能访问的路径，比如 `/health`。
+
+看到平时的网页、JSON 或预期的跳转，就可以继续。如果提示 `Connection refused`，先检查后端有没有启动、端口有没有填错。
+
+```bash
+sudo ss -ltnp
+```
+
+### A2. 安装 SilkGate，填上后端地址
+
+在**服务器上**执行：
 
 ```bash
 curl -fsSL https://silkgate.io/install.sh | sudo sh
 ```
 
-也可以跳过脚本，改用[手动下载和校验](#manual)。
+安装脚本会校验下载文件，安装程序，创建 `silkgate` 服务账号和 systemd 服务。首次安装会生成配置文件，再次运行会保留已有配置。
 
-### 确认后端端口 {#app-port}
-
-看一下原来 Nginx 的 `proxy_pass`，或者后端启动日志里的端口号。把下方 `3000` 换成这个端口试一下。纯接口服务没有首页的话，改用你已有的路径，比如 `/health`。
-
-```bash
-sudo ss -ltnp
-curl -i http://127.0.0.1:3000/
-```
-
-看到后端平时的响应就可以继续。若提示 `Connection refused`，先启动后端或核对端口。接下来打开刚生成的配置文件。
+打开配置文件：
 
 ```bash
 sudo nano /etc/silkgate/silkgate.toml
 ```
 
-找到 `[server]`，**通常只要改 `target` 这一行**。把 `3000` 换成刚才试通的端口。比如 Flask 可能用 `5000`，FastAPI 可能用 `8000`。如果 Next.js 已经在 `3000` 上运行，这行就不用改。
+找到 `[server]`，把 `target` 改成刚才试通的后端地址。后端正好用 `3000` 的话，下面两行通常都不用改。
 
 ```toml
+[server]
+bind = "127.0.0.1:8080"
 target = "http://127.0.0.1:3000"
 ```
 
-**`bind` 是 SilkGate 自己用的地址**。后面的配置都在原来对应的位置改，不要重复添加 `[server]` 或 `[tls]`。保留 `[security]` 下的 `protection_mode = "observe"`。在 nano 中按 **Ctrl+O**、**回车**保存，再按 **Ctrl+X** 退出。
+- `bind` 是 SilkGate 自己监听的地址，Nginx 稍后会把请求发到这里。
+- `target` 是你原来的网站后端地址。
 
-## 2A. 继续用原来的 Nginx 和证书 {#nginx}
+在原来的位置修改这两行，别再添加一段 `[server]`。保留 `[security]` 下的 `protection_mode = "observe"`。
 
-同机 Nginx 用默认的 `bind = "127.0.0.1:8080"` 即可。无需在安全组里向公网开放这个端口。
+**如果后端已经占用了 `8080`**，让后端继续用原来的端口，把 SilkGate 改到 `18080`。
 
-::: warning Spring Boot、Tomcat 或 Go 已经占了 8080？
-后端不用动，写成 `target = "http://127.0.0.1:8080"`。把 SilkGate 改为 `bind = "127.0.0.1:18080"`。后面 Nginx 的 `proxy_pass`、本机测试和 SSH 隧道的**服务器端**也都用 `18080`。
+```toml
+[server]
+bind = "127.0.0.1:18080"
+target = "http://127.0.0.1:8080"
+```
+
+这样改过之后，下面测试 SilkGate 的命令和 Nginx 的 `proxy_pass` 都要用 `18080`。
+
+按 **Ctrl+O**、**回车**、**Ctrl+X** 保存退出。SilkGate 只监听本机地址，不需要在云服务器安全组里开放 `8080` 或 `18080`。
+
+### A3. 启动 SilkGate，先在服务器上试一次 {#start}
+
+先用运行服务的账号检查配置。
+
+```bash
+sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
+```
+
+看到 `configuration OK` 和 `mode=observe` 就可以继续。`geoip=not-installed` 只表示还没下载可选的 IP 归属库。
+
+如果检查失败，先按报错修改配置，也可以看[启动问题排查](/zh/docs/faq#startup)。
+
+```bash
+sudo systemctl enable --now silkgate
+sudo journalctl -u silkgate -n 30 --no-pager
+```
+
+**现在就保存日志里的 `Secret Path`、`Username` 和 `Password`。** 初始密码只在创建时打印一次，后面登录控制台要用。
+
+再用刚才的域名和路径访问一次，这次把端口换成 SilkGate 的 `8080`。
+
+```bash
+curl -i -H 'Host: example.com' http://127.0.0.1:8080/
+```
+
+应该能看到和 A1 一样的正常响应。
+
+- `Connection refused` 说明 SilkGate 没有在这个端口监听。检查启动日志和 `bind`。
+- `502 Bad Gateway` 通常说明 SilkGate 连不上后端。检查 `target`，再直接访问一次后端。
+
+**这一步没试通，就先别改 Nginx。** 现在访客仍然走原来的线路。
+
+### A4. 备份并修改当前网站的配置 {#whole-site}
+
+把下面第一行换成 A1 找到的实际文件路径。备份放在自己的主目录里，避免 Nginx 把备份也当成网站配置加载。
+
+```bash
+site=/etc/nginx/sites-enabled/example.com
+sudo cp -p "$site" "$HOME/site-before-silkgate.conf"
+sudo nano "$site"
+```
+
+保留这个 SSH 窗口，稍后恢复配置时还会用到 `$site`。备份只做一次，以免覆盖原来的文件。
+
+找到 HTTPS 站点里已有的 `location /`。原来通常有这样一行：
+
+```nginx
+proxy_pass http://127.0.0.1:3000;
+```
+
+把它改为指向 SilkGate，再补齐下面的代理设置。已有的同名指令直接修改，保留网站原有的上传大小、超时等业务设置。
+
+**普通网页、JSON 接口、AI 聊天的流式回复（SSE）用下面这段就够了。**
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+
+    proxy_set_header Host              $http_host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    proxy_set_header X-Silkgate-TLS-Ciphers $ssl_ciphers;
+    proxy_set_header X-Silkgate-TLS-Curves  $ssl_curves;
+    proxy_set_header X-Silkgate-HTTP-Proto  $server_protocol;
+    proxy_set_header X-Silkgate-TLS-Peer    $remote_addr;
+}
+```
+
+不要再添加第二个 `location /`。`proxy_pass` 末尾不要多写 `/`。
+
+`proxy_buffering off` 让流式回复能边生成边显示。`Host` 和 `X-Forwarded-Proto` 让控制台知道访客使用的域名和协议。四个 `X-Silkgate-` 请求头用来传递浏览器的连接信息。
+
+::: tip 如果你的网站用到了 WebSocket 实时连接，再额外加上这 4 行
+普通网页、JSON 和 SSE 可以跳过这里。
+
+如果当前站点文件由 Nginx 的 `http { }` 直接引入，通常可以把下面这段放在**同一个站点文件的最上面、所有 `server { }` 外面**。已经定义过 `$connection_upgrade` 就不用再加。
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+```
+
+然后在刚才的 `location /` 里，把 `proxy_set_header Connection "";` **替换成**下面两行：
+
+```nginx
+proxy_set_header Upgrade    $http_upgrade;
+proxy_set_header Connection $connection_upgrade;
+```
+
+`map` 只能放在 `http` 这一层，不能塞进 `server` 或 `location`。如果你的站点文件是在 `server` 内部引入的，就把 `map` 放到已有的、由 `http` 引入的配置文件中，修改前也要备份。
 :::
 
-先别改 Nginx。[跳到第 3 步](#start)，启动并试通 SilkGate 后再按说明切换。
+按 **Ctrl+O**、**回车**、**Ctrl+X** 保存退出。
 
-## 2B. 让 SilkGate 直接监听 443 {#https}
+### 只想接入部分路径？ {#partial}
 
-先把域名解析到服务器公网 IP。在云厂商的安全组和服务器防火墙里放行入站 TCP `443`。用 Certbot 做 HTTP 验证和续期时，也要开放 `80`，让 Certbot 能用它。已启用 UFW 的服务器可以这样设置。
+**整个网站都走上面的 `location /`，可以跳过这一小节。**
+
+如果只接入部分页面，需要让受保护的入口页、对应接口和 `/__silkgate/` 都经过 SilkGate。还要在 HTTPS 的 `server { }` 里单独加一段，让浏览器能打开控制台。
+
+把下面的 `/k9m2p4x8q1w5n3r64t/` 整段换成启动日志里的 `Secret Path`，保留前后的斜杠。
+
+```nginx
+location ^~ /k9m2p4x8q1w5n3r64t/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host              $http_host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+使用 [ForwardAuth](/zh/docs/modes#forwardauth) 时，验证相关路径按生成的配置处理。
+
+### A5. 检查配置，让 Nginx 开始转发 {#reload}
+
+在**服务器上**执行：
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+看到 `syntax is ok` 和 `test is successful`，并且重载没有报错，就可以打开自己的网站了。
+
+如果检查失败，后面的重载不会执行。按提示的文件名和行号修改，重新检查即可。再次编辑用 `sudo nano "$site"`，不要重新备份。
+
+如果重载后网站打不开，立即按[回退步骤](#rollback)恢复。
+
+**路线 A 到这里就装好了。** [登录 Web 控制台，验证网站流量](#login)。
+
+## 路线 B · 让 SilkGate 直接提供 HTTPS {#https}
+
+适合没有 Nginx、后端已经在运行、`443` 端口空闲的服务器。SilkGate 直接使用你的域名证书，访客通过 HTTPS 访问网站。
+
+### B1. 确认域名、端口和后端
+
+先把域名的 A 记录指向服务器的公网 IPv4 地址。在云服务器安全组和服务器防火墙里放行入站 TCP `443`。
+
+在**服务器上**执行：
+
+```bash
+sudo ss -ltnp
+curl -i -H 'Host: example.com' http://127.0.0.1:3000/
+```
+
+检查两件事：
+
+- 没有其他程序监听 `443`。如果已经有 Nginx 在使用它，走路线 A。
+- `3000` 换成自己的后端端口后，能看到网站平时的响应。没有首页就测试一个已有接口。
+
+然后安装 SilkGate。
+
+```bash
+curl -fsSL https://silkgate.io/install.sh | sudo sh
+```
+
+安装脚本会创建 `silkgate` 服务账号，下一步复制证书时会用到。
+
+### B2. 准备 HTTPS 证书
+
+**已经有证书和私钥？** 直接用自己的文件，跳过申请过程。
+
+没有证书的话，可以用 [Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html#standalone) 申请。下面使用 HTTP 验证，需要让公网能访问 TCP `80`，并确保申请时没有其他程序占用这个端口。以后续期也需要满足这个条件。
+
+如果服务器已经启用了 UFW，可以这样放行：
 
 ```bash
 sudo ufw allow 443/tcp
 sudo ufw allow 80/tcp
 ```
 
-已有证书可跳过申请。若还没有，确认 `80` 没被占用，把 `example.com` 换成你的域名，按 [Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html#standalone) 的提示申请。
+在**服务器上**安装 Certbot，把 `example.com` 换成自己的域名，按提示完成申请。
 
 ```bash
 sudo apt update && sudo apt install -y certbot
 sudo certbot certonly --standalone -d example.com
 ```
 
-按 Certbot 显示的实际路径，替换下面两处 `example.com`。服务用低权限账号 `silkgate` 运行，通常读不到只有 root 能访问的 `/etc/letsencrypt/live`，所以给它单独复制一份。
+申请成功后，Certbot 会显示证书和私钥的实际路径。
+
+SilkGate 使用低权限账号运行，通常读不到 `/etc/letsencrypt/live` 里的文件。把证书和私钥各复制一份给它。下面两个源文件路径要换成你自己的。
 
 ```bash
 sudo install -o silkgate -g silkgate -m 0644 \
@@ -97,7 +325,13 @@ sudo install -o silkgate -g silkgate -m 0600 \
   /etc/letsencrypt/live/example.com/privkey.pem /etc/silkgate/privkey.pem
 ```
 
-再次执行 `sudo nano /etc/silkgate/silkgate.toml`。改好 `bind`，保留自己的 `target`，找到 `[tls]` 下的两行证书路径，去掉行首的 `#`。
+### B3. 填写后端地址和证书路径
+
+```bash
+sudo nano /etc/silkgate/silkgate.toml
+```
+
+找到原有的 `[server]` 和 `[tls]`，按下面的内容修改。证书路径前面如果有 `#`，把它删掉。不要重复添加这两个配置段。
 
 ```toml
 [server]
@@ -109,26 +343,123 @@ cert_file = "/etc/silkgate/fullchain.pem"
 key_file = "/etc/silkgate/privkey.pem"
 ```
 
-这里监听 IPv4。证书每次续期后，再执行上面两条复制命令，然后运行 `sudo systemctl reload silkgate`。也可以把这三条命令写进 Certbot 的续期成功脚本。[继续第 3 步](#start)。
+`target` 填 B1 试通的后端地址。`0.0.0.0:443` 表示在服务器的 IPv4 地址上接收 HTTPS 请求。
 
-## 2C. 用 Docker 或 Docker Compose 部署 {#docker}
+保留 `[security]` 里的 `protection_mode = "observe"`。
 
-**Compose 里已经用了官方 Nginx 镜像？** 在原服务里，只把 `image: nginx:…` 那一行换成下面这行。Nginx 配置、端口和证书都不用改。
+按 **Ctrl+O**、**回车**、**Ctrl+X** 保存退出。
+
+### B4. 启动并测试 HTTPS
+
+先检查配置和证书权限。
+
+```bash
+sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
+```
+
+看到 `configuration OK` 和 `mode=observe` 再继续。`geoip=not-installed` 不影响启动。
+
+```bash
+sudo systemctl enable --now silkgate
+sudo journalctl -u silkgate -n 30 --no-pager
+```
+
+保存日志里的 **`Secret Path`、`Username` 和 `Password`**。初始密码只在创建时打印一次。
+
+在服务器上用自己的域名测试 HTTPS。下面的命令会直接连接本机，同时检查域名和证书。
+
+```bash
+curl -i --resolve example.com:443:127.0.0.1 https://example.com/
+```
+
+能看到 B1 中后端的正常响应，说明 SilkGate 已经能通过 HTTPS 提供网站内容了。
+
+::: warning 证书续期后记得更新 SilkGate 用的副本
+每次续期成功后，重新执行 B2 中的两条证书复制命令，然后执行：
+
+```bash
+sudo systemctl reload silkgate
+```
+
+可以把这三条命令放进 Certbot 的续期成功脚本（deploy hook），以后自动更新。
+:::
+
+**路线 B 到这里就装好了。** [登录 Web 控制台，验证网站流量](#login)。
+
+## 路线 C · 用 Docker 或 Docker Compose 部署 {#docker}
+
+下面两种装法选一种就行。
+
+| 你现在怎么运行网站 | 选哪一种 |
+| --- | --- |
+| Compose 里已经有一个使用官方 Nginx 镜像的服务 | C1，替换这个服务的镜像 |
+| 想单独运行 SilkGate，后端在 Linux 宿主机上 | C2，启动一个独立容器 |
+
+下面的 Docker 命令都在**服务器上**执行。假设 Docker 已经安装好，当前账号可以运行 `docker`。
+
+### C1. 替换 Compose 里的 Nginx 镜像
+
+进入原来的 Compose 项目目录，查看服务名。
+
+```bash
+docker compose config --services
+```
+
+下面假设配置文件叫 `compose.yaml`，Nginx 服务叫 `web`。如果你的文件叫 `docker-compose.yml`，服务叫 `nginx`，就换成实际名称。
+
+先备份，再打开文件。
+
+```bash
+cp -p compose.yaml "$HOME/compose-before-silkgate.yaml"
+nano compose.yaml
+```
+
+找到 Nginx 服务，把原来的 `image: nginx:...` 改成：
 
 ```yaml
 image: ghcr.io/basicblockai/silkgate-nginx:latest
 ```
 
-为了重建容器后还保留规则和账号，在该服务的 `volumes:` 下加一行 `- ./silkgate-state:/var/lib/silkgate`。在 Compose 文件所在目录执行下面两条命令，把 `web` 换成你的服务名。
+在这个服务已有的 `volumes:` 下面加一行，和其他挂载项对齐。
+
+```yaml
+- ./silkgate-state:/var/lib/silkgate
+```
+
+如果原来没有 `volumes:`，就在 `image:` 同一层加上：
+
+```yaml
+volumes:
+  - ./silkgate-state:/var/lib/silkgate
+```
+
+保留原有的端口、证书和 Nginx 配置挂载。`silkgate-state` 目录用来保存规则、密钥和登录信息，重建容器后还能继续用。
+
+保存退出后，检查 Compose 文件，只更新这个服务。
 
 ```bash
-docker compose up -d web
+docker compose config -q && docker compose up -d --no-deps web
+docker compose ps
 docker compose logs web
 ```
 
-接着[看首次启动日志](#credentials)。镜像已经帮你配好了后台路径。
+重建 Nginx 容器时，网站可能会短暂断开。等服务启动后，打开原来的网站确认能正常访问。
 
-**只想单独跑 SilkGate 容器？** Linux VPS 上的后端如果跑在宿主机，用 [host 网络](https://docs.docker.com/engine/network/drivers/host/) 就能直接连到宿主机的 `127.0.0.1`。先按实际情况改后端端口和 SilkGate 端口，`SILKGATE_BIND` 保留本机地址。
+保存日志里的 **`Secret Path`、`Username` 和 `Password`**。一体化镜像已经处理了控制台路径，不需要另外添加 Nginx 转发规则。
+
+**用 C1 的话，到这里就装好了。** [登录 Web 控制台，验证网站流量](#login)。
+
+### C2. 单独运行 SilkGate 容器
+
+下面适用于 Linux 宿主机上的后端。使用 [host 网络](https://docs.docker.com/engine/network/drivers/host/)，容器就能通过 `127.0.0.1` 访问宿主机上的服务。
+
+先在服务器上确认后端能正常响应。
+
+```bash
+curl -i -H 'Host: example.com' http://127.0.0.1:3000/
+```
+
+把 `3000` 换成实际后端端口。如果后端已经占用了 `8080`，下面的 `SILKGATE_BIND` 改为 `127.0.0.1:18080`。
 
 ```bash
 docker run -d --name silkgate --restart unless-stopped \
@@ -138,29 +469,94 @@ docker run -d --name silkgate --restart unless-stopped \
   -v silkgate-config:/etc/silkgate \
   -v silkgate-data:/var/lib/silkgate/data \
   ghcr.io/basicblockai/silkgate:latest
+```
+
+两个卷分别保存配置文件，以及密钥和登录信息。后端也在容器里时，请按[容器之间怎么连接](/zh/docs/modes#containers)设置网络和后端地址。
+
+查看首次启动日志，保存 **`Secret Path`、`Username` 和 `Password`**。
+
+```bash
 docker logs silkgate
 ```
 
-两个卷分别保存控制台改过的配置以及密钥和登录信息。若后端也在容器里，见[容器之间怎么连接](/zh/docs/modes#containers)。接下来直接看 [Docker 输出的首次启动日志](#credentials)。
-
-## 3. 启动服务、拿后台密码、确认部署成功 {#start}
-
-**只有 A、B 需要执行这一步的 systemd 命令。** 用运行服务的账号检查配置和证书权限。
+测试容器能否正常转发请求。
 
 ```bash
-sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
+curl -i -H 'Host: example.com' http://127.0.0.1:8080/
 ```
 
-看到 `configuration OK` 和 `mode=observe` 就可以继续。`geoip=not-installed` 只表示还没下载可选的归属库。若检查失败，先[按报错排查](/zh/docs/faq#startup)。通过后启动服务，设置开机自启，查看最近 30 行日志。
+应该能看到刚才直接访问后端时的正常响应。遇到 `502`，先检查 `SILKGATE_TARGET`。
+
+**还没准备域名或 Nginx？** 可以先用下面登录章节里的 SSH 隧道，在自己电脑上试用网站和控制台。此时公网流量还没有经过 SilkGate。
+
+**宿主机上已经有 Nginx？** 继续在服务器上执行：
 
 ```bash
-sudo systemctl enable --now silkgate
-sudo journalctl -u silkgate -n 30 --no-pager
+sudo nginx -T 2>&1 | less
 ```
 
-### 保存自己的 Secret Path 和密码 {#credentials}
+输入 `/example.com` 搜索自己的域名，找到监听 `443` 的站点。输入 `?^# configuration file` 向上查找站点文件路径，按 `q` 退出。
 
-这是本机安装的示例。Docker 和直接监听 HTTPS 时，网址可能显示域名占位符，文件位置也可能不同。密码**只在首次创建时打印一次**，请妥善保存，别把日志截图发到群里。[找不到密码时可以重置](/zh/docs/faq#password)。
+把下面第一行换成实际路径，备份后编辑。
+
+```bash
+site=/etc/nginx/sites-enabled/example.com
+sudo cp -p "$site" "$HOME/site-before-silkgate.conf"
+sudo nano "$site"
+```
+
+把以下设置合并到已有的 `location /`，保留其他业务设置。如果容器使用 `18080`，记得修改 `proxy_pass`。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+
+    proxy_set_header Host              $http_host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    proxy_set_header X-Silkgate-TLS-Ciphers $ssl_ciphers;
+    proxy_set_header X-Silkgate-TLS-Curves  $ssl_curves;
+    proxy_set_header X-Silkgate-HTTP-Proto  $server_protocol;
+    proxy_set_header X-Silkgate-TLS-Peer    $remote_addr;
+}
+```
+
+::: tip 只有用到 WebSocket 的网站才需要这一步
+如果还没有定义 `$connection_upgrade`，在由 `http` 直接引入的站点文件顶部、`server` 外面加上这 4 行：
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+```
+
+把 `location /` 中的 `proxy_set_header Connection "";` 替换为：
+
+```nginx
+proxy_set_header Upgrade    $http_upgrade;
+proxy_set_header Connection $connection_upgrade;
+```
+:::
+
+保存退出，检查并重载 Nginx。
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+检查通过后，打开原来的网站确认能正常访问。
+
+## 登录 Web 控制台，验证流量已经接入 {#login}
+
+### 找到自己的后台地址和密码 {#credentials}
+
+首次启动时，日志里会出现这样一段。下面的路径和密码只是示例。
 
 ```text
 ====================================================================
@@ -174,131 +570,175 @@ sudo journalctl -u silkgate -n 30 --no-pager
 ====================================================================
 ```
 
-**直接监听 HTTPS 或用一体化 Nginx 镜像？** [直接去登录](#login)。方式 A 或独立容器请先在服务器上测试，再改 Nginx。记得换成自己的端口、域名和测试路径。
+记住这三行：
+
+| 日志里的字段 | 你要保存的内容 |
+| --- | --- |
+| `Secret Path` | 随机生成的后台路径，包括开头和结尾的 `/` |
+| `Username` | 登录账号，示例里是 `sgadmin` |
+| `Password` | 初始密码，只在首次创建时打印一次 |
+
+不要把这段日志截图发到群里。找不到密码时可以[重置管理员密码](/zh/docs/faq#password)。
+
+### 已经有 HTTPS 域名
+
+回到**自己电脑上**，打开浏览器，把日志里的 `Secret Path` 接在网站域名后面。
+
+例如，网站是 `https://example.com`，日志里的路径是 `/k9m2p4x8q1w5n3r64t/`，那么控制台地址就是：
+
+```text
+https://example.com/k9m2p4x8q1w5n3r64t/
+```
+
+换成自己的域名和随机路径，末尾的 `/` 别漏。输入日志里的用户名和密码登录。
+
+控制台和网站共用 HTTPS 端口，不需要额外开放后台端口。
+
+### 还没有域名，想先在电脑上试试
+
+**不要直接把日志里的 `http://127.0.0.1:8080/...` 粘到自己电脑的浏览器里。**
+
+`127.0.0.1` 永远表示当前这台机器。服务器上的 `127.0.0.1` 指服务器，电脑浏览器里的 `127.0.0.1` 指你自己的电脑。
+
+如果你用的是路线 A 或 C2 的本机 HTTP 监听方式，可以通过 SSH 把这两个地址连起来。
+
+在**自己电脑上另开一个终端**，把账号和 IP 换成平时登录服务器用的值。
 
 ```bash
-curl -i -H 'Host: example.com' http://127.0.0.1:8080/
+ssh -N -L 8080:127.0.0.1:8080 user@SERVER_IP
 ```
 
-应该能看到第 1 步里后端的正常响应。若返回 `502`，先核对 `target`。还没有域名或 Nginx，可以[用 SSH 隧道测试](#login)。
+登录后窗口可能没有任何输出，这是正常的。保持这个窗口开着。
 
-### 情况 A · Nginx 转发整个网站 {#whole-site}
+现在可以在自己电脑的浏览器里访问：
 
-用面板就打开对应网站的 Nginx 配置。用命令行可以先执行 `sudo nginx -T 2>&1 | less`，输入 `/example.com`（换成你的域名）并回车搜索，按 `q` 退出。把下面的路径换成实际站点文件，先备份到 Nginx 不会加载的目录。
+- 网站：`http://127.0.0.1:8080/`
+- 控制台：`http://127.0.0.1:8080/k9m2p4x8q1w5n3r64t/`，换成自己的路径。
+
+命令里第一个 `8080` 是电脑端口，最后一个 `8080` 是服务器端口。服务器上的 SilkGate 如果用的是 `18080`，就执行：
 
 ```bash
-site=/etc/nginx/sites-available/example.com
-sudo cp "$site" "$HOME/site-before-silkgate.conf"
+ssh -N -L 8080:127.0.0.1:18080 user@SERVER_IP
 ```
 
-**修改前**，HTTPS 站点的 `server { }` 里，`location /` 直接指向后端。
+用完按 **Ctrl+C** 关闭隧道。
 
-```nginx
-proxy_pass http://127.0.0.1:3000;
-```
+### 怎么确认部署成功了？
 
-**修改后**，改为 `proxy_pass http://127.0.0.1:8080;`。为了支持 WebSocket，先执行 `sudo nano /etc/nginx/nginx.conf`，在 `http { }` 里加下面这段。如果已经定义了 `$connection_upgrade`，就不用重复加。
+1. 在控制台打开**流量总览**，记一下**近 60 秒请求**的数字。
+2. 另开一个浏览器标签页，访问自己的网站，打开几篇文章，或者调用一个平时能正常返回的接口。
+3. 确认页面内容、登录和接口响应正常。做 AI 聊天网站的话，再发一条消息，看看回复能不能逐字显示。
+4. 回到控制台刷新，看看**近 60 秒请求**有没有上涨。
 
-```nginx
-map $http_upgrade $connection_upgrade {
-    default upgrade;
-    ''      '';
-}
-```
+**网站能正常使用，刚才的访问也能在控制台里看到，就说明这条访问路径已经经过 SilkGate。**
 
-执行 `sudo nano "$site"` 回到站点配置，把下面的内容合并到已有的 `location /`，保留业务需要的其他设置。只有走这段配置的请求才会经过 SilkGate。
+如果数字没动，换一个没有被浏览器或 CDN 缓存的页面再试。还没变化，就检查这个页面实际命中了哪一段 Nginx `location`。
 
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:8080;
-    proxy_http_version 1.1;
-    proxy_set_header Host              $http_host;
-    proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
+如果只通过 SSH 隧道测试，说明本机转发已经正常。要确认公网也接入了，还要用原来的 HTTPS 域名再测一次。
 
-    proxy_set_header X-Silkgate-TLS-Ciphers $ssl_ciphers;
-    proxy_set_header X-Silkgate-TLS-Curves  $ssl_curves;
-    proxy_set_header X-Silkgate-HTTP-Proto  $server_protocol;
-    proxy_set_header X-Silkgate-TLS-Peer    $remote_addr;
+::: warning 先别急着开启正式防护
+观察模式下先让网站跑一段时间，看看哪些请求会触发验证。
 
-    proxy_buffering off;
-    proxy_set_header Upgrade    $http_upgrade;
-    proxy_set_header Connection $connection_upgrade;
-}
-```
+手机 App、小程序、支付回调、合作方脚本和定时任务通常无法完成浏览器验证。在**实时日志 → 仅观察**中找到确认过的请求，展开后点击**放行路径**。
 
-`Host` 和 `X-Forwarded-Proto` 告诉控制台你访问的域名和协议，登录或保存时才能核对来源。四行 `X-Silkgate-` 请求头把浏览器的连接特征和连接到 Nginx 的地址传过来，方便 SilkGate 识别同一个浏览器。
+手动写规则时，把对应的 `level = "exempt"` 规则放在 `/api/*` 和 `/*` 等范围更大的规则前面。后端仍然要检查登录凭证和支付签名。
 
-### 情况 B · 只转发部分路径，或用了 ForwardAuth {#partial}
-
-如果 `location /` 已经把全站交给 SilkGate，跳过这段。否则在 HTTPS 的 `server` 中单独加一段转发后台。把占位符换成 **Secret Path** 中间的 18 位字符，两侧的斜杠要保留，`proxy_pass` 地址末尾不要加斜杠。
-
-```nginx
-location ^~ /<随机后台路径>/ {
-    proxy_pass http://127.0.0.1:8080;
-    proxy_set_header Host              $http_host;
-    proxy_set_header X-Real-IP         $remote_addr;
-    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-}
-```
-
-只转发部分路径时，受保护的入口页、对应接口和 `/__silkgate/` 都要按全站示例转发。用 [ForwardAuth](/zh/docs/modes#forwardauth) 时，验证相关的路径按生成的配置处理。
-
-### 检查并重载 Nginx {#reload}
-
-```bash
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-若检查失败，按提示的文件名和行号修改，检查通过再重载。面板用户可用面板里的检查和重载按钮。若切换后网站打不开，在原终端用 `sudo cp "$HOME/site-before-silkgate.conf" "$site"` 恢复站点文件，再执行上面的命令。接着[登录控制台](#login)。
-
-### 在自己电脑上登录控制台 {#login}
-
-**别把日志里的 `127.0.0.1:8080` 直接粘进自己电脑的浏览器。** `127.0.0.1` 永远指当前这台机器。在服务器上它指服务器，在电脑上它指你的电脑。
-
-有 HTTPS 就把 **Secret Path** 整段接在域名后面，末尾的斜杠别漏。例如 `https://你的域名/k9m2p4x8q1w5n3r64t/`。用 `sgadmin` 和日志里的密码登录，不需要另开后台端口。
-
-**没有域名，想先试试？** 如果 SilkGate 监听本机 HTTP，在**自己电脑**上另开一个终端。把 `服务器IP` 换成公网 IP，把 `root` 换成平时用的 SSH 账号。连接后不要关这个窗口。
-
-```bash
-ssh -L 8080:127.0.0.1:8080 root@服务器IP
-```
-
-现在才可以在电脑上打开 `http://127.0.0.1:8080/k9m2p4x8q1w5n3r64t/`，路径换成你自己的。前一个端口是电脑上的端口。如果服务器用了 `18080`，只改命令里最后一个端口。
-
-### 怎么确认我已经部署成功了？
-
-1. 另开一个浏览器标签页，打开自己的网站，点几篇文章或几个页面，确认显示正常。用隧道测试就打开 `http://127.0.0.1:8080/`。
-2. 马上回到 Web 控制台，刷新**流量总览**。看到**近 60 秒请求**数字上涨，就说明请求经过了 SilkGate。数字没动的话，试一个没被缓存的页面，再检查它走的是哪段 Nginx 配置。
-
-::: warning 先放行非浏览器接口，再开正式防护
-手机 App、微信小程序、支付宝、微信支付和 Stripe 的回调、合作方脚本都无法像浏览器那样验证。在**实时日志 → 仅观察**中展开认得的回调，点击**放行路径**。也可以把 `level = "exempt"` 规则放在 `/api/*` 和 `/*` 上面。后端仍要检查登录凭证和支付签名。
-
-按[控制台四步操作](/zh/docs/onboarding)测试通过后，再切换到**正式防护**（`enforce`）。如果网页和 App 调用完全相同的地址，先看[共用接口怎么办](/zh/docs/configuration#shared-api)。
+按[控制台入门指南](/zh/docs/onboarding)测试完，再切换到**正式防护**（`enforce`）。如果网页和 App 共用同一个接口，先看[共用接口怎么处理](/zh/docs/configuration#shared-api)。
 :::
 
-## 手动下载安装包 {#manual}
+## 10 秒切回原状与卸载 {#rollback}
 
-用 `uname -m` 查看服务器的处理器类型，选对应的压缩包和校验清单。
+网站切换后出现异常，先恢复原来的访问方式。等网站恢复正常，再决定是否卸载。
 
-| CPU | 文件 |
-| --- | --- |
-| Intel / AMD (`x86_64`) | [silkgate-linux-x86_64.tar.gz](https://silkgate.io/downloads/silkgate-linux-x86_64.tar.gz) |
-| ARM (`aarch64`) | [silkgate-linux-arm64.tar.gz](https://silkgate.io/downloads/silkgate-linux-arm64.tar.gz) |
-| SHA-256 | [SHA256SUMS](https://silkgate.io/downloads/SHA256SUMS) |
+### 路线 A 或 C2 · 恢复原来的 Nginx 配置
 
-以下命令适用于**首次安装**的 Ubuntu 或 Debian。先执行 `mkdir -p ~/silkgate-install && cd ~/silkgate-install`，接下来两段命令在同一终端运行。ARM 机器把 `x86_64` 改为 `arm64`。确认校验结果是 `OK` 再继续。
+在刚才的**服务器终端**里执行：
 
 ```bash
+sudo cp "$HOME/site-before-silkgate.conf" "$site" &&
+sudo nginx -t &&
+sudo systemctl reload nginx
+```
+
+如果已经重新登录过服务器，先重新设置站点文件路径。
+
+```bash
+site=/etc/nginx/sites-enabled/example.com
+```
+
+然后再执行上面的恢复命令。如果额外修改过其他配置文件，也一并恢复对应的备份。
+
+打开原来的网站确认能正常访问。现在 Nginx 已经直接把请求发给原来的后端，可以安全地停掉 SilkGate。
+
+### 路线 B · 停止直接提供 HTTPS
+
+```bash
+sudo systemctl disable --now silkgate
+```
+
+这会释放 `443` 端口，也会关闭 SilkGate 提供的 HTTPS 入口。原来的后端仍然在自己的端口运行。如果需要继续通过 HTTPS 访问网站，先准备好接替它的服务。
+
+### 路线 C1 · 恢复原来的 Compose 镜像
+
+在原来的 Compose 项目目录执行。文件名和服务名换成自己的。
+
+```bash
+cp "$HOME/compose-before-silkgate.yaml" compose.yaml &&
+docker compose config -q &&
+docker compose up -d --no-deps web
+```
+
+这会按备份重新创建原来的 Nginx 服务。`silkgate-state` 目录里的数据会保留。
+
+### 卸载通过安装脚本或压缩包安装的 SilkGate
+
+确认网站已经不依赖 SilkGate 后，在**服务器上**执行：
+
+```bash
+sudo systemctl disable --now silkgate
+sudo rm -f /etc/systemd/system/silkgate.service
+sudo rm -f /usr/local/bin/silkgate
+sudo systemctl daemon-reload
+```
+
+以上命令保留 `/etc/silkgate`、`/var/lib/silkgate` 和服务账号，方便以后恢复。配置目录里可能有证书和私钥，请妥善保管。
+
+### 卸载独立 Docker 容器
+
+```bash
+docker stop silkgate
+docker rm silkgate
+```
+
+这会移除容器，保留 `silkgate-config` 和 `silkgate-data` 两个数据卷。
+
+## 手动下载压缩包安装 {#manual}
+
+如果不想使用安装脚本，可以用下面的命令代替路线 A 或 B 中的 `curl ... | sudo sh`。适用于首次安装的 Ubuntu 或 Debian 服务器。
+
+先在**服务器上**查看处理器类型。
+
+```bash
+uname -m
+```
+
+| 输出 | 下载文件 |
+| --- | --- |
+| `x86_64`，Intel 或 AMD | [silkgate-linux-x86_64.tar.gz](https://silkgate.io/downloads/silkgate-linux-x86_64.tar.gz) |
+| `aarch64`，ARM | [silkgate-linux-arm64.tar.gz](https://silkgate.io/downloads/silkgate-linux-arm64.tar.gz) |
+| SHA-256 校验清单 | [SHA256SUMS](https://silkgate.io/downloads/SHA256SUMS) |
+
+下面几段命令要在同一个终端里执行。ARM 服务器把第一段里的 `x86_64` 改成 `arm64`。
+
+```bash
+mkdir -p ~/silkgate-install && cd ~/silkgate-install
 pkg=silkgate-linux-x86_64.tar.gz
 curl -fLO "https://silkgate.io/downloads/$pkg"
 curl -fLO https://silkgate.io/downloads/SHA256SUMS
 grep -F "$pkg" SHA256SUMS | sha256sum -c -
 ```
 
-下面会创建与安装脚本相同的账号、配置文件和系统服务。完成后[回到第 1 步确认端口](#app-port)。
+**看到压缩包文件名后面显示 `OK` 再继续。** 校验失败就重新下载，不要解压安装。
 
 ```bash
 tar -xzf "$pkg"
@@ -313,60 +753,78 @@ sudo systemctl daemon-reload
 silkgate version
 ```
 
-## 命令行速查
+看到版本号后，程序、服务账号和配置文件就准备好了。接下来按你选择的路线填写后端地址和证书，再检查配置、启动服务。无需再运行安装脚本。
 
-带 `*` 的命令在脚本安装的服务器上要加 `--config /etc/silkgate/silkgate.toml`，前面加 `sudo -u silkgate`。`serve` 交给 systemd 运行，避免重复启动。
+## 命令行速查表
 
-| 命令 | 什么时候用 |
+以下命令在服务器上执行。
+
+通过安装脚本或上面的压缩包安装时，表中带 `*` 的命令需要使用 `silkgate` 账号，并指定配置文件。例如，查看后台地址的完整命令是：
+
+```bash
+sudo -u silkgate silkgate admin info --config /etc/silkgate/silkgate.toml
+```
+
+| 命令 | 用途 |
 | --- | --- |
-| `silkgate check` * | 检查配置和证书是否能读取。 |
-| `silkgate serve` * | 在前台运行网关和控制台。 |
-| `silkgate healthcheck` * | 测试本机服务能否响应，退出码 `0` 表示正常。 |
-| `silkgate admin info` * | 找回后台地址，查看凭据文件位置。 |
-| `silkgate admin reset-password` * | 重置密码，新密码只显示一次。附加 `--rotate-path` 可同时换地址。 |
-| `silkgate admin rotate-path` * | 只换后台路径。单独配过 Nginx 路径的也要同步改。 |
-| `silkgate geoip update` * | 下载并校验 IP 归属库，可用 `--base-url` 指定下载源。 |
+| `silkgate check` * | 检查配置和证书权限。 |
+| `silkgate serve` * | 在前台运行网关和控制台。使用 systemd 时不用手动执行。 |
+| `silkgate healthcheck` * | 检查本机服务，退出码 `0` 表示正常。 |
+| `silkgate admin info` * | 查看后台地址和凭据文件位置。 |
+| `silkgate admin reset-password` * | 重置密码，新密码只显示一次。加 `--rotate-path` 可以同时更换后台路径。 |
+| `silkgate admin rotate-path` * | 只更换后台路径。单独配置过 Nginx 后台路径时，也要同步修改。 |
+| `silkgate geoip update` * | 下载并校验 IP 归属库。可用 `--base-url` 指定下载源。 |
 | `silkgate bots sync` * | 立即更新已配置的爬虫地址列表。 |
 | `silkgate top` * | 实时查看流量。加 `--once` 只看一次，远程连接用 `--admin` 和 `--token`。 |
-| `silkgate init --nginx` | 打印代理配置。用 Caddy 或 Traefik 时换成 `--caddy` 或 `--traefik`。 |
+| `silkgate init --nginx` | 打印代理配置。使用 Caddy 或 Traefik 时换成 `--caddy` 或 `--traefik`。 |
 | `silkgate nginx weave` | 生成运行时使用的 Nginx 配置副本。 |
 | `silkgate nginx supervise` | 同时运行 SilkGate 和 Nginx。 |
 | `silkgate nginx healthcheck` | 检查一体化镜像里的两个服务。 |
-| `silkgate version` / `silkgate help` | 查看版本或用法。另有 `silkgate admin help` 和 `silkgate nginx help`。 |
+| `silkgate version` | 查看版本。 |
+| `silkgate help` | 查看用法。另有 `silkgate admin help` 和 `silkgate nginx help`。 |
 
-手动修改规则或在终端重置密码后，用 `sudo systemctl reload silkgate` 重新加载。改监听地址或证书路径后，用 `sudo systemctl restart silkgate` 重启。
+### 常用服务管理命令
 
-### 环境变量
+| 操作 | 命令 |
+| --- | --- |
+| 查看运行状态 | `sudo systemctl status silkgate` |
+| 查看最近 50 行日志 | `sudo journalctl -u silkgate -n 50 --no-pager` |
+| 持续查看日志，按 Ctrl+C 退出 | `sudo journalctl -u silkgate -f` |
+| 手动修改规则或重置密码后重新加载 | `sudo systemctl reload silkgate` |
+| 修改监听地址或证书路径后重启 | `sudo systemctl restart silkgate` |
+| 停止服务 | `sudo systemctl stop silkgate` |
 
-在服务或容器里设置，优先于文件中的对应值。不要把密钥提交到代码仓库。
+## 环境变量速查表
+
+在 systemd 服务或容器中设置。环境变量优先于配置文件里的对应值。不要把密码和密钥提交到代码仓库。
 
 | 变量 | 用途 |
 | --- | --- |
-| `SILKGATE_BIND` | 监听地址（`server.bind`） |
-| `SILKGATE_TARGET` | 后端地址（`server.target`） |
+| `SILKGATE_BIND` | 监听地址，对应 `server.bind`。 |
+| `SILKGATE_TARGET` | 后端地址，对应 `server.target`。 |
 | `SILKGATE_WORKERS` | 工作线程数，取值 1–256，默认自动选择。 |
-| `SILKGATE_MASTER_SECRET` | 用共享的 32 字节密钥代替密钥文件，填 64 位十六进制或 Base64url 编码。 |
-| `SILKGATE_ADMIN_TOKEN` | 完整管理权限（`admin.auth_token`） |
-| `SILKGATE_METRICS_TOKEN` | 只读监控权限（`admin.metrics_token`） |
-| `SILKGATE_BYPASS_TOKEN` | 自有服务免验密钥（`security.bypass_token`） |
-| `SILKGATE_EVENT_LOG` | 事件日志输出，选 `off`、`file` 或 `stdout`。 |
+| `SILKGATE_MASTER_SECRET` | 使用共享的 32 字节主密钥，填写 64 位十六进制或 Base64url 编码。 |
+| `SILKGATE_ADMIN_TOKEN` | 完整管理权限，对应 `admin.auth_token`。 |
+| `SILKGATE_METRICS_TOKEN` | 只读监控权限，对应 `admin.metrics_token`。 |
+| `SILKGATE_BYPASS_TOKEN` | 自有服务免验密钥，对应 `security.bypass_token`。 |
+| `SILKGATE_EVENT_LOG` | 事件日志输出方式，可选 `off`、`file` 或 `stdout`。 |
 
-### 安装脚本用到的变量
+### 安装脚本使用的变量
 
-| 变量 | 默认值 |
+| 变量 | 默认值和用途 |
 | --- | --- |
-| `SILKGATE_DOWNLOAD_BASE` | `https://silkgate.io/downloads`，下载压缩包和校验清单的地址 |
-| `SILKGATE_BIN_DIR` | `/usr/local/bin`，安装程序的目录 |
+| `SILKGATE_DOWNLOAD_BASE` | `https://silkgate.io/downloads`，压缩包和校验清单的下载地址。 |
+| `SILKGATE_BIN_DIR` | `/usr/local/bin`，程序安装目录。 |
 
-### 仅限 Nginx 一体化镜像
+### 仅供 Nginx 一体化镜像使用
 
-| 变量 | 用途或默认值 |
+| 变量 | 默认值和用途 |
 | --- | --- |
-| `SILKGATE_INITIAL_MODE` | 只在首次生成配置时生效，默认 `observe`，可选 `enforce`。 |
-| `SILKGATE_STATE_DIR` | 持久化目录 `/var/lib/silkgate` |
-| `SILKGATE_CONFIG` | 持久化目录下的 `silkgate.toml` |
-| `SILKGATE_RUNTIME_DIR` | 临时目录 `/run/silkgate` |
-| `SILKGATE_NGINX_CONF` | 原始配置 `/etc/nginx/nginx.conf` |
-| `SILKGATE_NGINX_OUT_DIR` | 临时目录的 `nginx` 子目录，存放生成的副本。 |
-| `SILKGATE_NGINX_BIN` | Nginx 程序的实际路径 |
-| `SILKGATE_AUTO_INJECT` | 默认自动在配置副本中加入验证，设成 `off` 可关闭。 |
+| `SILKGATE_INITIAL_MODE` | 首次生成配置时的防护模式，默认 `observe`，可选 `enforce`。 |
+| `SILKGATE_STATE_DIR` | 持久化目录，默认 `/var/lib/silkgate`。 |
+| `SILKGATE_CONFIG` | 配置文件，默认是持久化目录下的 `silkgate.toml`。 |
+| `SILKGATE_RUNTIME_DIR` | 临时目录，默认 `/run/silkgate`。 |
+| `SILKGATE_NGINX_CONF` | 原始 Nginx 配置，默认 `/etc/nginx/nginx.conf`。 |
+| `SILKGATE_NGINX_OUT_DIR` | 生成的配置副本目录，默认是临时目录下的 `nginx`。 |
+| `SILKGATE_NGINX_BIN` | Nginx 可执行文件的实际路径。 |
+| `SILKGATE_AUTO_INJECT` | 默认自动在配置副本中加入验证，设为 `off` 可关闭。 |

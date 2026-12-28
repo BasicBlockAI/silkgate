@@ -96,9 +96,9 @@ sudo journalctl -u silkgate -n 25 --no-pager   # show the Web Console URL and in
 
 ```bash
 docker run -d --name silkgate --restart unless-stopped \
-  --add-host=host.docker.internal:host-gateway \
-  -p 127.0.0.1:8080:8080 \
-  -e SILKGATE_TARGET=http://host.docker.internal:3000 \
+  --network host \
+  -e SILKGATE_BIND=127.0.0.1:8080 \
+  -e SILKGATE_TARGET=http://127.0.0.1:3000 \
   -v silkgate-config:/etc/silkgate -v silkgate-data:/var/lib/silkgate/data \
   ghcr.io/basicblockai/silkgate:latest
 
@@ -109,7 +109,7 @@ docker logs silkgate   # show the Web Console URL and initial password
 - **Nginx, Caddy, or Traefik running on the host:** Run `silkgate init --nginx` (or `--caddy` / `--traefik`) to generate a ForwardAuth configuration snippet.
 
 > [!IMPORTANT]
-> Payment webhook senders, native mobile apps, and health check clients can't complete browser verification. Before switching from `observe` to `enforce`, exempt the corresponding paths in the Web Console under **Live Inspector → Exempt path**. If your backend listens only on the host's `127.0.0.1` (`--network host`), or if you want to serve HTTPS directly on port `443` or forward TLS headers from Nginx, see the **[5-Minute Deployment Guide](https://silkgate.io/docs/)**.
+> Payment webhook senders, native mobile apps, and health check clients can't complete browser verification. Before switching from `observe` to `enforce`, exempt the corresponding paths in the Web Console under **Live Inspector → Exempt path**. For containerized Compose origins, serving HTTPS directly on port `443`, or forwarding TLS headers from Nginx, see the **[5-Minute Deployment Guide](https://silkgate.io/docs/)**.
 
 ---
 

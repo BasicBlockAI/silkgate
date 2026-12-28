@@ -52,20 +52,11 @@ sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo sys
 
 先用 `curl -i http://127.0.0.1:8080/` 测试。若后端本身已占用 `8080`，把 SilkGate 的 `bind` 改成 `"127.0.0.1:18080"`，下面 Nginx 也转给 `18080`，后端无需改动。
 
-在 `/etc/nginx/nginx.conf` 的 `http { }` 内添加下面这段（若已定义 `$connection_upgrade` 可跳过）：
-
-```nginx
-map $http_upgrade $connection_upgrade {
-    default upgrade;
-    ''      '';
-}
-```
-
-备份当前站点配置文件后，修改 HTTPS `server { }` 内的 `location /`：
+备份当前站点配置文件后，修改 HTTPS `server { }` 内的 `location /`（普通网页、JSON 接口与 AI 流式 SSE 无需修改全局 `/etc/nginx/nginx.conf`）：
 
 ```bash
-site=/etc/nginx/sites-available/example.com
-sudo cp "$site" "$HOME/site-before-silkgate.conf"
+site=/etc/nginx/sites-enabled/example.com
+sudo cp -p "$site" "$HOME/site-before-silkgate.conf"
 sudo nano "$site"
 ```
 
@@ -73,6 +64,9 @@ sudo nano "$site"
 location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+
     proxy_set_header Host              $http_host;
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
@@ -82,12 +76,10 @@ location / {
     proxy_set_header X-Silkgate-TLS-Curves  $ssl_curves;
     proxy_set_header X-Silkgate-HTTP-Proto  $server_protocol;
     proxy_set_header X-Silkgate-TLS-Peer    $remote_addr;
-
-    proxy_buffering off;
-    proxy_set_header Upgrade    $http_upgrade;
-    proxy_set_header Connection $connection_upgrade;
 }
 ```
+
+若网站还用到了 WebSocket 实时连接，可在同一站点文件顶部（`server { }` 外，由 `http { }` 直接引入时）加一次 `map $http_upgrade $connection_upgrade { default upgrade; '' ''; }`，并将上面的 `Connection "";` 换为 `Upgrade $http_upgrade;` 与 `Connection $connection_upgrade;`。
 
 ```bash
 sudo nginx -t && sudo systemctl reload nginx

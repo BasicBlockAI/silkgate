@@ -52,20 +52,11 @@ Changing `bind` or certificate file paths requires `sudo systemctl restart silkg
 
 Test `curl -i http://127.0.0.1:8080/` first. If your app already uses `8080`, set SilkGate's `bind = "127.0.0.1:18080"` and forward Nginx to `18080` while leaving your app on `8080`.
 
-Add this once inside `http { }` in `/etc/nginx/nginx.conf` if `$connection_upgrade` is not yet defined:
-
-```nginx
-map $http_upgrade $connection_upgrade {
-    default upgrade;
-    ''      '';
-}
-```
-
-Back up your active site file, then update `location /` inside your HTTPS `server { }` block:
+Back up your active site file, then update `location /` inside your HTTPS `server { }` block (standard HTTP, JSON, and streaming `SSE` sites do not need to edit `/etc/nginx/nginx.conf`):
 
 ```bash
-site=/etc/nginx/sites-available/example.com
-sudo cp "$site" "$HOME/site-before-silkgate.conf"
+site=/etc/nginx/sites-enabled/example.com
+sudo cp -p "$site" "$HOME/site-before-silkgate.conf"
 sudo nano "$site"
 ```
 
@@ -73,6 +64,9 @@ sudo nano "$site"
 location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+
     proxy_set_header Host              $http_host;
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
@@ -82,12 +76,10 @@ location / {
     proxy_set_header X-Silkgate-TLS-Curves  $ssl_curves;
     proxy_set_header X-Silkgate-HTTP-Proto  $server_protocol;
     proxy_set_header X-Silkgate-TLS-Peer    $remote_addr;
-
-    proxy_buffering off;
-    proxy_set_header Upgrade    $http_upgrade;
-    proxy_set_header Connection $connection_upgrade;
 }
 ```
+
+If your site also uses WebSockets, define `map $http_upgrade $connection_upgrade { default upgrade; '' ''; }` once at the top of the same site file (outside `server { }`, when included directly inside `http { }`) and replace `Connection "";` above with `Upgrade $http_upgrade;` and `Connection $connection_upgrade;`.
 
 ```bash
 sudo nginx -t && sudo systemctl reload nginx
