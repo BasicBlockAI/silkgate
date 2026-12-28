@@ -7,7 +7,7 @@ User-agent: *
 Allow: /
 Content-Signal: search=yes, ai-input=yes, ai-train=no
 
-# Search engines & AI search / grounding / coding assistants
+# Search engines & AI search engines (cryptographically/network verified via FCrDNS + official CIDRs)
 User-agent: Googlebot
 User-agent: Bingbot
 User-agent: Baiduspider
@@ -16,11 +16,17 @@ User-agent: DuckDuckBot
 User-agent: OAI-SearchBot
 User-agent: PerplexityBot
 User-agent: DuckAssistBot
+Allow: /
+
+# Interactive AI readers & coding assistants (public docs & llms*.txt are open; non-doc routes require browser verification)
 User-agent: ChatGPT-User
 User-agent: Claude-User
 User-agent: Claude-Web
 User-agent: Perplexity-User
-Allow: /
+Allow: /docs/
+Allow: /zh/docs/
+Allow: /llms.txt
+Allow: /llms-full.txt
 
 # Bulk AI training corpus crawlers
 User-agent: GPTBot

@@ -242,7 +242,7 @@ fn official_website_robots_and_llms_txt_align_with_agent_readiness_policy() -> T
     let mut cfg = SilkGateConfig::default_local();
     cfg.bots.seo_engines = BotPolicyAction::Allow;
     cfg.bots.ai_search = BotPolicyAction::Allow;
-    cfg.bots.ai_coding = BotPolicyAction::Allow;
+    cfg.bots.ai_coding = BotPolicyAction::Challenge;
     cfg.bots.ai_training = BotPolicyAction::Deny;
     cfg.routes = vec![
         RouteRule::new("/install.sh", RouteGateLevel::Exempt),
