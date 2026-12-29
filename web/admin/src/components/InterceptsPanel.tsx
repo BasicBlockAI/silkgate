@@ -10,10 +10,11 @@ import {
   interceptSearchText,
 } from "../utils/inspector-helpers";
 import {
+  canQuickAllowlistIntercept,
+  hasMultiDomainPolicy,
   isIpInDenyList,
   isLoopbackIp,
   isPathExemptByFirstMatch,
-  isQuickAllowlistablePath,
 } from "../utils/policy-helpers";
 import { ActivityList } from "./ActivityList";
 import { Icon } from "./Controls";
@@ -76,6 +77,8 @@ export function InterceptsPanel({ items, config, messages, busy, onAllowlist, on
     void onSetIpRule(clientIp, currentlyBlocked ? "clear" : "deny");
   }
 
+  const multiDomainActive = hasMultiDomainPolicy(config.sites, config.routes);
+
   function remedies(row: InterceptRecord) {
     const blocked = isIpInDenyList(row.client_ip, config.security.deny_ips);
     const exempt = isPathExemptByFirstMatch(row.path, config.routes, row.host);
@@ -84,7 +87,7 @@ export function InterceptsPanel({ items, config, messages, busy, onAllowlist, on
         {exempt ? (
           <span class="badge badge-ok">{copy.allowlistedBadge}</span>
         ) : (
-          isQuickAllowlistablePath(row.path) && (
+          canQuickAllowlistIntercept(row.path, row.host, multiDomainActive) && (
             <button
               class="btn small"
               disabled={busy}

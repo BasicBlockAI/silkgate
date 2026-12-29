@@ -329,6 +329,13 @@ fn is_misdirected_direct_tls_request(
     let Some(tls_profile) = effective_native_tls else {
         return false;
     };
+    if (tls_profile.sni_server_name.is_some() || config.has_multi_domain_policy())
+        && raw_request_host
+            .and_then(crate::core::route_policy::normalize_request_host)
+            .is_none()
+    {
+        return true;
+    }
     let handshake_cert = config.resolve_tls_files_for_sni(tls_profile.sni_server_name.as_deref());
     let request_cert = config.resolve_tls_files_for_sni(raw_request_host);
     handshake_cert != request_cert

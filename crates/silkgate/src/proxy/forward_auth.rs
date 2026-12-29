@@ -1,9 +1,6 @@
 //! `/__silkgate/*` gateway control endpoints (`ForwardAuth`, `sdk.js` / `sdk-init`, `challenge`, and `POST /__silkgate/verify`).
 
-use std::str::FromStr;
-
 use bytes::Bytes;
-use http::uri::Authority;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
 use hyper::body::Incoming;
 use silkgate_proto::GateLevel;
@@ -12,6 +9,11 @@ pub use super::challenge_page::EMBEDDED_WASM_PROBE;
 use super::challenge_page::extract_challenge_return_to;
 pub(crate) use super::challenge_page::{
     ChallengeRenderContext, forbidden_response, render_challenge_html_response,
+};
+use super::forward_auth_authority::{
+    ForwardAuthDialect, detect_forward_auth_dialect, format_trusted_forwarded_origin,
+    normalize_forward_auth_target, resolve_authoritative_forward_auth_host,
+    resolve_authoritative_forward_auth_target,
 };
 use super::gate_eval::{GateDecision, GateEvalInput, evaluate_gate_policy};
 use super::gate_stages::select_best_pass_cookie_verdict_from_headers;
@@ -24,7 +26,6 @@ use super::handlers::{
 };
 use super::reverse_proxy::{ProxyBody, full_body};
 use super::rfc9110::stamp_upstream_identity_headers;
-use super::trusted_ip::resolve_rfc7239_forwarded;
 use super::verify_endpoint::handle_verify_post;
 use crate::config::SilkGateConfig;
 use crate::core::api_shield::DynamicApiShield;
@@ -169,125 +170,6 @@ fn extract_challenge_lang_override(raw_query: Option<&str>) -> Option<&str> {
     None
 }
 
-/// Subrequest dialect negotiated on `GET /__silkgate/auth`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ForwardAuthDialect {
-    /// Status-code subrequest dialect (`2xx` allow, `401`/`403` intercept; never `302` or `429`),
-    /// used by `Nginx auth_request`, `Kubernetes Ingress-NGINX`, `OpenResty`, and `Apache`.
-    SubrequestStatus,
-    /// Direct response-copy dialect (`2xx` allow; non-`2xx` `302`/`403`/`429` copied to client),
-    /// used by `Caddy forward_auth`, `Traefik ForwardAuth`, and `Envoy ext_authz`.
-    DirectProxyCopy,
-}
-
-fn detect_forward_auth_dialect(query: Option<&str>) -> Result<ForwardAuthDialect, &'static str> {
-    let mut selected: Option<ForwardAuthDialect> = None;
-    if let Some(raw_query) = query {
-        for pair in raw_query.split('&') {
-            if pair.is_empty() {
-                continue;
-            }
-            let candidate = match pair {
-                "mode=redirect" | "dialect=caddy" | "dialect=traefik" | "dialect=envoy" => {
-                    Some(ForwardAuthDialect::DirectProxyCopy)
-                }
-                "mode=subrequest" | "mode=nginx" | "dialect=nginx" => {
-                    Some(ForwardAuthDialect::SubrequestStatus)
-                }
-                _ => None,
-            };
-            if let Some(next_dialect) = candidate {
-                if let Some(prev) = selected
-                    && prev != next_dialect
-                {
-                    return Err("conflicting_forward_auth_dialect");
-                }
-                selected = Some(next_dialect);
-            }
-        }
-    }
-    Ok(selected.unwrap_or(ForwardAuthDialect::SubrequestStatus))
-}
-
-fn extract_single_header_str<'a>(
-    headers: &'a HeaderMap,
-    name: &str,
-) -> Result<Option<&'a str>, &'static str> {
-    let mut iter = headers.get_all(name).iter();
-    let Some(first) = iter.next() else {
-        return Ok(None);
-    };
-    if iter.next().is_some() {
-        return Err("duplicate_forward_auth_headers");
-    }
-    let first_str = first
-        .to_str()
-        .map_err(|_| "malformed_forward_auth_header")?
-        .trim();
-    if first_str.is_empty() {
-        return Err("empty_forward_auth_header");
-    }
-    Ok(Some(first_str))
-}
-
-fn resolve_authoritative_forward_auth_target(
-    headers: &HeaderMap,
-    dialect: ForwardAuthDialect,
-) -> Result<(&str, Method), &'static str> {
-    let (uri_header, method_header) = match dialect {
-        ForwardAuthDialect::SubrequestStatus => ("x-original-uri", "x-original-method"),
-        ForwardAuthDialect::DirectProxyCopy => ("x-forwarded-uri", "x-forwarded-method"),
-    };
-    let raw_uri =
-        extract_single_header_str(headers, uri_header)?.ok_or("missing_forward_auth_uri")?;
-    if raw_uri.bytes().any(|b| b.is_ascii_control()) {
-        return Err("malformed_forward_auth_uri");
-    }
-    let raw_method =
-        extract_single_header_str(headers, method_header)?.ok_or("missing_forward_auth_method")?;
-    let method =
-        Method::from_bytes(raw_method.as_bytes()).map_err(|_| "malformed_forward_auth_method")?;
-    Ok((raw_uri, method))
-}
-
-fn normalize_forward_auth_target(raw_uri: &str) -> Result<std::borrow::Cow<'_, str>, &'static str> {
-    use std::borrow::Cow;
-
-    let trimmed = raw_uri.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('#')
-        || trimmed
-            .bytes()
-            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
-    {
-        return Err("malformed_forward_auth_uri");
-    }
-    if trimmed == "*" {
-        return Ok(Cow::Borrowed("/"));
-    }
-    let parsed: http::Uri = trimmed.parse().map_err(|_| "malformed_forward_auth_uri")?;
-    if let Some(scheme) = parsed.scheme_str() {
-        if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-            || parsed.authority().is_none()
-        {
-            return Err("malformed_forward_auth_uri");
-        }
-        let path = if parsed.path().is_empty() {
-            "/"
-        } else {
-            parsed.path()
-        };
-        return Ok(match parsed.query() {
-            Some(query) => Cow::Owned(format!("{path}?{query}")),
-            None => Cow::Owned(path.to_owned()),
-        });
-    }
-    if parsed.authority().is_some() || !trimmed.starts_with('/') {
-        return Err("malformed_forward_auth_uri");
-    }
-    Ok(Cow::Borrowed(trimmed))
-}
-
 /// Evaluates `Nginx auth_request`, `Caddy forward_auth`, and `Traefik ForwardAuth` subrequests.
 async fn handle_forward_auth(
     runtime: &ProxyRuntime,
@@ -322,8 +204,18 @@ async fn handle_forward_auth(
     };
 
     let is_navigation = is_browser_html_navigation(&original_method, headers);
-    let raw_host = resolve_effective_request_host(headers, uri, security.via_trusted_proxy, config);
-    let normalized_host = raw_host.and_then(crate::core::route_policy::normalize_request_host);
+    let Ok(auth_host) = resolve_authoritative_forward_auth_host(
+        headers,
+        uri,
+        dialect,
+        security.via_trusted_proxy,
+        config,
+    ) else {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            r#"{"error":"silkgate_invalid_forward_auth_metadata"}"#,
+        );
+    };
 
     let decision = evaluate_gate_policy(
         runtime,
@@ -332,7 +224,7 @@ async fn handle_forward_auth(
             client_ip: security.client_ip,
             subnet: security.subnet,
             proto_hash: security.proto_hash,
-            request_host: normalized_host.as_deref(),
+            request_host: auth_host.normalized.as_deref(),
             method: &original_method,
             path: original_path,
             query: original_query,
@@ -343,9 +235,13 @@ async fn handle_forward_auth(
     .await;
 
     match decision {
-        GateDecision::Forward(forward) => {
-            build_forward_auth_ok_response(runtime, config, security, headers, uri, &forward)
-        }
+        GateDecision::Forward(forward) => build_forward_auth_ok_response(
+            runtime,
+            config,
+            security,
+            auth_host.normalized.as_deref(),
+            &forward,
+        ),
         GateDecision::Deny403 => forbidden_response("silkgate_denied", &config.challenge),
         GateDecision::RequireDynamicSig(reason) => match dialect {
             ForwardAuthDialect::DirectProxyCopy => dynamic_sig_required_response(reason),
@@ -367,70 +263,76 @@ async fn handle_forward_auth(
                 response
             }
         },
-        GateDecision::Challenge { .. } => {
-            if is_navigation {
-                let safe_return_to = sanitize_return_to(&original_uri);
-                let relative_challenge_url =
-                    format!("/__silkgate/challenge?return_to={safe_return_to}");
-                if dialect == ForwardAuthDialect::DirectProxyCopy {
-                    // Traefik's Go `ForwardAuth` resolves relative `Location` headers against the internal
-                    // auth service URL (`http://silkgate:8080`). Qualify with the trusted `X-Forwarded-Host`
-                    // when arriving via a trusted proxy, while falling back to relative on untrusted peers
-                    // to prevent open-redirect host injection.
-                    let location_target = resolve_trusted_forwarded_origin(
-                        headers,
-                        security.via_trusted_proxy,
-                        security.is_https,
-                        config,
-                    )
-                    .map_or_else(
-                        || relative_challenge_url.clone(),
-                        |origin| format!("{origin}{relative_challenge_url}"),
-                    );
-                    let mut redirect = Response::builder()
-                        .status(StatusCode::FOUND)
-                        .header(header::CACHE_CONTROL, "no-store")
-                        .body(full_body(Bytes::new()))
-                        .unwrap_or_else(|_| Response::new(full_body(Bytes::new())));
-                    if let Ok(location_header) = HeaderValue::from_str(&location_target) {
-                        redirect
-                            .headers_mut()
-                            .insert(header::LOCATION, location_header);
-                    }
-                    if let Ok(relative_header) = HeaderValue::from_str(&relative_challenge_url) {
-                        redirect
-                            .headers_mut()
-                            .insert("x-silkgate-challenge-url", relative_header);
-                    }
-                    return redirect;
-                }
+        GateDecision::Challenge { .. } => build_forward_auth_challenge_response(
+            dialect,
+            is_navigation,
+            &original_uri,
+            auth_host.raw_authority,
+            security.is_https,
+        ),
+    }
+}
+
+fn build_forward_auth_challenge_response(
+    dialect: ForwardAuthDialect,
+    is_navigation: bool,
+    original_uri: &str,
+    trusted_raw_authority: Option<&str>,
+    is_https: bool,
+) -> Response<ProxyBody> {
+    if is_navigation {
+        let safe_return_to = sanitize_return_to(original_uri);
+        let relative_challenge_url = format!("/__silkgate/challenge?return_to={safe_return_to}");
+        if dialect == ForwardAuthDialect::DirectProxyCopy {
+            // Traefik's Go `ForwardAuth` resolves relative `Location` headers against the internal
+            // auth service URL (`http://silkgate:8080`). Qualify with the trusted `X-Forwarded-Host`
+            // when arriving via a trusted proxy, while falling back to relative on untrusted peers
+            // to prevent open-redirect host injection.
+            let location_target = format_trusted_forwarded_origin(trusted_raw_authority, is_https)
+                .map_or_else(
+                    || relative_challenge_url.clone(),
+                    |origin| format!("{origin}{relative_challenge_url}"),
+                );
+            let mut redirect = Response::builder()
+                .status(StatusCode::FOUND)
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(full_body(Bytes::new()))
+                .unwrap_or_else(|_| Response::new(full_body(Bytes::new())));
+            if let Ok(location_header) = HeaderValue::from_str(&location_target) {
+                redirect
+                    .headers_mut()
+                    .insert(header::LOCATION, location_header);
+            }
+            if let Ok(relative_header) = HeaderValue::from_str(&relative_challenge_url) {
+                redirect
+                    .headers_mut()
+                    .insert("x-silkgate-challenge-url", relative_header);
+            }
+            return redirect;
+        }
+        let mut response = json_response(
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":"silkgate_verification_required"}"#,
+        );
+        if let Ok(header_value) = HeaderValue::from_str(&relative_challenge_url) {
+            response
+                .headers_mut()
+                .insert("x-silkgate-challenge-url", header_value);
+        }
+        response
+    } else {
+        match dialect {
+            ForwardAuthDialect::DirectProxyCopy => api_verification_required_response(false),
+            ForwardAuthDialect::SubrequestStatus => {
                 let mut response = json_response(
                     StatusCode::UNAUTHORIZED,
                     r#"{"error":"silkgate_verification_required"}"#,
                 );
-                if let Ok(header_value) = HeaderValue::from_str(&relative_challenge_url) {
-                    response
-                        .headers_mut()
-                        .insert("x-silkgate-challenge-url", header_value);
-                }
+                response.headers_mut().insert(
+                    "x-silkgate-mitigated",
+                    HeaderValue::from_static("challenge"),
+                );
                 response
-            } else {
-                match dialect {
-                    ForwardAuthDialect::DirectProxyCopy => {
-                        api_verification_required_response(false)
-                    }
-                    ForwardAuthDialect::SubrequestStatus => {
-                        let mut response = json_response(
-                            StatusCode::UNAUTHORIZED,
-                            r#"{"error":"silkgate_verification_required"}"#,
-                        );
-                        response.headers_mut().insert(
-                            "x-silkgate-mitigated",
-                            HeaderValue::from_static("challenge"),
-                        );
-                        response
-                    }
-                }
             }
         }
     }
@@ -440,8 +342,7 @@ fn build_forward_auth_ok_response(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
     security: RequestSecurityContext,
-    headers: &HeaderMap,
-    uri: &http::Uri,
+    request_host: Option<&str>,
     forward: &super::gate_eval::ForwardDecision,
 ) -> Response<ProxyBody> {
     let mut response = Response::builder()
@@ -461,8 +362,6 @@ fn build_forward_auth_ok_response(
         stamp_upstream_identity_headers(response.headers_mut(), forward.as_identity_headers());
     }
     if let Some((session_id, assurance)) = forward.renew_cookie {
-        let request_host =
-            resolve_effective_request_host(headers, uri, security.via_trusted_proxy, config);
         attach_pass_cookie(
             response.headers_mut(),
             &runtime.master_secret,
@@ -477,30 +376,6 @@ fn build_forward_auth_ok_response(
         );
     }
     response
-}
-
-fn resolve_trusted_forwarded_origin(
-    headers: &HeaderMap,
-    via_trusted_proxy: bool,
-    is_https: bool,
-    config: &SilkGateConfig,
-) -> Option<String> {
-    if !via_trusted_proxy {
-        return None;
-    }
-    let primary_host = header_str(headers, "x-forwarded-host")
-        .and_then(|raw| raw.rsplit(',').map(str::trim).find(|s| !s.is_empty()))
-        .or_else(|| resolve_rfc7239_forwarded(headers, config).host)?;
-    if primary_host.is_empty()
-        || primary_host.len() > 255
-        || primary_host.contains('@')
-        || primary_host.chars().any(char::is_whitespace)
-    {
-        return None;
-    }
-    let authority = Authority::from_str(primary_host).ok()?;
-    let scheme = if is_https { "https" } else { "http" };
-    Some(format!("{scheme}://{authority}"))
 }
 
 fn handle_sdk_init_get(

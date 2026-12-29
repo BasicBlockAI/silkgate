@@ -22,6 +22,7 @@ location = /__silkgate/auth {
     proxy_set_header        Content-Length \"\";
     proxy_set_header        X-Original-URI $request_uri;
     proxy_set_header        X-Original-Method $request_method;
+    proxy_set_header        X-Original-Host $host;
 ";
 
 const NGINX_FORWARDAUTH_CHALLENGE_HEAD: &str = "\
@@ -105,6 +106,8 @@ example.com {
             uri /__silkgate/auth?dialect=caddy
             header_up -X-Original-Uri
             header_up -X-Original-Method
+            header_up -X-Original-Host
+            header_up -Forwarded
             copy_headers X-Silkgate-Traffic-Class X-Silkgate-Session X-Silkgate-Country X-Silkgate-ASN X-Silkgate-Datacenter
         }
         reverse_proxy 127.0.0.1:3000 {

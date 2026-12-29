@@ -606,6 +606,10 @@ master_secret_file = \"{}\"
 #[test]
 fn init_forward_auth_snippets_strip_bypass_and_sanitize_identity_headers() {
     let nginx = render_init_snippet("--nginx").unwrap_or_default();
+    assert!(nginx.contains("proxy_set_header        X-Original-Host $host;"));
+    assert!(nginx.contains("proxy_set_header Forwarded              \"\";"));
+    assert!(nginx.contains("proxy_set_header X-Forwarded-Host       $host;"));
+    assert!(nginx.contains("proxy_set_header Host                   $host;"));
     assert!(nginx.contains("proxy_set_header X-Silkgate-Bypass \"\";"));
     assert!(nginx.contains("proxy_set_header X-Silkgate-Sig \"\";"));
     for (var, header) in [
@@ -622,6 +626,8 @@ fn init_forward_auth_snippets_strip_bypass_and_sanitize_identity_headers() {
     }
 
     let caddy = render_init_snippet("--caddy").unwrap_or_default();
+    assert!(caddy.contains("header_up -X-Original-Host"));
+    assert!(caddy.contains("header_up -Forwarded"));
     assert!(caddy.contains("header_up -X-Silkgate-Bypass"));
     assert!(caddy.contains("header_up -X-Silkgate-Sig"));
     for header in [

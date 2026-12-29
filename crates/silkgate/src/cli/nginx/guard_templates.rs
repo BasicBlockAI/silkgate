@@ -95,6 +95,11 @@ map \"$__sg_from_private_hop:$http_x_forwarded_proto\" $__sg_forwarded_proto {{
     \"1:http\"         http;
 }}
 
+map $http_host $__sg_authority {{
+    \"\"      $host;
+    default $http_host;
+}}
+
 upstream __silkgate_backend {{
     server unix:{socket_display};
     keepalive {keepalive_per_worker};
@@ -245,11 +250,12 @@ location = {slug} {{
     auth_request off;
     proxy_http_version 1.1;
     proxy_set_header Connection \"\";
-    proxy_set_header Host $http_host;
+    proxy_set_header Forwarded \"\";
+    proxy_set_header Host $__sg_authority;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $__sg_forwarded_proto;
-    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Host $__sg_authority;
     proxy_pass http://__silkgate_backend;
 }}
 
@@ -258,11 +264,12 @@ location ^~ {slug}/ {{
     client_max_body_size 2m;
     proxy_http_version 1.1;
     proxy_set_header Connection \"\";
-    proxy_set_header Host $http_host;
+    proxy_set_header Forwarded \"\";
+    proxy_set_header Host $__sg_authority;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $__sg_forwarded_proto;
-    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Host $__sg_authority;
     proxy_pass http://__silkgate_backend;
 }}
 "
@@ -281,6 +288,8 @@ location = /__silkgate/auth {{
     proxy_set_header Content-Length \"\";
     proxy_set_header X-Original-URI $request_uri;
     proxy_set_header X-Original-Method $request_method;
+    proxy_set_header X-Original-Host $host;
+    proxy_set_header Forwarded \"\";
     proxy_set_header X-Silkgate-TLS-Ciphers $ssl_ciphers;
     proxy_set_header X-Silkgate-TLS-Curves $ssl_curves;
     proxy_set_header X-Silkgate-HTTP-Proto $server_protocol;
@@ -288,8 +297,8 @@ location = /__silkgate/auth {{
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $__sg_forwarded_proto;
-    proxy_set_header X-Forwarded-Host $http_host;
-    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Host $__sg_authority;
+    proxy_set_header Host $__sg_authority;
     proxy_pass http://__silkgate_backend/__silkgate/auth;
 }}
 
@@ -297,6 +306,7 @@ location ^~ /__silkgate/ {{
     auth_request off;
     proxy_http_version 1.1;
     proxy_set_header Connection \"\";
+    proxy_set_header Forwarded \"\";
     proxy_set_header X-Silkgate-TLS-Ciphers $ssl_ciphers;
     proxy_set_header X-Silkgate-TLS-Curves $ssl_curves;
     proxy_set_header X-Silkgate-HTTP-Proto $server_protocol;
@@ -304,8 +314,8 @@ location ^~ /__silkgate/ {{
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $__sg_forwarded_proto;
-    proxy_set_header X-Forwarded-Host $http_host;
-    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Host $__sg_authority;
+    proxy_set_header Host $__sg_authority;
     proxy_pass http://__silkgate_backend;
 }}
 

@@ -41,3 +41,5 @@ mod tests_core_coverage;
 mod tests_crypto;
 #[cfg(test)]
 mod tests_gearbox;
+#[cfg(test)]
+mod tests_vhost_policy;

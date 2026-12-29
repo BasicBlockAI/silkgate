@@ -183,6 +183,16 @@ describe("Web Admin funnel, path simulator, and inspector helpers (inspector-hel
     assert.equal(docsWildcard.simulatedHost, "api.docs.example.com");
     assert.equal(docsWildcard.routeIndex, 1);
     assert.equal(docsWildcard.level, "exempt");
+
+    // RFC protocol handshakes and static subresources remain exempt even on strict host-scoped domains:
+    const rfcOnChat = inspector.simulatePathResolution("chat.example.com/robots.txt", hostRoutes);
+    assert.equal(rfcOnChat.kind, "rfc_protocol");
+    assert.equal(rfcOnChat.simulatedHost, "chat.example.com");
+    assert.equal(rfcOnChat.level, "exempt");
+
+    const staticOnChat = inspector.simulatePathResolution("chat.example.com/assets/app.woff2", hostRoutes);
+    assert.equal(staticOnChat.kind, "static_asset");
+    assert.equal(staticOnChat.level, "exempt");
   });
 
   it("aggregates overview funnel KPIs and filters live intercept records accurately", () => {

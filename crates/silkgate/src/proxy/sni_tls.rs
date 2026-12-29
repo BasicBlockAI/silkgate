@@ -32,23 +32,29 @@ pub struct SniCertResolver {
     fallback_cert: Arc<CertifiedKey>,
 }
 
-impl ResolvesServerCert for SniCertResolver {
-    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        if let Some(raw_sni) = client_hello.server_name()
+impl SniCertResolver {
+    fn resolve_server_name(&self, raw_server_name: Option<&str>) -> Arc<CertifiedKey> {
+        if let Some(raw_sni) = raw_server_name
             && let Some(normalized) = normalize_request_host(raw_sni)
         {
             for entry in &self.exact_sites {
                 if host_pattern_matches(&entry.host_pattern, &normalized) {
-                    return Some(Arc::clone(&entry.certified_key));
+                    return Arc::clone(&entry.certified_key);
                 }
             }
             for entry in &self.wildcard_sites {
                 if host_pattern_matches_rfc6125_single_label(&entry.host_pattern, &normalized) {
-                    return Some(Arc::clone(&entry.certified_key));
+                    return Arc::clone(&entry.certified_key);
                 }
             }
         }
-        Some(Arc::clone(&self.fallback_cert))
+        Arc::clone(&self.fallback_cert)
+    }
+}
+
+impl ResolvesServerCert for SniCertResolver {
+    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.resolve_server_name(client_hello.server_name()))
     }
 }
 
@@ -159,4 +165,157 @@ pub fn load_gateway_rustls_server_config(
         .with_cert_resolver(resolver);
     server_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Some(Arc::new(server_config)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+    use crate::config::SiteConfig;
+
+    const CERT_A_PEM: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIByzCCAXGgAwIBAgIUVnmA+U8Iq15C7+N66+6ceSM0a28wCgYIKoZIzj0EAwIw
+JTEjMCEGA1UEAwwaU2lsa0dhdGUgTXVsdGlTaXRlIFRlc3QgQ0EwIBcNMjYxMjI5
+MTIwNTQyWhgPMjA1NjEyMjExMjA1NDJaMBExDzANBgNVBAMMBnNpdGVfYTBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABKx1dCkG1BU/AzAuGR5t0+b+7qEIf0RKZaFk
+AhH7KL4/vcgRFR96Y06W0pvz7bt/o/ooyhg95nCZP5gvx4tNYTGjgZAwgY0wCQYD
+VR0TBAIwADALBgNVHQ8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwEwHgYDVR0R
+BBcwFYITc2l0ZS1hLmV4YW1wbGUudGVzdDAdBgNVHQ4EFgQUSaWrBIBFrG0Nsm/K
++ynOAHLZQBMwHwYDVR0jBBgwFoAUmP04IeQrDaLR7nj9jyzAWOhTiL4wCgYIKoZI
+zj0EAwIDSAAwRQIhAPh1m4N/K8RYXRRhdp2n0lmAacASbKA9PqtB5/jygCMZAiBz
+0sBFF77yFhrYzFXD1qcohACOKyqBqxZZ9a2w0gto2Q==
+-----END CERTIFICATE-----
+";
+
+    const KEY_A_PEM: &str = "\
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgNY2JPyEIRDSBbSee
+EZ+WwpHE0rbazDh0U0FHkUfqDxShRANCAASsdXQpBtQVPwMwLhkebdPm/u6hCH9E
+SmWhZAIR+yi+P73IERUfemNOltKb8+27f6P6KMoYPeZwmT+YL8eLTWEx
+-----END PRIVATE KEY-----
+";
+
+    const CERT_WILD_PEM: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBzDCCAXOgAwIBAgIUVnmA+U8Iq15C7+N66+6ceSM0a3EwCgYIKoZIzj0EAwIw
+JTEjMCEGA1UEAwwaU2lsa0dhdGUgTXVsdGlTaXRlIFRlc3QgQ0EwIBcNMjYxMjI5
+MTIwNTQyWhgPMjA1NjEyMjExMjA1NDJaMBMxETAPBgNVBAMMCHdpbGRjYXJkMFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE07vXV22TuIAH6WORrOd9XuPpJkzS+BtV
+M+QevPePYZBu6Mz7uw1OYxXuCuLLQfBHLFdKddoPJdQhK3r1U2Zw56OBkDCBjTAJ
+BgNVHRMEAjAAMAsGA1UdDwQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAeBgNV
+HREEFzAVghMqLndpbGQuZXhhbXBsZS50ZXN0MB0GA1UdDgQWBBRvlh5Se48eIRTg
+QNwjJxjt8Xj4uzAfBgNVHSMEGDAWgBSY/Tgh5CsNotHueP2PLMBY6FOIvjAKBggq
+hkjOPQQDAgNHADBEAiAiTzabzWbFYaVpHyWlITTlPYN56oBfoIuGSJNLv2IuewIg
+cOJ9wp9SscLdW+Ne9bM/mrPBQwLUaqmYE5kgvPbfYmg=
+-----END CERTIFICATE-----
+";
+
+    const KEY_WILD_PEM: &str = "\
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgVHdfEcEiHp37+zBJ
+NN49BPuTZJ/XYs9m/4cx9EstfsehRANCAATTu9dXbZO4gAfpY5Gs531e4+kmTNL4
+G1Uz5B68949hkG7ozPu7DU5jFe4K4stB8EcsV0p12g8l1CErevVTZnDn
+-----END PRIVATE KEY-----
+";
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        std::env::temp_dir().join(format!(
+            "sg-sni-unit-{label}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn pem_loader_rejects_mismatched_private_key_empty_cert_and_missing_files()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = temp_dir("errors");
+        fs::create_dir_all(&dir)?;
+        let cert_a = dir.join("a.crt");
+        let key_wild = dir.join("wild.key");
+        let empty = dir.join("empty.crt");
+        fs::write(&cert_a, CERT_A_PEM)?;
+        fs::write(&key_wild, KEY_WILD_PEM)?;
+        fs::write(&empty, "# comment only\n")?;
+
+        // Mismatched certificate and private key MUST fail `keys_match()`:
+        assert!(load_certified_key_from_pem(&cert_a, &key_wild).is_err());
+        // Empty PEM certificate file MUST fail cleanly:
+        assert!(load_certified_key_from_pem(&empty, &key_wild).is_err());
+        // Non-existent path MUST fail cleanly:
+        assert!(load_certified_key_from_pem(&dir.join("missing.crt"), &key_wild).is_err());
+
+        // Plain HTTP config with zero TLS returns `Ok(None)`:
+        assert!(load_gateway_rustls_server_config(&SilkGateConfig::default_local())?.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn sni_resolver_selects_exact_over_single_label_wildcard_and_falls_back_on_multi_label()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = temp_dir("resolver");
+        fs::create_dir_all(&dir)?;
+        let cert_a = dir.join("a.crt");
+        let key_a = dir.join("a.key");
+        let cert_w = dir.join("wild.crt");
+        let key_w = dir.join("wild.key");
+        fs::write(&cert_a, CERT_A_PEM)?;
+        fs::write(&key_a, KEY_A_PEM)?;
+        fs::write(&cert_w, CERT_WILD_PEM)?;
+        fs::write(&key_w, KEY_WILD_PEM)?;
+
+        let ck_a = load_certified_key_from_pem(&cert_a, &key_a)?;
+        let ck_w = load_certified_key_from_pem(&cert_w, &key_w)?;
+        let resolver = SniCertResolver {
+            exact_sites: vec![SniSiteEntry {
+                host_pattern: String::from("special.wild.example.test"),
+                certified_key: Arc::clone(&ck_a),
+            }],
+            wildcard_sites: vec![SniSiteEntry {
+                host_pattern: String::from("*.wild.example.test"),
+                certified_key: Arc::clone(&ck_w),
+            }],
+            fallback_cert: Arc::clone(&ck_a),
+        };
+
+        // Exact match wins over wildcard:
+        assert!(Arc::ptr_eq(
+            &resolver.resolve_server_name(Some("SPECIAL.wild.example.test.")),
+            &ck_a
+        ));
+        // Single-label subdomain matches wildcard:
+        assert!(Arc::ptr_eq(
+            &resolver.resolve_server_name(Some("app.wild.example.test")),
+            &ck_w
+        ));
+        // Two-label subdomain `a.b.wild.example.test` does NOT match RFC 6125 wildcard -> falls back:
+        assert!(Arc::ptr_eq(
+            &resolver.resolve_server_name(Some("a.b.wild.example.test")),
+            &ck_a
+        ));
+        // Missing SNI falls back:
+        assert!(Arc::ptr_eq(&resolver.resolve_server_name(None), &ck_a));
+
+        // Sites-only TLS config without `[tls]` uses the first configured site cert as fallback:
+        let mut cfg = SilkGateConfig::default_local();
+        let mut s1 = SiteConfig::new("site-a.example.test", "http://127.0.0.1:3001");
+        s1.cert_file = Some(cert_a.clone());
+        s1.key_file = Some(key_a.clone());
+        let mut s2 = SiteConfig::new("alias-a.example.test", "http://127.0.0.1:3002");
+        s2.cert_file = Some(cert_a);
+        s2.key_file = Some(key_a);
+        cfg.sites = vec![s1, s2];
+        let built = load_gateway_rustls_server_config(&cfg)?;
+        assert!(built.is_some());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

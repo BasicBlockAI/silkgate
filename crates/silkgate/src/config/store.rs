@@ -185,13 +185,20 @@ impl ConfigStore {
         &self,
         build_patch: impl FnOnce(&SilkGateConfig) -> Option<AdminConfigPatch>,
     ) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        self.try_apply_patch_locked(|current| Ok(build_patch(current)))
+    }
+
+    fn try_apply_patch_locked(
+        &self,
+        build_patch: impl FnOnce(&SilkGateConfig) -> Result<Option<AdminConfigPatch>, ConfigError>,
+    ) -> Result<Arc<SilkGateConfig>, ConfigError> {
         let _guard = self
             .write_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let current = self.active.load_full();
-        let Some(patch) = build_patch(&current) else {
+        let Some(patch) = build_patch(&current)? else {
             return Ok(current);
         };
         let base_toml = self.read_current_toml_text()?;
@@ -272,7 +279,13 @@ impl ConfigStore {
         }
 
         let target_pattern = trimmed.to_owned();
-        self.apply_patch_locked(move |current| {
+        self.try_apply_patch_locked(move |current| {
+            if canonical_host.is_none() && current.has_multi_domain_policy() {
+                return Err(ConfigError::Validation(
+                    "quick allowlist requires an explicit `host` when multi-domain `[[sites]]` or host-scoped `[[routes]]` are configured; edit `[[routes]]` explicitly to exempt all domains"
+                        .to_owned(),
+                ));
+            }
             let matches_existing_host = |rule_host: Option<&str>| match (&canonical_host, rule_host)
             {
                 (None, None) => true,
@@ -290,7 +303,7 @@ impl ConfigStore {
             let already_pinned_first = current.routes.first().is_some_and(is_target_exempt)
                 && !current.routes.iter().skip(1).any(is_target_exempt);
             if already_pinned_first {
-                return None;
+                return Ok(None);
             }
 
             let mut updated_routes = Vec::with_capacity(current.routes.len() + 1);
@@ -304,10 +317,10 @@ impl ConfigStore {
                     .filter(|rule| !is_target_exempt(rule))
                     .cloned(),
             );
-            Some(AdminConfigPatch {
+            Ok(Some(AdminConfigPatch {
                 routes: Some(updated_routes),
                 ..AdminConfigPatch::default()
-            })
+            }))
         })
     }
 

@@ -97,6 +97,22 @@ impl SilkGateConfig {
         self.tls.files().is_some() || self.sites.iter().any(|site| site.tls_files().is_some())
     }
 
+    /// Returns `true` when any `[[routes]]` rule specifies an explicit `host` domain filter.
+    #[must_use]
+    pub fn has_host_scoped_routes(&self) -> bool {
+        self.routes.iter().any(|rule| {
+            rule.host
+                .as_deref()
+                .is_some_and(|host| !host.trim().is_empty())
+        })
+    }
+
+    /// Returns `true` when multi-domain virtual hosting (`[[sites]]` or `[[routes]].host`) is active.
+    #[must_use]
+    pub fn has_multi_domain_policy(&self) -> bool {
+        !self.sites.is_empty() || self.has_host_scoped_routes()
+    }
+
     /// Finds the best-matching [`SiteConfig`] for `raw_request_host` (exact match beats longest wildcard).
     #[must_use]
     pub fn find_site_for_host(&self, raw_request_host: Option<&str>) -> Option<&SiteConfig> {

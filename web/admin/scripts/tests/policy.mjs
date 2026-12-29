@@ -345,6 +345,40 @@ describe("Web Admin pure policy helpers (policy-helpers.ts)", () => {
     assert.equal(helpers.isPathExemptByFirstMatch("/hook", hostScopedRoutes, "webhook.example.com"), true);
     assert.equal(helpers.isPathExemptByFirstMatch("/hook", hostScopedRoutes, "app.example.com"), false);
   });
+
+  it("enforces host-scoped 1-click allowlisting whenever multi-domain sites or route hosts exist", () => {
+    const plainRoutes = [{ pattern: "/*", level: "silent" }];
+    const scopedRoutes = [
+      { host: "bank.example.com", pattern: "/api/*", level: "checkbox" },
+      { pattern: "/*", level: "silent" },
+    ];
+    const configuredSites = [{ host: "blog.example.com" }];
+
+    assert.equal(helpers.hasMultiDomainPolicy(undefined, plainRoutes), false);
+    assert.equal(helpers.hasMultiDomainPolicy([], plainRoutes), false);
+    assert.equal(helpers.hasMultiDomainPolicy(configuredSites, plainRoutes), true);
+    assert.equal(helpers.hasMultiDomainPolicy([], scopedRoutes), true);
+
+    // Single-site mode still allows hostless quick allowlisting on exact non-root paths:
+    assert.equal(helpers.canQuickAllowlistIntercept("/api/hook", undefined, false), true);
+    assert.equal(helpers.canQuickAllowlistIntercept("/", "blog.example.com", false), false);
+
+    // Multi-domain mode blocks hostless or malformed-host rows while allowing valid domain-tagged rows:
+    assert.equal(helpers.canQuickAllowlistIntercept("/api/hook", undefined, true), false);
+    assert.equal(helpers.canQuickAllowlistIntercept("/api/hook", "", true), false);
+    assert.equal(helpers.canQuickAllowlistIntercept("/api/hook", "   ", true), false);
+    assert.equal(helpers.canQuickAllowlistIntercept("/api/hook", "evil@host", true), false);
+    assert.equal(helpers.canQuickAllowlistIntercept("/api/hook", "blog.example.com", true), true);
+    assert.equal(helpers.canQuickAllowlistIntercept("/", "blog.example.com", true), false);
+
+    // Wildcard, IPv6, and port normalization coverage:
+    assert.equal(helpers.normalizeSimulatedHost("Chat.Example.COM.:8443"), "chat.example.com");
+    assert.equal(helpers.normalizeSimulatedHost("[2001:db8::1]:443"), "2001:db8::1");
+    assert.equal(helpers.normalizeSimulatedHost("evil@example.com"), null);
+    assert.equal(helpers.hostPatternMatches("*.dev.example.com", "pr-42.dev.example.com"), true);
+    assert.equal(helpers.hostPatternMatches("*.dev.example.com", "a.b.dev.example.com"), true);
+    assert.equal(helpers.hostPatternMatches("*.dev.example.com", "dev.example.com"), false);
+  });
 });
 
 describe("Gateway diagnostics", () => {

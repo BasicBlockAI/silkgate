@@ -336,6 +336,78 @@ async fn standalone_rustls_sni_serves_per_site_certs_blocks_h2_coalescing_421_an
         b"origin-wild|host=app.wild.example.test|path=/ping"
     );
 
+    // 2b. Coalescing across TWO single-label subdomains covered by the SAME `WILDCARD` cert
+    //     (`app.wild.example.test` -> `peer.wild.example.test`) SUCCEEDS (`200 OK`, zero false `421`),
+    //     while coalescing onto `deep.sub.wild.example.test` (2 labels, not covered by RFC 6125 `*.wild`)
+    //     or `site-a.example.test` (different cert) returns `421 Misdirected Request`:
+    let res_same_wild = h2_w
+        .send_request(
+            Request::builder()
+                .method(Method::GET)
+                .uri("https://peer.wild.example.test/ping")
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(res_same_wild.status(), StatusCode::OK);
+    let body_peer = res_same_wild.into_body().collect().await?.to_bytes();
+    assert_eq!(
+        &body_peer[..],
+        b"origin-wild|host=peer.wild.example.test|path=/ping"
+    );
+
+    let res_two_label_coalesced = h2_w
+        .send_request(
+            Request::builder()
+                .method(Method::GET)
+                .uri("https://deep.sub.wild.example.test/ping")
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(
+        res_two_label_coalesced.status(),
+        StatusCode::MISDIRECTED_REQUEST
+    );
+
+    // 2c. Direct HTTP/1.1 over TLS with SNI `site-a.example.test` but mismatched `Host: app.wild.example.test`
+    //     or malformed `Host: evil@site-a.example.test` ALSO returns `421 Misdirected Request`:
+    let mut h1_tls_cfg = rustls::ClientConfig::builder()
+        .with_root_certificates({
+            let mut store = rustls::RootCertStore::empty();
+            for item in CertificateDer::pem_file_iter(&ca_path)? {
+                store.add(item?)?;
+            }
+            store
+        })
+        .with_no_client_auth();
+    h1_tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let h1_connector = TlsConnector::from(Arc::new(h1_tls_cfg));
+
+    for bad_host in ["app.wild.example.test", "evil@site-a.example.test"] {
+        let tcp_h1 = TcpStream::connect(tls_addr).await?;
+        let tls_h1 = h1_connector
+            .connect(ServerName::try_from("site-a.example.test")?, tcp_h1)
+            .await?;
+        let (mut h1_sender, h1_conn) =
+            hyper::client::conn::http1::handshake(TokioIo::new(tls_h1)).await?;
+        tokio::spawn(async move {
+            let _ = h1_conn.await;
+        });
+        let res_h1 = h1_sender
+            .send_request(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/ping")
+                    .header(header::HOST, bad_host)
+                    .body(Full::new(Bytes::new()))?,
+            )
+            .await?;
+        assert_eq!(
+            res_h1.status(),
+            StatusCode::MISDIRECTED_REQUEST,
+            "expected HTTP/1.1 TLS mismatch on Host `{bad_host}` to return 421"
+        );
+    }
+
     // 3. Hot-reload `SITE_A` certificate on disk (`rotated-a.example.test` SAN added) and swap `ArcSwap`:
     fs::write(&a_cert, SITE_A_ROTATED_CERT_PEM)?;
     fs::write(&a_key, SITE_A_ROTATED_KEY_PEM)?;

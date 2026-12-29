@@ -38,3 +38,5 @@ pub use store::{AdminConfigPatch, ConfigStore};
 mod tests_config;
 #[cfg(test)]
 mod tests_coverage;
+#[cfg(test)]
+mod tests_sites;

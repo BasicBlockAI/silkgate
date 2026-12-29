@@ -496,6 +496,36 @@ export function isPathExemptByFirstMatch(
 }
 
 /**
+ * Returns `true` when multi-domain virtual hosting (`[[sites]]` or `[[routes]].host`) is active.
+ */
+export function hasMultiDomainPolicy(
+  sites: readonly { readonly host: string }[] | undefined,
+  routes: readonly RouteRule[],
+): boolean {
+  return Boolean(sites && sites.length > 0) || routes.some((rule) => Boolean(rule.host?.trim()));
+}
+
+/**
+ * Returns `true` when an intercept row can safely expose 1-click "Exempt path" in Live Inspector.
+ * In multi-domain setups, hostless records (`host` omitted after malformed authority normalization)
+ * never expose 1-click allowlisting so an operator click cannot widen an exemption across all domains.
+ */
+export function canQuickAllowlistIntercept(
+  requestPath: string,
+  requestHost: string | null | undefined,
+  multiDomainActive: boolean,
+): boolean {
+  if (!isQuickAllowlistablePath(requestPath)) {
+    return false;
+  }
+  if (!multiDomainActive) {
+    return true;
+  }
+  const trimmedHost = requestHost?.trim() ?? "";
+  return trimmedHost.length > 0 && isValidRouteHostPattern(trimmedHost);
+}
+
+/**
  * Returns `true` when `requestPath` can safely expose a 1-click "Allowlist Path" shortcut in Live Logs.
  * Rejects bare site root `/` and catch-all `/*` so a single misclick never silently disables homepage cookie issuance.
  */

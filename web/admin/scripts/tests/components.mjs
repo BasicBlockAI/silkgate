@@ -228,6 +228,39 @@ describe("Live Inspector", () => {
     allowBtn.click();
     assert.deepEqual(allowlistCalls, [["/api/stats", "chat.example.com"]]);
   });
+
+  it("withholds 1-click exempt on hostless rows whenever multi-domain sites or route hosts are configured", (context) => {
+    const allowlistCalls = [];
+    const multiSiteConfig = {
+      ...config,
+      sites: [
+        { host: "bank.example.com", target: "http://127.0.0.1:4000", has_custom_tls: true },
+        { host: "blog.example.com", target: "http://127.0.0.1:3001", has_custom_tls: false },
+      ],
+    };
+    const rows = [
+      record(20, "203.0.113.60", { host: "", path: "/vault/export", action: "api_403_json" }),
+      record(21, "203.0.113.61", { host: "blog.example.com", path: "/vault/export", action: "api_403_json" }),
+    ];
+    const root = mount(context, InterceptsPanel, {
+      ...panelProps,
+      config: multiSiteConfig,
+      items: rows,
+      onAllowlist: (...args) => allowlistCalls.push(args),
+    });
+    const remedyGroups = root.querySelectorAll(".remedies");
+    assert.equal(remedyGroups.length, 2);
+    // Hostless planted row MUST NOT expose 1-click global allowlisting in multi-domain mode:
+    assert.equal(
+      remedyGroups[0].querySelectorAll("button").some((btn) => btn.textContent === copy.allowlistButton),
+      false,
+    );
+    // Host-tagged row exposes 1-click allowlist scoped strictly to `blog.example.com`:
+    const scopedBtn = remedyGroups[1].querySelectorAll("button").find((btn) => btn.textContent === copy.allowlistButton);
+    assert.ok(scopedBtn);
+    scopedBtn.click();
+    assert.deepEqual(allowlistCalls, [["/vault/export", "blog.example.com"]]);
+  });
 });
 
 describe("Route policy", () => {
