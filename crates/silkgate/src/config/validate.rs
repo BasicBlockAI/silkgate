@@ -1,5 +1,6 @@
 //! Semantic and security boundary validation rules for [`SilkGateConfig`].
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::str::FromStr;
@@ -11,11 +12,12 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 
 use super::bot_feeds::RemoteBotFeedConfig;
-use super::schema::{ConfigError, RouteGateLevel, RouteRule, SilkGateConfig};
+use super::schema::{ConfigError, RouteGateLevel, RouteRule, SilkGateConfig, SiteConfig};
 use super::security::{MAX_BYPASS_TOKEN_LEN, MIN_BYPASS_TOKEN_LEN};
 use super::server::{ServerConfig, UpstreamTarget};
 use crate::core::asn::is_private_or_reserved_asn;
 use crate::core::cookie::canonicalize_cookie_domain;
+use crate::core::route_policy::canonicalize_host_pattern;
 
 impl SilkGateConfig {
     /// Enforces all structural and security invariants before activation.
@@ -87,6 +89,7 @@ impl SilkGateConfig {
             ));
         }
         validate_remote_feeds(&self.bots.remote_feeds)?;
+        validate_sites(&self.sites)?;
         validate_route_rules(&self.routes)?;
         validate_asn_list(&self.geoip.escalate_asns, "geoip.escalate_asns")?;
         validate_asn_list(&self.geoip.deny_asns, "geoip.deny_asns")?;
@@ -106,10 +109,10 @@ fn validate_server_config(server: &ServerConfig) -> Result<(), ConfigError> {
     UpstreamTarget::parse(&server.target)?;
 
     if let Some(target_host) = &server.target_host {
-        validate_target_host(target_host)?;
+        validate_target_host(target_host, "server.target_host")?;
     }
     if let Some(target_sni) = &server.target_sni {
-        validate_target_sni(target_sni)?;
+        validate_target_sni(target_sni, "server.target_sni")?;
     }
     if let Some(ca_path) = &server.target_ca_cert_file {
         validate_target_ca_cert_file(ca_path)?;
@@ -180,7 +183,7 @@ fn validate_real_ip_header(raw_header: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-fn validate_target_host(raw_host: &str) -> Result<(), ConfigError> {
+fn validate_target_host(raw_host: &str, field_name: &str) -> Result<(), ConfigError> {
     let trimmed = raw_host.trim();
     if trimmed.is_empty()
         || trimmed.len() > 255
@@ -190,23 +193,23 @@ fn validate_target_host(raw_host: &str) -> Result<(), ConfigError> {
         || HeaderValue::from_str(trimmed).is_err()
     {
         return Err(ConfigError::Validation(format!(
-            "`server.target_host` must be a valid `host[:port]` authority without userinfo or paths (got `{raw_host}`)"
+            "`{field_name}` must be a valid `host[:port]` authority without userinfo or paths (got `{raw_host}`)"
         )));
     }
     Ok(())
 }
 
-fn validate_target_sni(raw_sni: &str) -> Result<(), ConfigError> {
+fn validate_target_sni(raw_sni: &str, field_name: &str) -> Result<(), ConfigError> {
     let trimmed = raw_sni.trim();
     if trimmed.is_empty() || trimmed.len() > 253 {
-        return Err(ConfigError::Validation(
-            "`server.target_sni` must be a non-empty DNS hostname (`1..=253` chars)".to_owned(),
-        ));
+        return Err(ConfigError::Validation(format!(
+            "`{field_name}` must be a non-empty DNS hostname (`1..=253` chars)"
+        )));
     }
     match ServerName::try_from(trimmed) {
         Ok(ServerName::DnsName(_)) => Ok(()),
         Ok(_) | Err(_) => Err(ConfigError::Validation(format!(
-            "`server.target_sni` must be a valid DNS hostname without port or IP literal (got `{raw_sni}`)"
+            "`{field_name}` must be a valid DNS hostname without port or IP literal (got `{raw_sni}`)"
         ))),
     }
 }
@@ -372,8 +375,65 @@ fn validate_remote_feeds(feeds: &[RemoteBotFeedConfig]) -> Result<(), ConfigErro
     Ok(())
 }
 
+fn validate_sites(sites: &[SiteConfig]) -> Result<(), ConfigError> {
+    if sites.len() > 1_024 {
+        return Err(ConfigError::Validation(
+            "`sites` must not exceed 1024 entries".to_owned(),
+        ));
+    }
+    let mut seen_hosts = HashSet::with_capacity(sites.len());
+    for site in sites {
+        let canonical_host = canonicalize_host_pattern(&site.host).map_err(|reason| {
+            ConfigError::Validation(format!(
+                "`sites[].host` `{}` is invalid: {reason}",
+                site.host
+            ))
+        })?;
+        if !seen_hosts.insert(canonical_host.clone()) {
+            return Err(ConfigError::Validation(format!(
+                "duplicate `[[sites]]` entry for host `{canonical_host}`"
+            )));
+        }
+        UpstreamTarget::parse(&site.target).map_err(|err| {
+            ConfigError::Validation(format!(
+                "`sites` entry `{canonical_host}` has invalid `target`: {err}"
+            ))
+        })?;
+        if let Some(target_host) = &site.target_host {
+            validate_target_host(target_host, "sites[].target_host")?;
+        }
+        if let Some(target_sni) = &site.target_sni {
+            validate_target_sni(target_sni, "sites[].target_sni")?;
+        }
+        match (&site.cert_file, &site.key_file) {
+            (Some(cert), Some(key)) => {
+                if cert.as_os_str().is_empty() || key.as_os_str().is_empty() {
+                    return Err(ConfigError::Validation(format!(
+                        "`sites` entry `{canonical_host}` `cert_file` and `key_file` must not be empty"
+                    )));
+                }
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                return Err(ConfigError::Validation(format!(
+                    "`sites` entry `{canonical_host}` must set both `cert_file` and `key_file` or omit both"
+                )));
+            }
+            (None, None) => {}
+        }
+    }
+    Ok(())
+}
+
 fn validate_route_rules(routes: &[RouteRule]) -> Result<(), ConfigError> {
     for rule in routes {
+        if let Some(raw_host) = &rule.host {
+            canonicalize_host_pattern(raw_host).map_err(|reason| {
+                ConfigError::Validation(format!(
+                    "route pattern `{}` has invalid `host` `{raw_host}`: {reason}",
+                    rule.pattern
+                ))
+            })?;
+        }
         if !rule.pattern.starts_with('/') {
             return Err(ConfigError::Validation(format!(
                 "route pattern `{}` must start with `/`",

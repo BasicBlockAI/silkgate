@@ -379,6 +379,7 @@ fn location_with_include_is_never_auto_exempted_and_custom_dash_c_is_preserved()
     let mut cfg_with_catchall_rpm = SilkGateConfig::default_local();
     assert!(can_fast_bypass_static_assets(&cfg_with_catchall_rpm));
     cfg_with_catchall_rpm.routes = vec![RouteRule {
+        host: None,
         pattern: String::from("/*"),
         level: RouteGateLevel::Silent,
         session_rpm: Some(60),
@@ -388,6 +389,7 @@ fn location_with_include_is_never_auto_exempted_and_custom_dash_c_is_preserved()
 
     let mut cfg_with_catchall_sig = SilkGateConfig::default_local();
     cfg_with_catchall_sig.routes = vec![RouteRule {
+        host: None,
         pattern: String::from("/*"),
         level: RouteGateLevel::Silent,
         session_rpm: None,

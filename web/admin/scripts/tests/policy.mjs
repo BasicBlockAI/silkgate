@@ -323,6 +323,27 @@ describe("Web Admin pure policy helpers (policy-helpers.ts)", () => {
       ]),
       false,
     );
+
+    // Host-isolated root exemption on static.example.com must not false-warn for app.example.com:
+    assert.equal(
+      helpers.hasRootExemptSpaConflict([
+        { host: "static.example.com", pattern: "/", level: "exempt" },
+        { host: "app.example.com", pattern: "/api/*", level: "checkbox" },
+      ]),
+      false,
+    );
+    assert.equal(helpers.isValidRouteHostPattern("chat.example.com"), true);
+    assert.equal(helpers.isValidRouteHostPattern("*.example.com"), true);
+    assert.equal(helpers.isValidRouteHostPattern("*.com"), false);
+    assert.equal(helpers.isValidRouteHostPattern("https://chat.example.com"), false);
+    assert.equal(helpers.isValidRouteHostPattern("chat.example.com:8080"), false);
+
+    const hostScopedRoutes = [
+      { host: "webhook.example.com", pattern: "/hook", level: "exempt" },
+      { pattern: "/*", level: "silent" },
+    ];
+    assert.equal(helpers.isPathExemptByFirstMatch("/hook", hostScopedRoutes, "webhook.example.com"), true);
+    assert.equal(helpers.isPathExemptByFirstMatch("/hook", hostScopedRoutes, "app.example.com"), false);
   });
 });
 

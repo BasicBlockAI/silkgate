@@ -41,12 +41,14 @@ async fn caddy_and_traefik_forward_auth_redirect_dialect_renewal_rate_limit_and_
     config.security.cookie_ttl_secs = 120;
     config.routes = vec![
         RouteRule {
+            host: None,
             pattern: String::from("/api/pay/*"),
             level: RouteGateLevel::Silent,
             session_rpm: None,
             require_dynamic_sig: true,
         },
         RouteRule {
+            host: None,
             pattern: String::from("/api/limited/*"),
             level: RouteGateLevel::Silent,
             session_rpm: Some(1),

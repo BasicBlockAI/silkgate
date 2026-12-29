@@ -17,6 +17,7 @@ export interface AdminLocaleMessages {
     readonly loading: string;
     readonly proxyLabel: string;
     readonly originLabel: string;
+    readonly sitesCountBadge: string;
     readonly enforceModeBadge: string;
     readonly observeModeBadge: string;
     readonly themeLight: string;
@@ -204,6 +205,7 @@ export interface AdminLocaleMessages {
     readonly jumpToLine: string;
     readonly invalidBannerTitle: string;
     readonly summaryUpstream: string;
+    readonly summarySites: string;
     readonly summaryMode: string;
     readonly summaryRoutes: string;
     readonly summaryDynamicSig: string;
@@ -224,6 +226,10 @@ export interface AdminLocaleMessages {
     readonly modeObserveDesc: string;
     readonly routesTitle: string;
     readonly routesGuideSummary: string;
+    readonly sitesOverviewTitle: string;
+    readonly sitesOverviewHint: string;
+    readonly sitesDefaultLabel: string;
+    readonly sitesCustomTlsBadge: string;
     readonly rootExemptSpaWarning: string;
     readonly quickTemplatesLabel: string;
     readonly tplApiShield: string;
@@ -237,6 +243,7 @@ export interface AdminLocaleMessages {
     readonly copySdkButton: string;
     readonly copiedSdkButton: string;
     readonly colRoutePattern: string;
+    readonly colRouteHost: string;
     readonly colRouteTier: string;
     readonly colSessionRpm: string;
     readonly colDynamicSig: string;
@@ -244,6 +251,7 @@ export interface AdminLocaleMessages {
     readonly sessionRpmUnlimitedPlaceholder: string;
     readonly dynamicSigToggleLabel: string;
     readonly patternPlaceholder: string;
+    readonly hostPlaceholder: string;
     readonly addRouteButton: string;
     readonly moveUp: string;
     readonly moveDown: string;
@@ -421,6 +429,7 @@ export interface AdminLocaleMessages {
     readonly sectionNav: string;
     readonly invalidField: string;
     readonly badPattern: string;
+    readonly badHostPattern: string;
     readonly path: string;
     readonly trend: string;
     readonly volume: string;

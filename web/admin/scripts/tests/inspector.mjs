@@ -162,6 +162,27 @@ describe("Web Admin funnel, path simulator, and inspector helpers (inspector-hel
     assert.equal(inspector.simulatePathResolution("/robots.txt;v=1", routes).kind, "route");
     assert.equal(inspector.simulatePathResolution("/%5f_silkgate/verify", routes).kind, "route");
     assert.equal(inspector.simulatePathResolution("/wp-login.php%00.png", routes).kind, "route");
+
+    // 6. Multi-domain host-scoped route matching (`chat.example.com/api/*` vs `*.sub.example.com/*`):
+    const hostRoutes = [
+      { host: "chat.example.com", pattern: "/api/*", level: "checkbox", session_rpm: 15 },
+      { host: "*.docs.example.com", pattern: "/*", level: "exempt" },
+      { pattern: "/*", level: "silent" },
+    ];
+    const chatHit = inspector.simulatePathResolution("chat.example.com/api/v1/chat", hostRoutes);
+    assert.equal(chatHit.simulatedHost, "chat.example.com");
+    assert.equal(chatHit.routeIndex, 0);
+    assert.equal(chatHit.level, "checkbox");
+
+    const blogFallback = inspector.simulatePathResolution("blog.example.com/api/v1/chat", hostRoutes);
+    assert.equal(blogFallback.simulatedHost, "blog.example.com");
+    assert.equal(blogFallback.routeIndex, 2);
+    assert.equal(blogFallback.level, "silent");
+
+    const docsWildcard = inspector.simulatePathResolution("https://api.docs.example.com:8443/guide", hostRoutes);
+    assert.equal(docsWildcard.simulatedHost, "api.docs.example.com");
+    assert.equal(docsWildcard.routeIndex, 1);
+    assert.equal(docsWildcard.level, "exempt");
   });
 
   it("aggregates overview funnel KPIs and filters live intercept records accurately", () => {

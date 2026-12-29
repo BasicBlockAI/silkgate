@@ -46,21 +46,6 @@ pub(super) async fn handle_post_discover_origin(
     request_uri: &Uri,
     request_headers: &HeaderMap,
 ) -> Response<AdminBody> {
-    let Ok(target) = UpstreamTarget::parse(&config.server.target) else {
-        return admin_error_json(StatusCode::BAD_GATEWAY, "invalid_upstream_target");
-    };
-    let Ok(tls_config) = build_upstream_tls_client_config(
-        config.server.target_ca_cert_file.as_deref(),
-        config.server.target_insecure_skip_verify,
-    ) else {
-        return admin_error_json(StatusCode::BAD_GATEWAY, "upstream_tls_config_failed");
-    };
-
-    let client: ProbeClient = Client::builder(TokioExecutor::new()).build(UpstreamConnector {
-        tls_config: Arc::clone(&tls_config),
-        override_sni: config.server.target_sni.clone(),
-    });
-
     let public_host = resolve_effective_request_host(
         request_headers,
         request_uri,
@@ -70,14 +55,27 @@ pub(super) async fn handle_post_discover_origin(
     .filter(|candidate| Authority::from_str(candidate).is_ok())
     .map(str::to_owned);
 
-    let upstream_host = config
-        .server
+    let origin = config.resolve_upstream_for_host(public_host.as_deref());
+    let Ok(target) = UpstreamTarget::parse(origin.target) else {
+        return admin_error_json(StatusCode::BAD_GATEWAY, "invalid_upstream_target");
+    };
+    let Ok(tls_config) = build_upstream_tls_client_config(
+        origin.target_ca_cert_file,
+        origin.target_insecure_skip_verify,
+    ) else {
+        return admin_error_json(StatusCode::BAD_GATEWAY, "upstream_tls_config_failed");
+    };
+
+    let client: ProbeClient = Client::builder(TokioExecutor::new()).build(UpstreamConnector {
+        tls_config: Arc::clone(&tls_config),
+        override_sni: origin.target_sni.map(str::to_owned),
+    });
+
+    let upstream_host = origin
         .target_host
-        .as_deref()
         .filter(|candidate| Authority::from_str(candidate).is_ok())
         .or_else(|| {
-            config
-                .server
+            origin
                 .preserve_host
                 .then_some(public_host.as_deref())
                 .flatten()
@@ -87,7 +85,7 @@ pub(super) async fn handle_post_discover_origin(
 
     let expected_host = public_host
         .clone()
-        .or_else(|| config.server.target_host.clone())
+        .or_else(|| origin.target_host.map(str::to_owned))
         .or_else(|| target.authority_str().map(str::to_owned));
 
     let loopback_cookie = build_loopback_probe_cookie(state, config, &target);

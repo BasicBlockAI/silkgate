@@ -293,6 +293,7 @@ fn evaluate_api_shield_controls(
             InterceptEvent {
                 timestamp_unix: now_unix,
                 client_ip: &ip_text,
+                host: input.request_host.unwrap_or(""),
                 method: input.method.as_str(),
                 path: input.path,
                 user_agent,
@@ -335,6 +336,7 @@ fn evaluate_api_shield_controls(
             InterceptEvent {
                 timestamp_unix: now_unix,
                 client_ip: &ip_text,
+                host: input.request_host.unwrap_or(""),
                 method: input.method.as_str(),
                 path: input.path,
                 user_agent,
@@ -427,6 +429,7 @@ pub(super) async fn evaluate_crawler_stage(
                         InterceptEvent {
                             timestamp_unix: now_unix,
                             client_ip: &ip_text,
+                            host: input.request_host.unwrap_or(""),
                             method: input.method.as_str(),
                             path: input.path,
                             user_agent,
@@ -481,6 +484,7 @@ pub(super) async fn evaluate_crawler_stage(
                         InterceptEvent {
                             timestamp_unix: now_unix,
                             client_ip: &ip_text,
+                            host: input.request_host.unwrap_or(""),
                             method: input.method.as_str(),
                             path: input.path,
                             user_agent,

@@ -334,6 +334,7 @@ impl GatewayMetrics {
                 as_org: truncate_str(&record.as_org, 48),
                 country: truncate_str(&record.country, 4),
                 is_datacenter: record.is_datacenter,
+                host: truncate_str(&record.host, 128),
                 method: truncate_str(&record.method, 12),
                 path: truncate_str(&record.path, 160),
                 user_agent: truncate_str(&record.user_agent, 160),
@@ -424,6 +425,7 @@ mod tests {
         source.record_intercept(InterceptEvent {
             timestamp_unix: 1_797_250_000,
             client_ip: "203.0.113.42",
+            host: "blog.example.com",
             method: "GET",
             path: "/.env",
             user_agent: "Googlebot/2.1",

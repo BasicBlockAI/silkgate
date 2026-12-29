@@ -211,6 +211,8 @@ export function PolicyEditorPanel(props: StudioProps) {
                 <RoutesShieldCard
                   messages={messages}
                   routes={draft.routes}
+                  sites={config.sites}
+                  defaultTarget={config.upstream_target}
                   exemptStaticAssets={draft.advanced.exemptStaticAssets}
                   onChange={(routes) => edit({ routes })}
                 />

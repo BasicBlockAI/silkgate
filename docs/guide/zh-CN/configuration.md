@@ -85,7 +85,7 @@ location / {
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-若需要保留原代理的多后端分流，可执行 `silkgate init --nginx`（或 `--caddy` / `--traefik`）生成 `ForwardAuth` 旁路鉴权配置，并单独把 `/<随机后台路径>/` 转发给 SilkGate（详见 [`website/zh/docs/modes.md`](../../../website/zh/docs/modes.md)）。
+同一台服务器托管多个域名时，既可以让各站点的 Nginx `server` 都转给 `http://127.0.0.1:8080` 并用 `[[sites]]` 按域名分发到不同后端端口，也可以执行 `silkgate init --nginx`（或 `--caddy` / `--traefik`）保留原代理的转发并在 `[[routes]]` 中通过 `host = "chat.example.com"` 按域名设置防护规则（详见 [`website/zh/docs/modes.md`](../../../website/zh/docs/modes.md)）。
 
 <a id="https"></a>
 
@@ -112,7 +112,7 @@ cert_file = "/etc/silkgate/fullchain.pem"
 key_file = "/etc/silkgate/privkey.pem"
 ```
 
-接着[预检并启动服务](#systemd)。每次证书续期后重复上面的两条复制命令，再执行 `sudo systemctl reload silkgate`。
+接着[预检并启动服务](#systemd)。若要在 `443` 端口直接托管多个域名和不同证书，在 `[[sites]]` 中为对应域名填写 `cert_file` 与 `key_file` 即可按 TLS SNI 自动切换证书。每次证书续期后重复上面的复制命令，再执行 `sudo systemctl reload silkgate`。
 
 <a id="docker"></a>
 

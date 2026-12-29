@@ -12,6 +12,7 @@ pub mod schema;
 pub mod secret;
 pub mod security;
 pub mod server;
+pub mod sites;
 pub mod store;
 mod toml_patch;
 pub(crate) mod validate;
@@ -30,6 +31,7 @@ pub use schema::{
 pub use secret::{MASTER_SECRET_LEN, MasterSecret};
 pub use security::{BYPASS_TOKEN_HEADER, MAX_BYPASS_TOKEN_LEN, MIN_BYPASS_TOKEN_LEN};
 pub use server::UpstreamTarget;
+pub use sites::{ResolvedUpstreamOrigin, SiteConfig};
 pub use store::{AdminConfigPatch, ConfigStore};
 
 #[cfg(test)]

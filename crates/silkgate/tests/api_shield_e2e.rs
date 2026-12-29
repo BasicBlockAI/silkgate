@@ -122,6 +122,7 @@ async fn dynamic_api_sig_sdk_blocks_cookie_theft_replays_tampering_and_strips_he
     config.server.target = format!("http://{origin_addr}");
     config.routes = vec![
         RouteRule {
+            host: None,
             pattern: String::from("/api/protected/*"),
             level: RouteGateLevel::Silent,
             session_rpm: None,
@@ -396,6 +397,7 @@ async fn nat_safe_per_session_route_rpm_throttles_abuser_without_collateral_dama
     config.server.target = format!("http://{origin_addr}");
     config.routes = vec![
         RouteRule {
+            host: None,
             pattern: String::from("/api/chat/*"),
             level: RouteGateLevel::Silent,
             session_rpm: Some(3),

@@ -30,6 +30,9 @@ pub struct InterceptRecord {
     /// True if classified as a cloud datacenter / VPS hosting ASN.
     #[serde(default)]
     pub is_datacenter: bool,
+    /// Normalized virtual-host domain (`"blog.example.com"`, empty when unspecified).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
     /// HTTP request method (`GET`, `POST`, etc.).
     pub method: String,
     /// Request URL path (eligible for 1-click `[Allowlist This Path]`).
@@ -57,6 +60,8 @@ pub struct InterceptEvent<'a> {
     pub timestamp_unix: u64,
     /// Resolved client IP string.
     pub client_ip: &'a str,
+    /// Normalized virtual-host domain (`""` when unspecified).
+    pub host: &'a str,
     /// HTTP method string.
     pub method: &'a str,
     /// Request URL path.

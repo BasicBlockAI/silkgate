@@ -26,7 +26,7 @@ use super::upstream_tls::{
     UpstreamConnector, build_upstream_tls_client_config, connect_direct_upgrade_stream,
     encode_unix_pool_uri,
 };
-use crate::config::{ServerConfig, UpstreamTarget};
+use crate::config::{ResolvedUpstreamOrigin, ServerConfig, UpstreamTarget};
 
 /// Boxed streaming HTTP body carrying upstream chunks zero-buffer without full-response buffering.
 pub type ProxyBody = BoxBody<Bytes, hyper::Error>;
@@ -44,17 +44,18 @@ struct TransportCacheKey {
     target_sni: Option<String>,
 }
 
-impl From<&ServerConfig> for TransportCacheKey {
-    fn from(server: &ServerConfig) -> Self {
+impl From<ResolvedUpstreamOrigin<'_>> for TransportCacheKey {
+    fn from(origin: ResolvedUpstreamOrigin<'_>) -> Self {
         Self {
-            ca_cert_file: server.target_ca_cert_file.clone(),
-            insecure_skip_verify: server.target_insecure_skip_verify,
-            target_sni: server.target_sni.clone(),
+            ca_cert_file: origin.target_ca_cert_file.map(PathBuf::from),
+            insecure_skip_verify: origin.target_insecure_skip_verify,
+            target_sni: origin.target_sni.map(str::to_owned),
         }
     }
 }
 
 const UPSTREAM_POOL_SHARDS: usize = 8;
+const MAX_CACHED_UPSTREAM_TRANSPORTS: usize = 32;
 
 #[derive(Debug)]
 struct CachedTransport {
@@ -89,10 +90,10 @@ impl CachedTransport {
 }
 
 /// Pooled `Hyper 1.x` client forwarding verified traffic to `http://`, `https://`, or `unix://` origins
-/// with wait-free `ArcSwap` hot-reloading of upstream TLS settings.
+/// with wait-free `ArcSwap` hot-reloading across multi-site upstream TLS settings.
 #[derive(Debug, Clone)]
 pub struct UpstreamClient {
-    transport: Arc<ArcSwap<CachedTransport>>,
+    transports: Arc<ArcSwap<Vec<Arc<CachedTransport>>>>,
 }
 
 impl Default for UpstreamClient {
@@ -117,24 +118,41 @@ impl UpstreamClient {
                     .with_no_client_auth(),
             )
         });
-        let initial = CachedTransport::build(default_key, tls_config);
+        let initial = Arc::new(CachedTransport::build(default_key, tls_config));
         Self {
-            transport: Arc::new(ArcSwap::from_pointee(initial)),
+            transports: Arc::new(ArcSwap::from_pointee(vec![initial])),
         }
     }
 
     /// Streams `req` to `server.target` with zero payload mutation, preserving `SSE` flush and `101 WebSocket` tunnels.
     pub async fn forward(
         &self,
-        mut req: Request<Incoming>,
+        req: Request<Incoming>,
         server: &ServerConfig,
         client: ResolvedClient,
         identity_headers: Option<UpstreamIdentityHeaders<'_>>,
     ) -> Response<ProxyBody> {
-        let Ok(target) = UpstreamTarget::parse(&server.target) else {
+        self.forward_to_origin(
+            req,
+            ResolvedUpstreamOrigin::from(server),
+            client,
+            identity_headers,
+        )
+        .await
+    }
+
+    /// Streams `req` to a host-resolved [`ResolvedUpstreamOrigin`] (`[[sites]]` or fallback `[server]`).
+    pub async fn forward_to_origin(
+        &self,
+        mut req: Request<Incoming>,
+        origin: ResolvedUpstreamOrigin<'_>,
+        client: ResolvedClient,
+        identity_headers: Option<UpstreamIdentityHeaders<'_>>,
+    ) -> Response<ProxyBody> {
+        let Ok(target) = UpstreamTarget::parse(origin.target) else {
             return gateway_error_response(StatusCode::BAD_GATEWAY, "invalid upstream target URI");
         };
-        let Ok(active_transport) = self.resolve_transport(server) else {
+        let Ok(active_transport) = self.resolve_transport(origin) else {
             return gateway_error_response(
                 StatusCode::BAD_GATEWAY,
                 "failed to configure upstream TLS trust store",
@@ -148,8 +166,8 @@ impl UpstreamClient {
         let host_policy = UpstreamHostPolicy {
             upstream_authority: target.authority_str(),
             incoming_authority: incoming_authority.as_deref(),
-            preserve_host: server.preserve_host,
-            target_host: server.target_host.as_deref(),
+            preserve_host: origin.preserve_host,
+            target_host: origin.target_host,
         };
 
         if is_safe_get_upgrade_request(req.method(), req.headers()) {
@@ -157,7 +175,7 @@ impl UpstreamClient {
                 &mut req,
                 &target,
                 &active_transport.tls_config,
-                server.target_sni.as_deref(),
+                origin.target_sni,
                 host_policy,
                 client,
                 identity_headers,
@@ -199,23 +217,41 @@ impl UpstreamClient {
         }
     }
 
-    fn resolve_transport(&self, server: &ServerConfig) -> Result<Arc<CachedTransport>, ()> {
-        let current = self.transport.load_full();
-        let matches_current = current.key.ca_cert_file == server.target_ca_cert_file
-            && current.key.insecure_skip_verify == server.target_insecure_skip_verify
-            && current.key.target_sni == server.target_sni;
-        if matches_current {
-            return Ok(current);
+    fn resolve_transport(
+        &self,
+        origin: ResolvedUpstreamOrigin<'_>,
+    ) -> Result<Arc<CachedTransport>, ()> {
+        let current = self.transports.load();
+        for entry in current.iter() {
+            let matches_entry = entry.key.ca_cert_file.as_deref() == origin.target_ca_cert_file
+                && entry.key.insecure_skip_verify == origin.target_insecure_skip_verify
+                && entry.key.target_sni.as_deref() == origin.target_sni;
+            if matches_entry {
+                return Ok(Arc::clone(entry));
+            }
         }
+        drop(current);
 
-        let desired_key = TransportCacheKey::from(server);
+        let desired_key = TransportCacheKey::from(origin);
         let tls_config = build_upstream_tls_client_config(
             desired_key.ca_cert_file.as_deref(),
             desired_key.insecure_skip_verify,
         )
         .map_err(|_| ())?;
         let rebuilt = Arc::new(CachedTransport::build(desired_key, tls_config));
-        self.transport.store(Arc::clone(&rebuilt));
+
+        let mut next_list: Vec<Arc<CachedTransport>> = self
+            .transports
+            .load()
+            .iter()
+            .filter(|item| item.key != rebuilt.key)
+            .cloned()
+            .collect();
+        if next_list.len() >= MAX_CACHED_UPSTREAM_TRANSPORTS {
+            next_list.remove(0);
+        }
+        next_list.push(Arc::clone(&rebuilt));
+        self.transports.store(Arc::new(next_list));
         Ok(rebuilt)
     }
 }

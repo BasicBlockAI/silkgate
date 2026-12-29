@@ -85,7 +85,7 @@ If your site also uses WebSockets, define `map $http_upgrade $connection_upgrade
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-If Nginx routes to multiple backends and you want to keep its routing intact, print a `ForwardAuth` snippet with `silkgate init --nginx` (`--caddy` or `--traefik`) and add a separate `location ^~ /<secret-path>/` block for the Web Console (see [`website/docs/modes.md`](../../../website/docs/modes.md)).
+If one server hosts multiple domains, you can either map each domain to its backend under `[[sites]]` (while pointing each Nginx `server` block to `http://127.0.0.1:8080`) or keep Nginx's upstream routing with `silkgate init --nginx` (`--caddy` / `--traefik`) and scope per-domain rules via `[[routes]] host = "chat.example.com"` (see [`website/docs/modes.md`](../../../website/docs/modes.md)).
 
 <a id="https"></a>
 
@@ -112,7 +112,7 @@ cert_file = "/etc/silkgate/fullchain.pem"
 key_file = "/etc/silkgate/privkey.pem"
 ```
 
-Then [validate and start the service](#systemd). After each certificate renewal, repeat both `install` commands and run `sudo systemctl reload silkgate`.
+Then [validate and start the service](#systemd). To serve multiple domains on `:443` with separate certificates, add `cert_file` and `key_file` inside `[[sites]]` entries (selected automatically via TLS SNI). After each certificate renewal, repeat the `install` commands and run `sudo systemctl reload silkgate`.
 
 <a id="docker"></a>
 

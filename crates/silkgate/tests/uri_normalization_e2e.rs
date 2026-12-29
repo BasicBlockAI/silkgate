@@ -79,6 +79,7 @@ fn multi_encoded_dot_segments_and_script_path_info_never_bypass_route_gates() {
         RouteRule::new("/xmlrpc.php", RouteGateLevel::Checkbox),
         RouteRule::new("/admin/*", RouteGateLevel::Checkbox),
         RouteRule {
+            host: None,
             pattern: String::from("/api/v1/*"),
             level: RouteGateLevel::Silent,
             session_rpm: Some(60),

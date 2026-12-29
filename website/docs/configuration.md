@@ -97,6 +97,30 @@ pattern = "/*"
 level = "silent"
 ```
 
+### 5. Multiple domains on one server {#multi-site}
+
+One SilkGate process can route each domain (or `*.example.com` wildcard) to its own backend under `[[sites]]` and scope any `[[routes]]` rule with `host`. Reload with `sudo systemctl reload silkgate` (`SIGHUP`) after editing `[[sites]]` on disk.
+
+```toml
+[[sites]]
+host = "blog.example.com"
+target = "http://127.0.0.1:3000"
+
+[[sites]]
+host = "chat.example.com"
+target = "http://127.0.0.1:8000"
+
+[[routes]]
+host = "chat.example.com"
+pattern = "/api/chat"
+level = "silent"
+session_rpm = 30
+
+[[routes]]
+pattern = "/*"
+level = "silent"
+```
+
 ## Reading silkgate.toml
 
 Most sites can leave the settings below alone. A single pair of brackets, like `[server]`, starts a section. Edit that section in place. Double brackets, like `[[routes]]`, start a new item each time. A line beginning with `#` is a comment.
@@ -120,6 +144,14 @@ The tables describe the Linux starter file. The installer uses `/var/lib/silkgat
 | `expose_identity_headers` | `false`. Turn on to send traffic type, session and available network details to the app in `X-Silkgate-*` headers. |
 
 Under `[tls]`, `cert_file` and `key_file` are both unset. Supply both for [direct HTTPS](/docs/#https). Leave them commented out when Nginx handles HTTPS.
+
+### `[[sites]]` · Multiple domains and per-site certificates
+
+Start with zero `[[sites]]` entries when one backend serves everything. Add one `[[sites]]` block per domain when one server hosts several sites:
+
+- `host` matches an exact domain (`"chat.example.com"`) or wildcard (`"*.example.com"`), without `https://` or `:port`. Exact matches take priority over wildcards; unmatched domains fall back to `[server].target`.
+- `target` sets that domain's backend (`http://`, `https://` or `unix://`). Optional `preserve_host`, `target_host` and `target_sni` override the outbound host or TLS server name for that site.
+- Optional `cert_file` and `key_file` attach a dedicated PEM certificate and private key for standalone HTTPS on `:443` (selected automatically via TLS SNI and reloadable with `SIGHUP`).
 
 ### `[admin]` · Web Console
 
@@ -185,4 +217,4 @@ This experimental feature starts with `enabled = false` and `sensitivity = "bala
 
 ### `[[routes]]` · Optional controls
 
-Each rule needs `pattern` and `level`. For `silent` and `checkbox`, `session_rpm` allows 1–100000 requests per session per minute on that rule. Omit it for no quota. `require_dynamic_sig` defaults to `false`. Leave both fields out of `exempt` rules.
+Each rule needs `pattern` and `level`. Add optional `host` (such as `"chat.example.com"` or `"*.example.com"`) to restrict a rule to one domain, or omit `host` to match every domain. For `silent` and `checkbox`, `session_rpm` allows 1–100000 requests per session per minute on that rule. Omit it for no quota. `require_dynamic_sig` defaults to `false`. Leave `session_rpm` and `require_dynamic_sig` out of `exempt` rules.

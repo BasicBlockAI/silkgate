@@ -54,6 +54,24 @@ Nginx 如果也是同一网络里的独立容器，写成 `proxy_pass http://sil
 
 SilkGate 自己接收 HTTPS 请求。[配好证书和私钥](/zh/docs/#https)后，后端端口留在内网即可。后端也可以用 HTTPS，或通过 `unix:///run/app.sock` 这样的本机文件接口连接。
 
+## 一台服务器跑多个域名 {#multi-site}
+
+不管选哪种接入方式，一个 SilkGate 进程都能同时管理多个域名：
+
+- **前置 Nginx 或 Caddy 反代**：让每个站点的 `proxy_pass` 都指向 `http://127.0.0.1:8080`（保留 `proxy_set_header Host $http_host;`），在 `silkgate.toml` 里用 `[[sites]]` 把不同域名分流到各自后端端口。
+- **直接监听 `443` 端口**：在每个 `[[sites]]` 里填上各自的 `cert_file` 和 `key_file`，SilkGate 会按 TLS SNI 自动匹配对应证书（并对跨证书的 HTTP/2 连接复用返回 `HTTP 421`）。
+- **ForwardAuth 旁路或 `silkgate-nginx` 一体化镜像**：转发仍由原代理负责，只需在 `[[routes]]` 规则上加 `host = "chat.example.com"`（或 `"*.example.com"`）就能按域名隔离防护策略与会话限流。
+
+```toml
+[[sites]]
+host = "blog.example.com"
+target = "http://127.0.0.1:3000"
+
+[[sites]]
+host = "chat.example.com"
+target = "http://127.0.0.1:8000"
+```
+
 ## 已有多个后端，用 ForwardAuth 保留原来的转发规则 {#forwardauth}
 
 比如 Nginx 直接提供 Vue 静态页面，把 `/api/` 交给 FastAPI，`/blog/` 交给博客程序。用 ForwardAuth 时，Nginx 先去 `/__silkgate/auth` 问 SilkGate 这个请求能不能放行。发给哪个后端、怎么把聊天内容传回来，仍由原代理负责。

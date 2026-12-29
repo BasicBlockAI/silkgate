@@ -23,7 +23,7 @@ interface InterceptsProps {
   config: AdminConfigResponse;
   messages: AdminLocaleMessages;
   busy: boolean;
-  onAllowlist: (path: string) => Promise<boolean>;
+  onAllowlist: (path: string, host?: string) => Promise<boolean>;
   onSetIpRule: (ip: string, mode: IpRuleMode) => Promise<boolean>;
 }
 
@@ -78,14 +78,18 @@ export function InterceptsPanel({ items, config, messages, busy, onAllowlist, on
 
   function remedies(row: InterceptRecord) {
     const blocked = isIpInDenyList(row.client_ip, config.security.deny_ips);
-    const exempt = isPathExemptByFirstMatch(row.path, config.routes);
+    const exempt = isPathExemptByFirstMatch(row.path, config.routes, row.host);
     return (
       <>
         {exempt ? (
           <span class="badge badge-ok">{copy.allowlistedBadge}</span>
         ) : (
           isQuickAllowlistablePath(row.path) && (
-            <button class="btn small" disabled={busy} onClick={() => onAllowlist(row.path)}>
+            <button
+              class="btn small"
+              disabled={busy}
+              onClick={() => (row.host ? onAllowlist(row.path, row.host) : onAllowlist(row.path))}
+            >
               {copy.allowlistButton}
             </button>
           )

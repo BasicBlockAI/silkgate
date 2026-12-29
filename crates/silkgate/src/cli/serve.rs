@@ -16,7 +16,8 @@ use crate::core::metrics::GatewayMetrics;
 use crate::proxy::bot_feeds::spawn_bot_feed_sync_loop;
 use crate::proxy::fcrdns::FcrDnsVerifier;
 use crate::proxy::handlers::ProxyRuntime;
-use crate::proxy::listener::{load_rustls_server_config, serve_reloadable_tcp_listener};
+use crate::proxy::listener::serve_reloadable_tcp_listener;
+use crate::proxy::sni_tls::load_gateway_rustls_server_config;
 
 /// Active in-process `SilkGate` listener fleet shared between `silkgate serve` and `silkgate nginx supervise`.
 pub(super) struct RunningGateway {
@@ -94,15 +95,12 @@ async fn bind_configured_sockets(
     initial_config: &SilkGateConfig,
     unix_socket_mode: u32,
 ) -> Result<BoundGatewaySockets, ExitCode> {
-    let tls_config = match initial_config.tls.files() {
-        Some((cert, key)) => match load_rustls_server_config(cert, key) {
-            Ok(server_tls) => Some(server_tls),
-            Err(err) => {
-                eprintln!("failed to load TLS certificates: {err}");
-                return Err(ExitCode::FAILURE);
-            }
-        },
-        None => None,
+    let tls_config = match load_gateway_rustls_server_config(initial_config) {
+        Ok(maybe_tls) => maybe_tls,
+        Err(err) => {
+            eprintln!("failed to load TLS certificates: {err}");
+            return Err(ExitCode::FAILURE);
+        }
     };
 
     let proxy_listener = match TcpListener::bind(initial_config.bind_addr()).await {
@@ -378,13 +376,11 @@ fn reload_tls_certificate_if_configured(
     let Some(tls_swap) = tls_holder else {
         return;
     };
-    let Some((cert, key)) = fresh.tls.files() else {
-        return;
-    };
-    match load_rustls_server_config(cert, key) {
-        Ok(fresh_tls) => {
+    match load_gateway_rustls_server_config(fresh) {
+        Ok(Some(fresh_tls)) => {
             tls_swap.store(fresh_tls);
         }
+        Ok(None) => {}
         Err(err) => {
             eprintln!("SIGHUP TLS certificate reload rejected (keeping active certificate): {err}");
         }

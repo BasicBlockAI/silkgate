@@ -41,7 +41,7 @@ async fn probe_all_configured_listeners(config: &SilkGateConfig) -> Result<Strin
         .parse()
         .map_err(|err| format!("invalid `server.bind` `{}`: {err}", config.server.bind))?;
     let probe_addr = normalize_loopback_target(bind_addr);
-    let is_https = config.tls.files().is_some();
+    let is_https = config.has_tls_configured();
 
     let tcp = TcpStream::connect(probe_addr)
         .await

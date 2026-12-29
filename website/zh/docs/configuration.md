@@ -97,6 +97,30 @@ pattern = "/*"
 level = "silent"
 ```
 
+### 5. 一台服务器托管多个域名 {#multi-site}
+
+一个 SilkGate 进程可以用 `[[sites]]` 按域名（或 `*.example.com` 通配符）转发到不同后端，也能在 `[[routes]]` 里用 `host` 给某个域名单独设规则和限额。在服务器上修改 `[[sites]]` 后执行 `sudo systemctl reload silkgate`（`SIGHUP`）即可不断连生效。
+
+```toml
+[[sites]]
+host = "blog.example.com"
+target = "http://127.0.0.1:3000"
+
+[[sites]]
+host = "chat.example.com"
+target = "http://127.0.0.1:8000"
+
+[[routes]]
+host = "chat.example.com"
+pattern = "/api/chat"
+level = "silent"
+session_rpm = 30
+
+[[routes]]
+pattern = "/*"
+level = "silent"
+```
+
 ## 按段查 silkgate.toml
 
 大部分设置保持原样就行。`[server]` 这样的单层方括号表示一个配置段，在原处修改即可。`[[routes]]` 这样的双层方括号每写一次就新增一项。行首带 `#` 的是注释，不生效。
@@ -120,6 +144,14 @@ level = "silent"
 | `expose_identity_headers` | `false`。开启后通过 `X-Silkgate-*` 请求头把流量类型、会话和可用的网络信息发给后端。 |
 
 `[tls]` 下的 `cert_file` 和 `key_file` 默认都没填。[直接提供 HTTPS](/zh/docs/#https) 时证书和私钥要一起填。Nginx 管证书时保留注释即可。
+
+### `[[sites]]` · 多域名转发与分站点证书
+
+只有一个后端时无需配置 `[[sites]]`。同一台服务器跑多个域名时，每个域名加一段 `[[sites]]`：
+
+- `host` 填精确域名（如 `"chat.example.com"`）或通配符（如 `"*.example.com"`），不带 `https://` 和端口号。精确域名优先于通配符，未命中的域名走 `[server]` 的默认 `target`。
+- `target` 填该域名对应的后端（`http://`、`https://` 或 `unix://`）。可选填 `preserve_host`、`target_host` 和 `target_sni` 单独指定回源域名或上游 TLS 服务名。
+- 直接监听 `443` 端口时，还可在对应站点下选填 `cert_file` 和 `key_file`，按访客握手的 TLS SNI 自动切换证书，续期后支持 `SIGHUP` 无损热加载。
 
 ### `[admin]` · Web 控制台
 
@@ -185,4 +217,4 @@ level = "silent"
 
 ### `[[routes]]` · 路由的可选项
 
-每条规则要有 `pattern` 和 `level`。`silent` 和 `checkbox` 可用 `session_rpm` 限制每个会话每分钟命中这条规则的请求数，范围 1–100000，不填就不限。`require_dynamic_sig` 默认是 `false`。`exempt` 规则不加这两项。
+每条规则要有 `pattern` 和 `level`。可选填 `host`（如 `"chat.example.com"` 或 `"*.example.com"`）让该规则只对指定域名生效，省略则对所有域名生效。`silent` 和 `checkbox` 可用 `session_rpm` 限制每个会话每分钟命中这条规则的请求数，范围 1–100000，不填就不限。`require_dynamic_sig` 默认是 `false`。`exempt` 规则不加 `session_rpm` 和 `require_dynamic_sig`。

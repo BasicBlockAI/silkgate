@@ -21,6 +21,7 @@ pub mod listener;
 pub mod reverse_proxy;
 mod rfc7239;
 pub mod rfc9110;
+pub mod sni_tls;
 #[cfg(test)]
 mod tests_fcrdns;
 #[cfg(test)]
@@ -137,6 +138,7 @@ mod tests {
             has_tls13_aes128_gcm: true,
             has_legacy_openssl_cipher: false,
             offers_h2_alpn: true,
+            sni_server_name: None,
         };
         let ws_http11_chrome_tls = NativeTlsProfile {
             offers_h2_alpn: false,
@@ -150,6 +152,7 @@ mod tests {
             has_tls13_aes128_gcm: true,
             has_legacy_openssl_cipher: true,
             offers_h2_alpn: false,
+            sni_server_name: None,
         };
 
         let fp_nav =
@@ -369,6 +372,7 @@ mod tests {
                 has_tls13_aes128_gcm: false,
                 has_legacy_openssl_cipher: true,
                 offers_h2_alpn: false,
+                sni_server_name: None,
             };
             assert!(
                 extract_protocol_fingerprint(Some(&legacy_tls), false, &spoof_headers, None)

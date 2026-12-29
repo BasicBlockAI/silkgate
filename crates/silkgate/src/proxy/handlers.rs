@@ -186,15 +186,24 @@ pub async fn handle_proxy_request(
 
     let config = runtime.config.load();
     let client = resolve_client_identity(transport, request.headers(), &config);
+    let raw_request_host = resolve_effective_request_host(
+        request.headers(),
+        request.uri(),
+        client.via_trusted_proxy,
+        &config,
+    );
+    let normalized_request_host =
+        raw_request_host.and_then(crate::core::route_policy::normalize_request_host);
     let subnet = CanonicalSubnet::from_ip(client.client_ip);
     let strict_subnet = config.security.strict_ip_binding.then_some(subnet);
-    let (effective_native_tls, allow_proxy_tls) = match client.tls_source {
-        TlsFingerprintSource::DirectOrProxyPassthrough => {
-            (native_tls.as_deref(), client.via_trusted_proxy)
-        }
-        TlsFingerprintSource::ProxyPassthroughOrHttp => (None, client.via_trusted_proxy),
-        TlsFingerprintSource::HttpTraitsOnly => (None, false),
-    };
+    let (effective_native_tls, allow_proxy_tls) =
+        resolve_tls_fingerprint_inputs(&client, native_tls.as_deref());
+    if is_misdirected_direct_tls_request(&config, effective_native_tls, raw_request_host) {
+        return Ok(json_response(
+            StatusCode::MISDIRECTED_REQUEST,
+            r#"{"error":"silkgate_misdirected_request"}"#,
+        ));
+    }
     let fingerprint = extract_protocol_fingerprint(
         effective_native_tls,
         allow_proxy_tls,
@@ -219,10 +228,7 @@ pub async fn handle_proxy_request(
     if config.admin.enabled
         && let Some(admin_match) = match_same_port_admin(&runtime, path, request.uri().query())
     {
-        if !client.client_ip.is_loopback()
-            && !config.security.is_allowed_ip(client.client_ip)
-            && config.security.is_denied_ip(client.client_ip)
-        {
+        if is_same_port_admin_ip_denied(&config, client.client_ip) {
             return Ok(forbidden_response(
                 "silkgate_access_denied",
                 &config.challenge,
@@ -232,22 +238,7 @@ pub async fn handle_proxy_request(
         return Ok(dispatch_same_port_admin(&runtime, admin_match, client, request).await);
     }
 
-    if let Some(observation) = client.untrusted_peer_observation {
-        runtime
-            .metrics
-            .diagnostics
-            .observe_untrusted_peer(observation);
-    } else if client.missing_forwarded_proto {
-        runtime
-            .metrics
-            .diagnostics
-            .observe_missing_forwarded_proto();
-    } else if client.via_trusted_proxy {
-        runtime
-            .metrics
-            .diagnostics
-            .observe_present_forwarded_proto();
-    }
+    observe_proxy_forwarding_diagnostics(&runtime, &client);
 
     let decision = evaluate_gate_policy(
         &runtime,
@@ -256,6 +247,7 @@ pub async fn handle_proxy_request(
             client_ip: client.client_ip,
             subnet,
             proto_hash: fingerprint.proto_hash,
+            request_host: normalized_request_host.as_deref(),
             method: request.method(),
             path,
             query: request.uri().query(),
@@ -315,6 +307,55 @@ pub async fn handle_proxy_request(
                 Ok(api_verification_required_response(true))
             }
         }
+    }
+}
+
+fn resolve_tls_fingerprint_inputs<'a>(
+    client: &ResolvedClient,
+    native_tls: Option<&'a NativeTlsProfile>,
+) -> (Option<&'a NativeTlsProfile>, bool) {
+    match client.tls_source {
+        TlsFingerprintSource::DirectOrProxyPassthrough => (native_tls, client.via_trusted_proxy),
+        TlsFingerprintSource::ProxyPassthroughOrHttp => (None, client.via_trusted_proxy),
+        TlsFingerprintSource::HttpTraitsOnly => (None, false),
+    }
+}
+
+fn is_misdirected_direct_tls_request(
+    config: &SilkGateConfig,
+    effective_native_tls: Option<&NativeTlsProfile>,
+    raw_request_host: Option<&str>,
+) -> bool {
+    let Some(tls_profile) = effective_native_tls else {
+        return false;
+    };
+    let handshake_cert = config.resolve_tls_files_for_sni(tls_profile.sni_server_name.as_deref());
+    let request_cert = config.resolve_tls_files_for_sni(raw_request_host);
+    handshake_cert != request_cert
+}
+
+fn is_same_port_admin_ip_denied(config: &SilkGateConfig, client_ip: std::net::IpAddr) -> bool {
+    !client_ip.is_loopback()
+        && !config.security.is_allowed_ip(client_ip)
+        && config.security.is_denied_ip(client_ip)
+}
+
+fn observe_proxy_forwarding_diagnostics(runtime: &ProxyRuntime, client: &ResolvedClient) {
+    if let Some(observation) = client.untrusted_peer_observation {
+        runtime
+            .metrics
+            .diagnostics
+            .observe_untrusted_peer(observation);
+    } else if client.missing_forwarded_proto {
+        runtime
+            .metrics
+            .diagnostics
+            .observe_missing_forwarded_proto();
+    } else if client.via_trusted_proxy {
+        runtime
+            .metrics
+            .diagnostics
+            .observe_present_forwarded_proto();
     }
 }
 
@@ -480,7 +521,21 @@ async fn forward_verified_request(
     forward: &ForwardDecision,
     request: Request<Incoming>,
 ) -> Response<ProxyBody> {
-    let route_key = request.uri().path().to_owned();
+    let request_path = request.uri().path().to_owned();
+    let raw_request_host = resolve_effective_request_host(
+        request.headers(),
+        request.uri(),
+        client.via_trusted_proxy,
+        config,
+    )
+    .map(str::to_owned);
+    let normalized_host = raw_request_host
+        .as_deref()
+        .and_then(crate::core::route_policy::normalize_request_host);
+    let route_key = match (!config.sites.is_empty(), normalized_host.as_deref()) {
+        (true, Some(host_label)) => format!("{host_label}{request_path}"),
+        _ => request_path.clone(),
+    };
     let static_mime_guard = forward.unverified_static_guess.then(|| {
         UnverifiedStaticMimeGuard::capture(
             client.client_ip,
@@ -489,15 +544,7 @@ async fn forward_verified_request(
             request.headers(),
         )
     });
-    let renew_host = forward.renew_cookie.and_then(|_| {
-        resolve_effective_request_host(
-            request.headers(),
-            request.uri(),
-            client.via_trusted_proxy,
-            config,
-        )
-        .map(str::to_owned)
-    });
+    let origin = config.resolve_upstream_for_host(raw_request_host.as_deref());
     let identity_headers = config
         .server
         .expose_identity_headers
@@ -505,7 +552,7 @@ async fn forward_verified_request(
     let started = Instant::now();
     let mut response = runtime
         .upstream
-        .forward(request, &config.server, client, identity_headers)
+        .forward_to_origin(request, origin, client, identity_headers)
         .await;
     let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     runtime.metrics.record_route_latency(&route_key, elapsed_us);
@@ -522,7 +569,13 @@ async fn forward_verified_request(
     if let Some(guard) = &static_mime_guard {
         let content_type = header_str(response.headers(), header::CONTENT_TYPE.as_str());
         if is_dynamic_mime_for_static_asset(response.status().is_success(), content_type)
-            && evaluate_unverified_static_mime_leak(runtime, config, guard, &route_key)
+            && evaluate_unverified_static_mime_leak(
+                runtime,
+                config,
+                guard,
+                normalized_host.as_deref(),
+                &request_path,
+            )
         {
             drop(response);
             return api_verification_required_response(true);
@@ -551,7 +604,7 @@ async fn forward_verified_request(
                 assurance,
                 proto_hash,
                 is_https: client.is_https,
-                request_host: renew_host.as_deref(),
+                request_host: raw_request_host.as_deref(),
             },
         );
     }

@@ -205,22 +205,28 @@ describe("Live Inspector", () => {
     assert.equal(root.querySelectorAll("article").length, 0);
   });
 
-  it("hides the 1-click exempt button on bare homepage / rows while keeping it on API paths", (context) => {
+  it("hides the 1-click exempt button on bare homepage / rows while keeping it on API paths and forwarding host", (context) => {
+    const allowlistCalls = [];
     const rootAndApiItems = [
       record(10, "203.0.113.50", { path: "/" }),
-      record(11, "203.0.113.51", { path: "/api/stats", action: "api_403_json" }),
+      record(11, "203.0.113.51", { host: "chat.example.com", path: "/api/stats", action: "api_403_json" }),
     ];
-    const root = mount(context, InterceptsPanel, { ...panelProps, items: rootAndApiItems });
+    const root = mount(context, InterceptsPanel, {
+      ...panelProps,
+      items: rootAndApiItems,
+      onAllowlist: (...args) => allowlistCalls.push(args),
+    });
     const remedyGroups = root.querySelectorAll(".remedies");
     assert.equal(remedyGroups.length, 2);
     assert.equal(
       remedyGroups[0].querySelectorAll("button").some((btn) => btn.textContent === copy.allowlistButton),
       false,
     );
-    assert.equal(
-      remedyGroups[1].querySelectorAll("button").some((btn) => btn.textContent === copy.allowlistButton),
-      true,
-    );
+    const allowBtn = remedyGroups[1].querySelectorAll("button").find((btn) => btn.textContent === copy.allowlistButton);
+    assert.ok(allowBtn);
+    assert.equal(root.find(".host-tag").textContent, "chat.example.com");
+    allowBtn.click();
+    assert.deepEqual(allowlistCalls, [["/api/stats", "chat.example.com"]]);
   });
 });
 
@@ -284,6 +290,36 @@ describe("Route policy", () => {
     levelSelect.emit("change");
     await root.update({ ...props, routes });
     assert.equal(root.querySelector(".notice"), null);
+  });
+
+  it("displays configured virtual hosts and scopes route rules by optional domain filter", async (context) => {
+    let routes = [
+      { host: "chat.example.com", pattern: "/api/*", level: "checkbox", session_rpm: 20 },
+      { pattern: "/*", level: "silent" },
+    ];
+    const sites = [
+      { host: "chat.example.com", target: "http://127.0.0.1:8000", has_custom_tls: true },
+      { host: "*.blog.example.com", target: "http://127.0.0.1:4000", has_custom_tls: false },
+    ];
+    const props = {
+      messages,
+      sites,
+      defaultTarget: "http://127.0.0.1:3000",
+      onChange: (next) => { routes = next; },
+    };
+    const root = mount(context, RoutesShieldCard, { ...props, routes });
+    assert.ok(root.find(".sites-overview").textContent.includes("chat.example.com"));
+    assert.ok(root.find(".sites-overview").textContent.includes(messages.policyEditor.sitesCustomTlsBadge));
+    await act(() => root.find("#simulation").input("chat.example.com/api/completions"));
+    assert.ok(root.find(".verdict").textContent.includes("chat.example.com/api/*"));
+
+    const hostInput = root.find(".host-filter");
+    hostInput.input("invalid:8080");
+    await root.update({ ...props, routes });
+    assert.equal(root.find(".host-filter").getAttribute("aria-invalid"), "true");
+    hostInput.input("");
+    await root.update({ ...props, routes });
+    assert.equal("host" in routes[0], false);
   });
 });
 

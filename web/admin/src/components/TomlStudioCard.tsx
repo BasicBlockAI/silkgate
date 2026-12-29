@@ -36,6 +36,11 @@ function Validation({ messages, result, onJump }: ValidationProps) {
           <span>
             {copy.summaryUpstream} <code>{summary.upstream_target}</code>
           </span>
+          {!!summary.sites_count && (
+            <span>
+              {copy.summarySites} <b>{summary.sites_count}</b>
+            </span>
+          )}
           <span>
             {copy.summaryMode}{" "}
             <b>{summary.protection_mode === "observe" ? editor.modeObserveTitle : editor.modeEnforceTitle}</b>

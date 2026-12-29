@@ -262,6 +262,7 @@ fn metrics_ring_buffer_bounds_at_200_and_exports_prometheus() {
         metrics.record_intercept(InterceptEvent {
             timestamp_unix: 1_760_000_000 + idx,
             client_ip: "198.51.100.7",
+            host: "",
             method: "GET",
             path: "/api/scrape",
             user_agent: "GPTBot/1.2",
@@ -484,6 +485,7 @@ fn datacenter_asn_classification_policy_and_bounded_top_asn_telemetry() {
     metrics.record_intercept(InterceptEvent {
         timestamp_unix: 1_760_000_123,
         client_ip: "5.161.88.12",
+        host: "",
         method: "GET",
         path: "/docs",
         user_agent: "Mozilla/5.0",

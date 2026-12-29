@@ -276,6 +276,7 @@ impl GatewayMetrics {
             as_org,
             country,
             is_datacenter,
+            host: truncate_str(event.host, 128),
             method: truncate_str(event.method, 12),
             path: truncate_str(event.path, 160),
             user_agent: truncate_str(event.user_agent, 160),

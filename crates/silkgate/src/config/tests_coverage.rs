@@ -271,6 +271,7 @@ auth_token = \"sg_admin_initial_secret_token\"
         }),
         bots: Some(bots_with_feed),
         routes: Some(vec![RouteRule {
+            host: None,
             pattern: String::from("/api/*"),
             level: RouteGateLevel::Silent,
             session_rpm: Some(300),
@@ -534,18 +535,21 @@ fn master_secret_file_formats_and_validation_bounds_cover_remaining_branches() {
 
     for bad_route in [
         RouteRule {
+            host: None,
             pattern: String::from("/exempt-rpm"),
             level: RouteGateLevel::Exempt,
             session_rpm: Some(60),
             require_dynamic_sig: false,
         },
         RouteRule {
+            host: None,
             pattern: String::from("/exempt-sig"),
             level: RouteGateLevel::Exempt,
             session_rpm: None,
             require_dynamic_sig: true,
         },
         RouteRule {
+            host: None,
             pattern: String::from("/zero-rpm"),
             level: RouteGateLevel::Silent,
             session_rpm: Some(0),

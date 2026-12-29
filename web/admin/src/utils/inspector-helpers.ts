@@ -12,6 +12,8 @@ import {
 import type { AdminLocaleMessages } from "../i18n/types";
 import {
   canonicalizePolicyPath,
+  normalizeSimulatedHost,
+  routeMatchesHost,
   routePatternMatches,
   segmentContainsDynamicScriptExt,
 } from "./policy-helpers";
@@ -44,6 +46,7 @@ export type PathResolutionKind =
   "internal" | "rfc_protocol" | "static_asset" | "route" | "default_silent";
 
 export interface PathSimulationResult {
+  readonly simulatedHost: string | null;
   readonly normalizedPath: string;
   readonly query: string;
   readonly kind: PathResolutionKind;
@@ -52,16 +55,21 @@ export interface PathSimulationResult {
   readonly matchedRule: RouteRule | null;
 }
 
-function parseSimulatedInput(rawInput: string): { readonly path: string; readonly query: string } {
+function parseSimulatedInput(rawInput: string): {
+  readonly host: string | null;
+  readonly path: string;
+  readonly query: string;
+} {
   const trimmed = rawInput.trim();
   if (!trimmed) {
-    return { path: "/", query: "" };
+    return { host: null, path: "/", query: "" };
   }
   let working = trimmed;
   if (/^https?:\/\//i.test(working)) {
     try {
       const parsedUrl = new URL(working);
       return {
+        host: normalizeSimulatedHost(parsedUrl.hostname),
         path: parsedUrl.pathname || "/",
         query: parsedUrl.search.startsWith("?") ? parsedUrl.search.slice(1) : "",
       };
@@ -74,14 +82,25 @@ function parseSimulatedInput(rawInput: string): { readonly path: string; readonl
     working = working.slice(0, hashIndex);
   }
   const queryIndex = working.indexOf("?");
-  let rawPath = working;
+  let rawTarget = working;
   let query = "";
   if (queryIndex >= 0) {
-    rawPath = working.slice(0, queryIndex);
+    rawTarget = working.slice(0, queryIndex);
     query = working.slice(queryIndex + 1);
   }
-  const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
-  return { path: normalizedPath || "/", query };
+  if (!rawTarget.startsWith("/")) {
+    const slashIdx = rawTarget.indexOf("/");
+    const firstSegment = slashIdx >= 0 ? rawTarget.slice(0, slashIdx) : rawTarget;
+    if (firstSegment.includes(".") || firstSegment.includes(":") || firstSegment.startsWith("[")) {
+      const candidateHost = normalizeSimulatedHost(firstSegment);
+      if (candidateHost) {
+        const remainderPath = slashIdx >= 0 ? rawTarget.slice(slashIdx) : "/";
+        return { host: candidateHost, path: remainderPath || "/", query };
+      }
+    }
+  }
+  const normalizedPath = rawTarget.startsWith("/") ? rawTarget : `/${rawTarget}`;
+  return { host: null, path: normalizedPath || "/", query };
 }
 
 function isRfc8555AcmeHttp01Path(path: string): boolean {
@@ -167,12 +186,14 @@ export function simulatePathResolution(
   exemptStaticAssets = true,
 ): PathSimulationResult {
   const parsed = parseSimulatedInput(rawInput);
+  const simulatedHost = parsed.host;
   const rawPath = parsed.path;
   const query = parsed.query;
   const canonicalPath = canonicalizePolicyPath(rawPath);
 
   if (rawPath.startsWith("/__silkgate/")) {
     return {
+      simulatedHost,
       normalizedPath: canonicalPath,
       query,
       kind: "internal",
@@ -189,6 +210,7 @@ export function simulatePathResolution(
     isGitSmartHttpRead(rawPath, query)
   ) {
     return {
+      simulatedHost,
       normalizedPath: canonicalPath,
       query,
       kind: "rfc_protocol",
@@ -200,7 +222,11 @@ export function simulatePathResolution(
 
   for (let idx = 0; idx < routes.length; idx += 1) {
     const rule = routes[idx];
-    if (rule && routePatternMatches(rule.pattern, canonicalPath)) {
+    if (
+      rule &&
+      routeMatchesHost(rule.host, simulatedHost) &&
+      routePatternMatches(rule.pattern, canonicalPath)
+    ) {
       if (
         exemptStaticAssets &&
         rule.pattern === "/*" &&
@@ -210,6 +236,7 @@ export function simulatePathResolution(
         hasExemptStaticExtension(rawPath)
       ) {
         return {
+          simulatedHost,
           normalizedPath: canonicalPath,
           query,
           kind: "static_asset",
@@ -219,6 +246,7 @@ export function simulatePathResolution(
         };
       }
       return {
+        simulatedHost,
         normalizedPath: canonicalPath,
         query,
         kind: "route",
@@ -231,6 +259,7 @@ export function simulatePathResolution(
 
   if (exemptStaticAssets && hasExemptStaticExtension(rawPath)) {
     return {
+      simulatedHost,
       normalizedPath: canonicalPath,
       query,
       kind: "static_asset",
@@ -241,6 +270,7 @@ export function simulatePathResolution(
   }
 
   return {
+    simulatedHost,
     normalizedPath: canonicalPath,
     query,
     kind: "default_silent",
@@ -382,6 +412,7 @@ export function filterInterceptRecords<Row extends Omit<InterceptRecord, "id">>(
     }
     const asnTag = item.asn !== null ? `as${item.asn}` : "";
     const haystack = [
+      item.host ?? "",
       item.path,
       item.method,
       item.client_ip,

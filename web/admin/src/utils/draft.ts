@@ -93,12 +93,16 @@ function toPatch(config: AdminConfigResponse, { mode, routes, bots, advanced }: 
       deny_asns: deny,
     },
     gearbox: advanced.gearbox,
-    routes: routes.map((rule) => ({
-      pattern: rule.pattern.trim(),
-      level: rule.level,
-      session_rpm: rule.session_rpm ?? null,
-      require_dynamic_sig: rule.require_dynamic_sig ?? false,
-    })),
+    routes: routes.map((rule) => {
+      const cleanHost = rule.host?.trim().toLowerCase();
+      return {
+        ...(cleanHost ? { host: cleanHost } : {}),
+        pattern: rule.pattern.trim(),
+        level: rule.level,
+        session_rpm: rule.session_rpm ?? null,
+        require_dynamic_sig: rule.require_dynamic_sig ?? false,
+      };
+    }),
   };
 }
 

@@ -129,6 +129,8 @@ impl AdminState {
 #[derive(Debug, Deserialize)]
 struct AllowlistRequest {
     pattern: String,
+    #[serde(default)]
+    host: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -411,7 +413,12 @@ async fn handle_post_allowlist(
             Ok(parsed) => parsed,
             Err(error_response) => return error_response,
         };
-    config_mutation_response(state.config.prepend_exempt_route(&payload.pattern), state)
+    config_mutation_response(
+        state
+            .config
+            .prepend_exempt_route_for_host(payload.host.as_deref(), &payload.pattern),
+        state,
+    )
 }
 
 async fn handle_post_asn_rule(

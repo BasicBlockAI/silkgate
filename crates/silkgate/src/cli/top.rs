@@ -141,7 +141,7 @@ fn resolve_top_target(args: &[String]) -> Result<ResolvedTopTarget, String> {
         .parse()
         .map_err(|err| format!("invalid `server.bind` `{}`: {err}", config.bind_addr()))?;
     let loopback_addr = normalize_loopback_socket(bind_addr);
-    let scheme = if config.tls.files().is_some() {
+    let scheme = if config.has_tls_configured() {
         "https"
     } else {
         "http"
@@ -369,6 +369,11 @@ pub(super) fn format_top_frame(
             (country_code, Some(asn)) => format!("{country_code}/AS{asn}"),
             (country_code, None) => country_code.to_owned(),
         };
+        let target_label = if record.host.is_empty() {
+            record.path.clone()
+        } else {
+            format!("{}{}", record.host, record.path)
+        };
         let _ = writeln!(
             out,
             "  #{:<4} {:<15} {:<12} {:<5} {:<22} {:<18} {}",
@@ -376,7 +381,7 @@ pub(super) fn format_top_frame(
             record.client_ip,
             asn_badge,
             record.method,
-            record.path,
+            target_label,
             record.reason,
             record.action
         );

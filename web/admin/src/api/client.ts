@@ -128,10 +128,10 @@ export const adminApi = {
       method: "PUT",
       body: JSON.stringify(patch),
     }),
-  allowlistPath: (token: string, pattern: string) =>
+  allowlistPath: (token: string, pattern: string, host?: string) =>
     apiFetch<AdminConfigResponse>("api/routes/allowlist", token, {
       method: "POST",
-      body: JSON.stringify({ pattern }),
+      body: JSON.stringify(host ? { pattern, host } : { pattern }),
     }),
   updateGeoIp: (token: string) =>
     apiFetch<AdminConfigResponse>("api/geoip/update", token, {

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bot_policy::{BotPolicyAction, BotsConfig};
 use super::exemptions::{canonicalize_policy_path, has_exempt_static_extension};
-use super::route_policy::{RouteGateLevel, RouteRule};
+use super::route_policy::{RouteGateLevel, RouteRule, normalize_request_host};
 
 /// Maximum `Sitemap:` paths extracted from `/robots.txt`.
 const MAX_DISCOVERED_SITEMAPS: usize = 16;
@@ -168,10 +168,16 @@ pub fn analyze_origin_discovery(
         push_unique(&mut candidate_exempt_paths, "/.well-known/mcp.json");
     }
 
+    let expected_normalized_host = expected_host.and_then(normalize_request_host);
     let missing_exempt_routes = candidate_exempt_paths
         .into_iter()
         .filter(|path| {
-            !is_path_open_to_unverified_agents(path, current_routes, exempt_static_assets)
+            !is_path_open_to_unverified_agents(
+                expected_normalized_host.as_deref(),
+                path,
+                current_routes,
+                exempt_static_assets,
+            )
         })
         .collect();
 
@@ -188,6 +194,7 @@ pub fn analyze_origin_discovery(
 }
 
 fn is_path_open_to_unverified_agents(
+    expected_normalized_host: Option<&str>,
     path: &str,
     routes: &[RouteRule],
     exempt_static_assets: bool,
@@ -196,7 +203,7 @@ fn is_path_open_to_unverified_agents(
         return true;
     }
     for rule in routes {
-        if rule.matches_path(path) {
+        if rule.matches_host_and_path(expected_normalized_host, path) {
             if rule.level == RouteGateLevel::Exempt {
                 return true;
             }
@@ -646,12 +653,14 @@ Sitemap: https://cdn.other.example/external-sitemap.xml
         let bots = BotsConfig::default(); // seo=allow, ai_search=allow, ai_coding=challenge, ai_training=deny
         let routes = vec![
             RouteRule {
+                host: None,
                 pattern: String::from("/llms.txt"),
                 level: RouteGateLevel::Exempt,
                 require_dynamic_sig: false,
                 session_rpm: None,
             },
             RouteRule {
+                host: None,
                 pattern: String::from("/*"),
                 level: RouteGateLevel::Silent,
                 require_dynamic_sig: false,

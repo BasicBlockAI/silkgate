@@ -70,7 +70,7 @@ pub(crate) async fn handle_internal_endpoint(
             handle_forward_auth(runtime, config, security, req.headers(), req.uri()).await
         }
         (&Method::GET | &Method::HEAD, "/__silkgate/challenge") => {
-            handle_challenge_get(runtime, config, security, req.headers(), req.uri().query())
+            handle_challenge_get(runtime, config, security, req.headers(), req.uri())
         }
         (&Method::POST, "/__silkgate/verify") => {
             handle_verify_post(runtime, config, security, req).await
@@ -84,11 +84,14 @@ fn handle_challenge_get(
     config: &SilkGateConfig,
     security: RequestSecurityContext,
     headers: &HeaderMap,
-    raw_query: Option<&str>,
+    uri: &http::Uri,
 ) -> Response<ProxyBody> {
+    let raw_query = uri.query();
+    let raw_host = resolve_effective_request_host(headers, uri, security.via_trusted_proxy, config);
+    let normalized_host = raw_host.and_then(crate::core::route_policy::normalize_request_host);
     let return_to = extract_challenge_return_to(raw_query, sanitize_return_to);
     let return_to_path = return_to.split('?').next().unwrap_or("/");
-    let route_level = config.resolve_route_level(return_to_path);
+    let route_level = config.resolve_route_level_for_host(raw_host, return_to_path);
     let base_level = match route_level {
         GateLevel::Checkbox => GateLevel::Checkbox,
         GateLevel::Exempt | GateLevel::Silent => GateLevel::Silent,
@@ -131,6 +134,7 @@ fn handle_challenge_get(
     );
     runtime.metrics.bind_recent_pending_challenge_nonce(
         &security.client_ip.to_string(),
+        normalized_host.as_deref().unwrap_or(""),
         return_to_path,
         challenge.nonce,
     );
@@ -318,6 +322,8 @@ async fn handle_forward_auth(
     };
 
     let is_navigation = is_browser_html_navigation(&original_method, headers);
+    let raw_host = resolve_effective_request_host(headers, uri, security.via_trusted_proxy, config);
+    let normalized_host = raw_host.and_then(crate::core::route_policy::normalize_request_host);
 
     let decision = evaluate_gate_policy(
         runtime,
@@ -326,6 +332,7 @@ async fn handle_forward_auth(
             client_ip: security.client_ip,
             subnet: security.subnet,
             proto_hash: security.proto_hash,
+            request_host: normalized_host.as_deref(),
             method: &original_method,
             path: original_path,
             query: original_query,

@@ -23,6 +23,8 @@ pub struct TomlValidationSummary {
     pub upstream_target: String,
     /// Parsed global enforcement posture (`"enforce" | "observe"`).
     pub protection_mode: ProtectionMode,
+    /// Number of configured multi-domain `[[sites]]` virtual hosts.
+    pub sites_count: usize,
     /// Total number of ordered `[[routes]]` rules.
     pub routes_count: usize,
     /// Number of `[[routes]]` rules enforcing `X-Silkgate-Sig` dynamic API signatures.
@@ -43,6 +45,7 @@ impl From<&SilkGateConfig> for TomlValidationSummary {
         Self {
             upstream_target: config.server.target.clone(),
             protection_mode: config.security.protection_mode,
+            sites_count: config.sites.len(),
             routes_count: config.routes.len(),
             dynamic_sig_routes_count,
             allow_ips_count: config.security.allow_ips.len(),
@@ -241,6 +244,9 @@ pub(super) fn ensure_http_hot_reload_safe(
     if candidate.tls != current.tls {
         return Err(immutable_field_error("tls"));
     }
+    if candidate.sites != current.sites {
+        return Err(immutable_field_error("sites"));
+    }
     if candidate.admin.enabled != current.admin.enabled {
         return Err(immutable_field_error("admin.enabled"));
     }
@@ -382,6 +388,7 @@ ai_training = \"deny\"
             "[geoip]\nasn_db_file = \"/etc/hosts\"\n",
             "[geoip]\ncountry_db_file = \"/etc/hosts\"\n",
             "[bots]\nfeeds_cache_file = \"/tmp/hijack.json\"\n",
+            "[[sites]]\nhost = \"evil.example.com\"\ntarget = \"http://169.254.169.254\"\n",
         ];
 
         for bad_doc in forbidden_edits {

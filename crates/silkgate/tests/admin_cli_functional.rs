@@ -76,6 +76,7 @@ level = \"silent\"
     metrics.record_intercept(InterceptEvent {
         timestamp_unix: 1_760_000_000,
         client_ip: "198.51.100.88",
+        host: "",
         method: "GET",
         path: "/scrape",
         user_agent: "OAI-SearchBot/1.0",

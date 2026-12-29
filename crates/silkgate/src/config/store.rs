@@ -226,6 +226,31 @@ impl ConfigStore {
         &self,
         path_pattern: &str,
     ) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        self.prepend_exempt_route_for_host(None, path_pattern)
+    }
+
+    /// Prepends an `"exempt"` route rule optionally scoped to `raw_host` (`None` matches all domains).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if `raw_host` or `path_pattern` is invalid or disk persistence fails.
+    pub fn prepend_exempt_route_for_host(
+        &self,
+        raw_host: Option<&str>,
+        path_pattern: &str,
+    ) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        let canonical_host = match raw_host.map(str::trim).filter(|h| !h.is_empty()) {
+            Some(non_empty) => Some(
+                crate::core::route_policy::canonicalize_host_pattern(non_empty).map_err(
+                    |reason| {
+                        ConfigError::Validation(format!(
+                            "allowlist host `{non_empty}` is invalid: {reason}"
+                        ))
+                    },
+                )?,
+            ),
+            None => None,
+        };
         let trimmed = path_pattern.trim();
         if !trimmed.starts_with('/') {
             return Err(ConfigError::Validation(format!(
@@ -248,8 +273,19 @@ impl ConfigStore {
 
         let target_pattern = trimmed.to_owned();
         self.apply_patch_locked(move |current| {
+            let matches_existing_host = |rule_host: Option<&str>| match (&canonical_host, rule_host)
+            {
+                (None, None) => true,
+                (Some(target_h), Some(existing_h)) => {
+                    crate::core::route_policy::canonicalize_host_pattern(existing_h)
+                        .is_ok_and(|canon| canon == *target_h)
+                }
+                _ => false,
+            };
             let is_target_exempt = |rule: &RouteRule| {
-                rule.pattern == target_pattern && rule.level == RouteGateLevel::Exempt
+                matches_existing_host(rule.host.as_deref())
+                    && rule.pattern == target_pattern
+                    && rule.level == RouteGateLevel::Exempt
             };
             let already_pinned_first = current.routes.first().is_some_and(is_target_exempt)
                 && !current.routes.iter().skip(1).any(is_target_exempt);
@@ -258,10 +294,9 @@ impl ConfigStore {
             }
 
             let mut updated_routes = Vec::with_capacity(current.routes.len() + 1);
-            updated_routes.push(RouteRule::new(
-                target_pattern.clone(),
-                RouteGateLevel::Exempt,
-            ));
+            let mut new_rule = RouteRule::new(target_pattern.clone(), RouteGateLevel::Exempt);
+            new_rule.host.clone_from(&canonical_host);
+            updated_routes.push(new_rule);
             updated_routes.extend(
                 current
                     .routes

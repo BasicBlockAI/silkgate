@@ -5,6 +5,7 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 use super::schema::BotsConfig;
 use super::store::AdminConfigPatch;
 use crate::core::cookie::canonicalize_cookie_domain;
+use crate::core::route_policy::canonicalize_host_pattern;
 
 pub(super) fn set_table_item(table: &mut Table, key: &str, new_item: Item) {
     if let Some(existing) = table.get_mut(key) {
@@ -145,6 +146,16 @@ pub(super) fn apply_patch_to_document(document: &mut DocumentMut, patch: &AdminC
         let mut array = ArrayOfTables::new();
         for rule in routes {
             let mut route_table = Table::new();
+            if let Some(raw_host) = rule
+                .host
+                .as_deref()
+                .map(str::trim)
+                .filter(|candidate| !candidate.is_empty())
+            {
+                let stored_host =
+                    canonicalize_host_pattern(raw_host).unwrap_or_else(|_| raw_host.to_owned());
+                route_table.insert("host", value(stored_host));
+            }
             route_table.insert("pattern", value(rule.pattern.as_str()));
             route_table.insert("level", value(rule.level.as_str()));
             if let Some(rpm) = rule.session_rpm {

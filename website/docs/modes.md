@@ -54,6 +54,24 @@ Browser -> SilkGate :443 -> App :3000
 
 SilkGate handles HTTPS directly. [Install your certificate and key](/docs/#https) and keep the app port private. SilkGate can also reach an HTTPS backend or a local socket such as `unix:///run/app.sock`.
 
+## Multiple domains on one server {#multi-site}
+
+One SilkGate instance can protect and route several domains across any setup:
+
+- **Behind Nginx or Caddy:** Point each HTTPS `server` block's `proxy_pass` at `http://127.0.0.1:8080` (keeping `proxy_set_header Host $http_host;`), then map each domain under `[[sites]]` in `silkgate.toml`.
+- **Direct HTTPS on `:443`:** Add `cert_file` and `key_file` inside each `[[sites]]` block so SilkGate picks the right certificate automatically via TLS SNI (and blocks cross-certificate HTTP/2 connection reuse with `HTTP 421`).
+- **ForwardAuth or `silkgate-nginx`:** Leave upstream routing in Nginx/Caddy/Traefik and add `host = "chat.example.com"` (or `"*.example.com"`) on `[[routes]]` rules that should apply only to one domain.
+
+```toml
+[[sites]]
+host = "blog.example.com"
+target = "http://127.0.0.1:3000"
+
+[[sites]]
+host = "chat.example.com"
+target = "http://127.0.0.1:8000"
+```
+
 ## Keep multiple backends with ForwardAuth {#forwardauth}
 
 Suppose Nginx serves a Vue build, sends `/api/` to FastAPI and `/blog/` to another app. ForwardAuth lets it ask SilkGate “can this request go through?” at `/__silkgate/auth`. The existing proxy still picks the app and carries the response, including live chat.

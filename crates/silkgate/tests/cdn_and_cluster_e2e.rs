@@ -233,6 +233,7 @@ async fn stateless_multi_node_cluster_shares_pass_cookies_and_sdk_init_without_r
         config.security.cookie_domain = Some(String::from("example.com"));
         config.routes = vec![
             RouteRule {
+                host: None,
                 pattern: String::from("/api/cluster/*"),
                 level: RouteGateLevel::Silent,
                 session_rpm: None,

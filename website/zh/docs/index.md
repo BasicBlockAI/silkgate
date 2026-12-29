@@ -47,7 +47,7 @@ sudo apt update && sudo apt install -y curl nano less
 
 Nginx 继续负责 HTTPS 和证书。我们只改当前网站的配置，让它把请求交给 SilkGate。
 
-下面假设 Nginx 和网站后端都运行在这台服务器上。如果 Nginx 在容器里，请选路线 C。如果 Nginx 直接提供静态文件，或者一个网站背后有多个服务，可以用 [ForwardAuth](/zh/docs/modes#forwardauth) 保留现有的转发方式。
+下面假设 Nginx 和网站后端都运行在这台服务器上。如果 Nginx 在容器里，请选路线 C。同一台服务器上有多个域名时，先按下文跑通第一个域名，再在 [`[[sites]]`](/zh/docs/modes#multi-site) 里补上其他域名即可（若 Nginx 还直接托管本地静态目录，也可以选 [ForwardAuth](/zh/docs/modes#forwardauth)）。
 
 ### A1. 找到网站配置和后端端口 {#app-port}
 
@@ -268,7 +268,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 路线 B · 让 SilkGate 直接提供 HTTPS {#https}
 
-适合没有 Nginx、后端已经在运行、`443` 端口空闲的服务器。SilkGate 直接使用你的域名证书，访客通过 HTTPS 访问网站。
+适合没有 Nginx、后端已经在运行、`443` 端口空闲的服务器。SilkGate 直接使用你的域名证书，访客通过 HTTPS 访问网站（多个域名和证书也可通过 [`[[sites]]`](/zh/docs/modes#multi-site) 按 SNI 自动匹配）。
 
 ### B1. 确认域名、端口和后端
 

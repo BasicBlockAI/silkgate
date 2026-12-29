@@ -26,7 +26,7 @@ pub(super) fn run_admin_cli(rest: &[String]) -> ExitCode {
         }
     };
     let credentials_path = config.admin_credentials_file();
-    let scheme = if config.tls.files().is_some() {
+    let scheme = if config.has_tls_configured() {
         "https"
     } else {
         "http"

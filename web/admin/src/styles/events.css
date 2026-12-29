@@ -13,7 +13,7 @@
 .remedy-hint { padding: 3px var(--inset) 14px; font-size: 12px; }
 .event-list {
   container: stream / inline-size;
-  --columns: 74px minmax(0,1.25fr) minmax(0,1fr) minmax(0,1.18fr) 156px 16px;
+  --columns: 74px minmax(0,1.45fr) minmax(0,.9fr) minmax(0,1.08fr) 156px 16px;
 }
 .event-grid {
   display: grid;
@@ -45,8 +45,9 @@
 .event .outcome { white-space: nowrap; }
 .event[data-open="true"] .event-summary > svg { transform: rotate(180deg); }
 .event .request, .remedies { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.event .request b { font: 600 12px var(--mono); color: var(--accent); }
-.event .request code { font-weight: 550; }
+.event .request b { flex: none; white-space: nowrap; font: 600 12px var(--mono); color: var(--accent); }
+.event .request .host-tag { flex: 0 1 auto; max-width: 12.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg-secondary); font: 550 11.5px var(--mono); }
+.event .request code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
 .source { display: grid; grid-template-columns: minmax(0, auto) auto; justify-content: start; align-items: center; gap: 0 7px; }
 .source > span:first-child { font-family: var(--mono); font-size: 12.5px; }
 .source .badge { font-size: 10.5px; padding: 1px 5px; }

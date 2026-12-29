@@ -22,6 +22,18 @@ trusted_proxies = ["127.0.0.1/32", "::1/128"]
 # cert_file = "/etc/silkgate/fullchain.pem"
 # key_file  = "/etc/silkgate/privkey.pem"
 
+# Optional multi-domain virtual hosts (`[[sites]]`): map exact domains or `*.example.com` wildcards to
+# distinct upstream targets (and optional per-site SNI `cert_file` / `key_file` for standalone `:443`).
+# Unmatched domains fall back to `[server].target` above:
+# [[sites]]
+# host = "chat.example.com"
+# target = "http://127.0.0.1:8000"
+# # preserve_host = true
+# # target_host = "chat.internal"
+# # target_sni = "chat.internal"
+# # cert_file = "/etc/silkgate/chat-fullchain.pem"
+# # key_file  = "/etc/silkgate/chat-privkey.pem"
+
 [admin]
 enabled = true                # Mounts Web Admin & `/<slug>/metrics` on `server.bind` under a random secret sub-path (`sgadmin` + salted hash in `./data/admin.cred`)
 # credentials_file = "./data/admin.cred"   # Optional override; defaults next to `security.master_secret_file` (`silkgate admin reset-password`)
@@ -119,8 +131,9 @@ level = "exempt"
 pattern = "/admin/*"
 level = "checkbox"
 
-# Optional API Shield controls on any non-exempt `[[routes]]` rule:
-# - `session_rpm = 30`          # NAT-safe per-session (`session_id`) RPM cap (HTTP 429; 0% shared-NAT false positives)
+# Optional API Shield & virtual-host controls on `[[routes]]` rules:
+# - `host = "chat.example.com"`  # Optional domain or `*.example.com` filter (omit to match all domains)
+# - `session_rpm = 30`           # NAT-safe per-session (`session_id`) RPM cap (HTTP 429; 0% shared-NAT false positives)
 # - `require_dynamic_sig = true` # Require WASM-sealed `X-Silkgate-Sig` via `<script src="/__silkgate/sdk.js"></script>` in `<head>`
 
 [[routes]]

@@ -27,6 +27,7 @@ pub(crate) struct GateEvalInput<'a> {
     pub(crate) client_ip: std::net::IpAddr,
     pub(crate) subnet: CanonicalSubnet,
     pub(crate) proto_hash: ProtocolProfileHash,
+    pub(crate) request_host: Option<&'a str>,
     pub(crate) method: &'a Method,
     pub(crate) path: &'a str,
     pub(crate) query: Option<&'a str>,
@@ -83,7 +84,7 @@ pub(crate) async fn evaluate_gate_policy(
     input: GateEvalInput<'_>,
 ) -> GateDecision {
     let is_observe = config.security.protection_mode == ProtectionMode::Observe;
-    let matched_route = config.match_route(input.path);
+    let matched_route = config.match_route_for_host(input.request_host, input.path);
     if let Some(early_decision) =
         evaluate_ip_and_exempt_fast_stages(runtime, config, &input, matched_route, is_observe)
     {
@@ -113,6 +114,7 @@ pub(crate) async fn evaluate_gate_policy(
             InterceptEvent {
                 timestamp_unix: now_unix,
                 client_ip: &ip_text,
+                host: input.request_host.unwrap_or(""),
                 method: input.method.as_str(),
                 path: input.path,
                 user_agent,
@@ -266,6 +268,7 @@ fn evaluate_ip_and_exempt_fast_stages(
             InterceptEvent {
                 timestamp_unix: now_unix,
                 client_ip: &ip_text,
+                host: input.request_host.unwrap_or(""),
                 method: input.method.as_str(),
                 path: input.path,
                 user_agent,
@@ -353,6 +356,7 @@ pub(super) fn evaluate_unverified_static_mime_leak(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
     guard: &UnverifiedStaticMimeGuard,
+    request_host: Option<&str>,
     request_path: &str,
 ) -> bool {
     let now_unix = unix_now_secs();
@@ -387,6 +391,7 @@ pub(super) fn evaluate_unverified_static_mime_leak(
         InterceptEvent {
             timestamp_unix: now_unix,
             client_ip: &ip_text,
+            host: request_host.unwrap_or(""),
             method: guard.method.as_str(),
             path: request_path,
             user_agent: ua_str,
@@ -457,6 +462,7 @@ fn conclude_visitor_challenge_or_observe(
         InterceptEvent {
             timestamp_unix: ctx.now_unix,
             client_ip: &ip_text,
+            host: input.request_host.unwrap_or(""),
             method: input.method.as_str(),
             path: input.path,
             user_agent: ctx.user_agent,

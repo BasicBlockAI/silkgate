@@ -47,8 +47,14 @@ impl GatewayMetrics {
     }
 
     /// Associates an issued `challenge_nonce` from `GET /__silkgate/challenge?return_to=...`
-    /// (`ForwardAuth` subrequest flow) with the newest unattached pending challenge for `(client_ip, path)`.
-    pub fn bind_recent_pending_challenge_nonce(&self, client_ip: &str, path: &str, nonce: u64) {
+    /// (`ForwardAuth` subrequest flow) with the newest unattached pending challenge for `(client_ip, host, path)`.
+    pub fn bind_recent_pending_challenge_nonce(
+        &self,
+        client_ip: &str,
+        host: &str,
+        path: &str,
+        nonce: u64,
+    ) {
         let mut ring = self
             .intercepts
             .lock()
@@ -56,9 +62,12 @@ impl GatewayMetrics {
         for record in ring.iter_mut().rev() {
             let is_pending_challenge =
                 record.action == "challenge_silent" || record.action == "challenge_checkbox";
+            let host_matches =
+                record.host.is_empty() || host.is_empty() || record.host.eq_ignore_ascii_case(host);
             if is_pending_challenge
                 && record.challenge_nonce.is_none()
                 && record.client_ip == client_ip
+                && host_matches
                 && record.path == path
             {
                 record.challenge_nonce = Some(nonce);
@@ -163,6 +172,7 @@ mod tests {
         let id1 = metrics.record_intercept(InterceptEvent {
             timestamp_unix: 100,
             client_ip: "198.51.100.7",
+            host: "docs.example.com",
             method: "GET",
             path: "/docs",
             user_agent: "Mozilla/5.0",
@@ -237,6 +247,7 @@ mod tests {
         let id = metrics.record_intercept(InterceptEvent {
             timestamp_unix: 500,
             client_ip: "203.0.113.9",
+            host: "",
             method: "GET",
             path: "/login",
             user_agent: "Mozilla/5.0",

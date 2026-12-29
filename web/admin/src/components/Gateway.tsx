@@ -222,6 +222,11 @@ export function Gateway(props: GatewayProps) {
                 <span>
                   {header.originLabel} <code>{config.upstream_target}</code>
                 </span>
+                {!!config.sites?.length && (
+                  <span class="badge badge-accent">
+                    {header.sitesCountBadge.replace("{count}", String(config.sites.length))}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -299,8 +304,8 @@ export function Gateway(props: GatewayProps) {
                 <InterceptsPanel
                   {...{ messages, config, busy }}
                   items={telemetry.events}
-                  onAllowlist={(path) =>
-                    quickChange(() => adminApi.allowlistPath(token, path), "pathAllowlisted")
+                  onAllowlist={(path, host) =>
+                    quickChange(() => adminApi.allowlistPath(token, path, host), "pathAllowlisted")
                   }
                   onSetIpRule={(ip, mode) =>
                     quickChange(() => adminApi.setIpRule(token, ip, mode), "ipRuleUpdated")

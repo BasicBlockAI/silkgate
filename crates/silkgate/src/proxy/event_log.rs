@@ -66,6 +66,8 @@ struct SecurityEventLine {
     #[serde(skip_serializing_if = "is_false")]
     datacenter: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
+    host: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     method: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     path: String,
@@ -155,6 +157,7 @@ impl EventLogSink {
             asn,
             as_org,
             datacenter,
+            host: truncate_chars(evt.host, 128),
             method: truncate_chars(evt.method, 12),
             path: truncate_chars(evt.path, 160),
             ua: truncate_chars(evt.user_agent, 160),
@@ -185,6 +188,7 @@ impl EventLogSink {
             asn: None,
             as_org: String::new(),
             datacenter: false,
+            host: String::new(),
             method: String::new(),
             path: String::new(),
             ua: String::new(),
@@ -431,6 +435,7 @@ mod tests {
             &InterceptEvent {
                 timestamp_unix: 100,
                 client_ip: "198.51.100.1",
+                host: "",
                 method: "GET",
                 path: "/.env",
                 user_agent: "GPTBot/1.2",
@@ -457,6 +462,7 @@ mod tests {
                 &InterceptEvent {
                     timestamp_unix: 1_765_000_000 + idx,
                     client_ip: "198.51.100.42",
+                    host: "app.example.com",
                     method: "GET",
                     path: "/pricing",
                     user_agent: "HeadlessChrome/136.0",

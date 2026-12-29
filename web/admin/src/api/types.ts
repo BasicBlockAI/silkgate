@@ -96,7 +96,17 @@ export interface MetricsSnapshot {
   readonly gearbox: GearboxTelemetrySnapshot;
 }
 
+export interface SiteView {
+  readonly host: string;
+  readonly target: string;
+  readonly preserve_host?: boolean | null;
+  readonly target_host?: string | null;
+  readonly target_sni?: string | null;
+  readonly has_custom_tls?: boolean;
+}
+
 export interface RouteRule {
+  readonly host?: string | null;
   readonly pattern: string;
   readonly level: RouteGateLevel;
   readonly session_rpm?: number | null;
@@ -199,6 +209,7 @@ export interface AdminConfigResponse {
   readonly diagnostics?: TopologyDiagnosticsView;
   readonly logging?: LoggingView;
   readonly gearbox: GearboxConfig;
+  readonly sites?: readonly SiteView[];
   readonly routes: readonly RouteRule[];
 }
 
@@ -229,6 +240,7 @@ export interface InterceptRecord {
   readonly as_org: string;
   readonly country: string;
   readonly is_datacenter: boolean;
+  readonly host?: string;
   readonly method: string;
   readonly path: string;
   readonly user_agent: string;
@@ -241,6 +253,7 @@ export interface InterceptRecord {
 export interface TomlValidationSummary {
   readonly upstream_target: string;
   readonly protection_mode: ProtectionMode;
+  readonly sites_count?: number;
   readonly routes_count: number;
   readonly dynamic_sig_routes_count: number;
   readonly allow_ips_count: number;

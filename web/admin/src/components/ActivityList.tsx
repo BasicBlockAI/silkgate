@@ -48,9 +48,14 @@ function Forensics({
         <dt>{copy.colMethodPath}</dt>
         <dd>
           <code>
-            {row.method} {row.path}
+            {row.method} {row.host ? `${row.host}${row.path}` : row.path}
           </code>
-          <CopyButton value={row.path} label={`${ui.copy} · ${ui.path}`} messages={messages} compact />
+          <CopyButton
+            value={row.host ? `${row.host}${row.path}` : row.path}
+            label={`${ui.copy} · ${ui.path}`}
+            messages={messages}
+            compact
+          />
         </dd>
       </div>
       <div>
@@ -185,8 +190,9 @@ export function ActivityList({ items, messages, actions, onInspect, onFilterQuer
                 aria-controls={open ? `details-${row.id}` : undefined}
               >
                 <time>{clock.format(row.timestamp_unix * 1000)}</time>
-                <span class="request" title={row.path}>
+                <span class="request" title={row.host ? `${row.host}${row.path}` : row.path}>
                   <b>{row.method}</b>
+                  {row.host && <small class="host-tag">{row.host}</small>}
                   <code class="truncate">{row.path}</code>
                 </span>
                 <span class="source" title={network === "-" ? row.client_ip : network}>

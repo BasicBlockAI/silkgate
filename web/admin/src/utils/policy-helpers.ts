@@ -368,15 +368,127 @@ export function routePatternMatches(pattern: string, requestPath: string): boole
   );
 }
 
+export function normalizeSimulatedHost(rawHost: string): string | null {
+  const trimmed = rawHost.trim();
+  if (!trimmed || trimmed.length > 255 || /[\s@/\\?#\x00-\x1f\x7f]/.test(trimmed)) {
+    return null;
+  }
+  if (trimmed.startsWith("[")) {
+    const closeIdx = trimmed.indexOf("]");
+    if (closeIdx < 2) return null;
+    const rest = trimmed.slice(closeIdx + 1);
+    if (rest && !/^:[1-9]\d{0,4}$/.test(rest)) return null;
+    return trimmed.slice(1, closeIdx).toLowerCase();
+  }
+  const colonCount = (trimmed.match(/:/g) ?? []).length;
+  if (colonCount >= 2) {
+    return trimmed.toLowerCase();
+  }
+  let hostPart = trimmed;
+  if (colonCount === 1) {
+    const [head, portStr] = trimmed.split(":");
+    const port = Number(portStr);
+    if (!head || !portStr || !/^\d+$/.test(portStr) || port < 1 || port > 65535) {
+      return null;
+    }
+    hostPart = head;
+  }
+  const withoutDot = hostPart.endsWith(".") ? hostPart.slice(0, -1) : hostPart;
+  if (!withoutDot || withoutDot.length > 253 || withoutDot.endsWith(".")) {
+    return null;
+  }
+  const lower = withoutDot.toLowerCase();
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(lower)) {
+    const validIpv4 = lower
+      .split(".")
+      .every((octet) => /^(?:0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255);
+    return validIpv4 ? lower : null;
+  }
+  const labels = lower.split(".");
+  if (
+    !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
+    !/[a-z]/.test(labels.at(-1) ?? "")
+  ) {
+    return null;
+  }
+  return lower;
+}
+
+export function isValidRouteHostPattern(rawPattern: string): boolean {
+  const trimmed = rawPattern.trim();
+  if (!trimmed) {
+    return true;
+  }
+  if (trimmed.includes("://") || /[\s@/\\?#\x00-\x1f\x7f]/.test(trimmed)) {
+    return false;
+  }
+  if (trimmed.startsWith("[")) {
+    return trimmed.endsWith("]") && trimmed.length > 2;
+  }
+  if (trimmed.includes(":")) {
+    return (trimmed.match(/:/g) ?? []).length >= 2;
+  }
+  const withoutDot = trimmed.endsWith(".") ? trimmed.slice(0, -1) : trimmed;
+  if (!withoutDot || withoutDot.length > 253 || withoutDot.endsWith(".")) {
+    return false;
+  }
+  const lower = withoutDot.toLowerCase();
+  if (lower.startsWith("*.")) {
+    const suffix = lower.slice(2);
+    if (suffix.includes("*") || suffix.startsWith(".")) return false;
+    const labels = suffix.split(".");
+    return (
+      labels.length >= 2 &&
+      !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(suffix) &&
+      /[a-z]/.test(labels.at(-1) ?? "") &&
+      labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+    );
+  }
+  if (lower.includes("*")) {
+    return false;
+  }
+  return normalizeSimulatedHost(lower) !== null;
+}
+
+export function hostPatternMatches(pattern: string, normalizedHost: string): boolean {
+  const clean = (pattern.trim().endsWith(".") ? pattern.trim().slice(0, -1) : pattern.trim()).toLowerCase();
+  if (!clean || !normalizedHost) {
+    return false;
+  }
+  if (clean.startsWith("*.")) {
+    const suffix = clean.slice(2);
+    return (
+      suffix.length > 0 &&
+      normalizedHost.length >= suffix.length + 2 &&
+      normalizedHost.endsWith(`.${suffix}`)
+    );
+  }
+  const unbracketed = clean.startsWith("[") && clean.endsWith("]") ? clean.slice(1, -1) : clean;
+  return normalizedHost === unbracketed;
+}
+
+export function routeMatchesHost(
+  ruleHost: string | null | undefined,
+  normalizedHost: string | null,
+): boolean {
+  const trimmed = ruleHost?.trim();
+  if (!trimmed) {
+    return true;
+  }
+  return normalizedHost !== null && hostPatternMatches(trimmed, normalizedHost);
+}
+
 /**
- * Evaluates whether `requestPath` resolves to `exempt` under first-match-wins `[[routes]]` ordering.
+ * Evaluates whether `requestPath` (and optional `requestHost`) resolves to `exempt` under first-match-wins `[[routes]]` ordering.
  */
 export function isPathExemptByFirstMatch(
   requestPath: string,
   routes: readonly RouteRule[],
+  requestHost?: string | null,
 ): boolean {
+  const normalizedHost = requestHost ? normalizeSimulatedHost(requestHost) : null;
   for (const rule of routes) {
-    if (routePatternMatches(rule.pattern, requestPath)) {
+    if (routeMatchesHost(rule.host, normalizedHost) && routePatternMatches(rule.pattern, requestPath)) {
       return rule.level === "exempt";
     }
   }
@@ -401,15 +513,29 @@ export function isQuickAllowlistablePath(requestPath: string): boolean {
  * which prevents single-page apps (Vue / React) from minting a pass cookie on initial homepage load.
  */
 export function hasRootExemptSpaConflict(routes: readonly RouteRule[]): boolean {
-  const rootIndex = routes.findIndex((rule) => routePatternMatches(rule.pattern, "/"));
-  if (rootIndex < 0) {
-    return false;
+  for (let idx = 0; idx < routes.length; idx += 1) {
+    const rule = routes[idx];
+    if (!rule || rule.level !== "exempt" || rule.pattern.trim() === "/*" || !routePatternMatches(rule.pattern, "/")) {
+      continue;
+    }
+    const ruleHost = rule.host?.trim().toLowerCase() || "";
+    const shadowedByEarlierRoot = routes.slice(0, idx).some((earlier) => {
+      const earlierHost = earlier.host?.trim().toLowerCase() || "";
+      return (!earlierHost || earlierHost === ruleHost) && routePatternMatches(earlier.pattern, "/");
+    });
+    if (shadowedByEarlierRoot) {
+      continue;
+    }
+    const hasLaterProtectedInScope = routes.slice(idx + 1).some((later) => {
+      if (later.level === "exempt") return false;
+      const laterHost = later.host?.trim().toLowerCase() || "";
+      return !ruleHost || !laterHost || laterHost === ruleHost;
+    });
+    if (hasLaterProtectedInScope) {
+      return true;
+    }
   }
-  const firstMatchingRoot = routes[rootIndex];
-  if (firstMatchingRoot?.level !== "exempt" || firstMatchingRoot.pattern.trim() === "/*") {
-    return false;
-  }
-  return routes.slice(rootIndex + 1).some((rule) => rule.level !== "exempt");
+  return false;
 }
 
 export interface AdvancedCustomizationSummaryInput {

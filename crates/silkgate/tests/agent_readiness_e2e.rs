@@ -346,6 +346,7 @@ async fn origin_discovery_and_content_signal_header_work_end_to_end() -> TestRes
         .missing_exempt_routes
         .iter()
         .map(|pattern| RouteRule {
+            host: None,
             pattern: pattern.clone(),
             level: RouteGateLevel::Exempt,
             session_rpm: None,
@@ -353,6 +354,7 @@ async fn origin_discovery_and_content_signal_header_work_end_to_end() -> TestRes
         })
         .collect();
     updated_routes.push(RouteRule {
+        host: None,
         pattern: String::from("/custom-signal"),
         level: RouteGateLevel::Exempt,
         session_rpm: None,

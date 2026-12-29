@@ -30,6 +30,15 @@ export function buildDiagnosticExportPayload(
     gateway: {
       proxy_bind: config.proxy_bind,
       upstream_target: sanitize(config.upstream_target),
+      ...(config.sites?.length
+        ? {
+            sites: config.sites.map((site) => ({
+              host: sanitize(site.host),
+              target: sanitize(site.target),
+              has_custom_tls: Boolean(site.has_custom_tls),
+            })),
+          }
+        : {}),
       protection_mode: security.protection_mode,
       expose_identity_headers: config.expose_identity_headers,
       bypass_token_configured: Boolean(security.bypass_token_configured),
@@ -57,6 +66,7 @@ export function buildDiagnosticExportPayload(
       asn: row.asn,
       as_org: row.as_org,
       is_datacenter: row.is_datacenter,
+      ...(row.host ? { host: sanitize(row.host) } : {}),
       method: row.method,
       path: sanitize(row.path),
       user_agent: sanitize(row.user_agent),

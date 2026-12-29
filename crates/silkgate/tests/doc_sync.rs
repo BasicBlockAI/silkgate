@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use silkgate::config::{
-    BotPolicyAction, RemoteBotFeedConfig, RouteGateLevel, RouteRule, SilkGateConfig,
+    BotPolicyAction, RemoteBotFeedConfig, RouteGateLevel, RouteRule, SilkGateConfig, SiteConfig,
 };
 use silkgate::core::agent_readiness::{OriginDiscoveryInput, analyze_origin_discovery};
 use silkgate::core::bot_feeds::RemoteFeedTarget;
@@ -44,7 +44,17 @@ fn collect_all_schema_keys() -> TestResult<BTreeSet<String>> {
         url: String::from("https://partner.example.com/ips.json"),
         target: RemoteFeedTarget::VerifiedBots,
     }];
+    sample.sites = vec![SiteConfig {
+        host: String::from("chat.example.com"),
+        target: String::from("http://127.0.0.1:8000"),
+        preserve_host: Some(true),
+        target_host: Some(String::from("chat.internal")),
+        target_sni: Some(String::from("chat.internal")),
+        cert_file: Some(PathBuf::from("/etc/silkgate/chat-fullchain.pem")),
+        key_file: Some(PathBuf::from("/etc/silkgate/chat-privkey.pem")),
+    }];
     sample.routes = vec![RouteRule {
+        host: Some(String::from("chat.example.com")),
         pattern: String::from("/*"),
         level: RouteGateLevel::Silent,
         session_rpm: Some(60),

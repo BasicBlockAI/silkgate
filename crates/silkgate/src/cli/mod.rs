@@ -16,7 +16,7 @@ use crate::config::SilkGateConfig;
 use crate::proxy::bot_feeds::BotFeedManager;
 use crate::proxy::geoip_update::update_public_mmdb_databases;
 use crate::proxy::healthcheck::check_gateway_health;
-use crate::proxy::listener::load_rustls_server_config;
+use crate::proxy::sni_tls::load_gateway_rustls_server_config;
 
 /// Executes the parsed CLI invocation and returns an OS [`ExitCode`].
 pub async fn run_cli(args: &[String]) -> ExitCode {
@@ -178,9 +178,7 @@ fn run_check(args: &[String]) -> ExitCode {
         }
     };
 
-    if let Some((cert, key)) = config.tls.files()
-        && let Err(err) = load_rustls_server_config(cert, key)
-    {
+    if let Err(err) = load_gateway_rustls_server_config(&config) {
         eprintln!("TLS check FAILED: {err}");
         return ExitCode::FAILURE;
     }

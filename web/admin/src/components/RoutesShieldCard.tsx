@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks";
-import type { RouteGateLevel, RouteRule } from "../api/client";
+import type { RouteGateLevel, RouteRule, SiteView } from "../api/client";
 import type { AdminLocaleMessages } from "../i18n/types";
 import { simulatePathResolution } from "../utils/inspector-helpers";
 import {
@@ -7,6 +7,7 @@ import {
   SDK_SCRIPT_SNIPPET,
   hasAnyDynamicSigRoute,
   hasRootExemptSpaConflict,
+  isValidRouteHostPattern,
   upsertQuickRouteTemplate,
 } from "../utils/policy-helpers";
 import { CopyButton, HelpTip, Icon } from "./Controls";
@@ -15,6 +16,8 @@ import { SwitchToggle } from "./SwitchToggle";
 interface RoutesProps {
   messages: AdminLocaleMessages;
   routes: readonly RouteRule[];
+  sites?: readonly SiteView[];
+  defaultTarget?: string;
   exemptStaticAssets?: boolean;
   onChange: (rules: readonly RouteRule[]) => void;
 }
@@ -22,6 +25,8 @@ interface RoutesProps {
 export function RoutesShieldCard({
   messages,
   routes,
+  sites,
+  defaultTarget,
   exemptStaticAssets = true,
   onChange,
 }: RoutesProps) {
@@ -47,7 +52,11 @@ export function RoutesShieldCard({
 
   function update(index: number, patch: Partial<RouteRule>) {
     const next = [...routes];
-    next[index] = { ...next[index], ...patch };
+    const merged: Record<string, unknown> = { ...next[index], ...patch };
+    if ("host" in patch && !patch.host?.trim()) {
+      delete merged.host;
+    }
+    next[index] = merged as unknown as RouteRule;
     onChange(next);
   }
 
@@ -81,6 +90,31 @@ export function RoutesShieldCard({
         </button>
       </div>
       <p>{copy.routesGuideSummary}</p>
+      {!!sites?.length && (
+        <div class="sites-overview">
+          <div class="between">
+            <strong>{copy.sitesOverviewTitle}</strong>
+            <small>{copy.sitesOverviewHint}</small>
+          </div>
+          <div class="sites-list">
+            {sites.map((site) => (
+              <div class="site-chip" key={site.host}>
+                <code>{site.host}</code>
+                <Icon name="arrow" size={13} />
+                <code>{site.target}</code>
+                {site.has_custom_tls && <span class="badge badge-ok">{copy.sitesCustomTlsBadge}</span>}
+              </div>
+            ))}
+            {defaultTarget && (
+              <div class="site-chip fallback">
+                <span>{copy.sitesDefaultLabel}</span>
+                <Icon name="arrow" size={13} />
+                <code>{defaultTarget}</code>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       {hasRootExemptSpaConflict(routes) && (
         <div class="notice warn" role="status">
           {copy.rootExemptSpaWarning}
@@ -103,7 +137,12 @@ export function RoutesShieldCard({
         {result && (
           <div class="tools verdict" role="status">
             <strong>{verdict[result.kind]}</strong>
-            {matched !== null && <code>{result.matchedRule?.pattern}</code>}
+            {matched !== null && (
+              <code>
+                {result.matchedRule?.host ? `${result.matchedRule.host}` : ""}
+                {result.matchedRule?.pattern}
+              </code>
+            )}
             <span class="badge badge-accent">{levels[result.level]}</span>
             {matched !== null && result.matchedRule?.require_dynamic_sig && (
               <span class="badge badge-warn">{simulator.badgeDynamicSig}</span>
@@ -131,7 +170,10 @@ export function RoutesShieldCard({
       </div>
       <div class="rules">
         <div class="rule-grid column-names">
-          <span>{copy.colRoutePattern}</span>
+          <div class="target-cell">
+            <span>{copy.colRoutePattern}</span>
+            <span>{copy.colRouteHost}</span>
+          </div>
           <span>
             {copy.colRouteTier}
             <HelpTip label={copy.colRouteTier} text={messages.help.routes.tier} />
@@ -156,20 +198,35 @@ export function RoutesShieldCard({
               data-match={index === matched}
               aria-current={index === matched ? "true" : undefined}
             >
-              <label class="pattern">
-                <span>{index + 1}</span>
+              <div class="target-cell">
+                <label class="pattern">
+                  <span>{index + 1}</span>
+                  <input
+                    class="mono"
+                    aria-label={copy.colRoutePattern}
+                    placeholder={copy.patternPlaceholder}
+                    value={rule.pattern}
+                    required
+                    pattern="/[^*]*\*?"
+                    title={ui.badPattern}
+                    spellcheck={false}
+                    onInput={(event) => update(index, { pattern: event.currentTarget.value })}
+                  />
+                </label>
                 <input
-                  class="mono"
-                  aria-label={copy.colRoutePattern}
-                  placeholder={copy.patternPlaceholder}
-                  value={rule.pattern}
-                  required
-                  pattern="/[^*]*\*?"
-                  title={ui.badPattern}
+                  class="mono host-filter"
+                  aria-label={copy.colRouteHost}
+                  placeholder={copy.hostPlaceholder}
+                  value={rule.host ?? ""}
+                  aria-invalid={rule.host && !isValidRouteHostPattern(rule.host) ? "true" : undefined}
+                  title={ui.badHostPattern}
                   spellcheck={false}
-                  onInput={(event) => update(index, { pattern: event.currentTarget.value })}
+                  onInput={(event) => {
+                    const raw = event.currentTarget.value;
+                    update(index, { host: raw.trim() ? raw : undefined });
+                  }}
                 />
-              </label>
+              </div>
               <select
                 aria-label={copy.colRouteTier}
                 value={rule.level}

@@ -47,7 +47,7 @@ To save, press **Ctrl+O** (the letter O), then **Enter** to confirm the filename
 
 Nginx keeps handling HTTPS and your certificate. You'll edit your site's configuration to send requests through SilkGate.
 
-This setup assumes Nginx and your app run on the same server. If Nginx runs in a container, use setup C. If Nginx serves static files directly or routes requests to several apps, [ForwardAuth](/docs/modes#forwardauth) lets you keep that routing in place.
+This setup assumes Nginx and your app run on the same server. If Nginx runs in a container, use setup C. Hosting several domains on this server? Connect your first domain below, then add the others under [`[[sites]]`](/docs/modes#multi-site) (or use [ForwardAuth](/docs/modes#forwardauth) if Nginx serves static files directly).
 
 ### A1. Find your site configuration and app port {#app-port}
 
@@ -268,7 +268,7 @@ If the site stops working after the reload, [restore the original configuration]
 
 ## B · Let SilkGate serve HTTPS {#https}
 
-Use this setup if your app is running, you don't have Nginx and port `443` is free. SilkGate will use your certificate to serve the site over HTTPS.
+Use this setup if your app is running, you don't have Nginx and port `443` is free. SilkGate will use your certificate to serve the site over HTTPS (and can serve [multiple domains and certificates](/docs/modes#multi-site) via `[[sites]]`).
 
 ### B1. Check your domain, ports and app
 

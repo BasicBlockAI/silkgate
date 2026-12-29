@@ -1,9 +1,12 @@
 //! Three-tier adaptive TLS/HTTP protocol fingerprint ($H_{\text{proto}}$) and cross-layer TLS contradiction detector.
 
+use std::borrow::Cow;
+
 use http::HeaderMap;
 use rustls::server::ClientHello;
 
 use crate::core::cookie::{CanonicalSubnet, ProtocolProfileHash};
+use crate::core::route_policy::normalize_request_host;
 
 /// Native TLS `ClientHello` characteristics captured before completing a standalone `Rustls` handshake.
 #[expect(
@@ -26,6 +29,8 @@ pub struct NativeTlsProfile {
     pub has_legacy_openssl_cipher: bool,
     /// `true` when client advertised `h2` in its TLS `ALPN` extension.
     pub offers_h2_alpn: bool,
+    /// Normalized lowercase TLS `ClientHello` SNI server name, if advertised (used for RFC 9110 `421` coalescing checks).
+    pub sni_server_name: Option<String>,
 }
 
 impl NativeTlsProfile {
@@ -84,6 +89,9 @@ impl NativeTlsProfile {
         let offers_h2_alpn = hello
             .alpn()
             .is_some_and(|mut protos| protos.any(|p| p == b"h2"));
+        let sni_server_name = hello
+            .server_name()
+            .and_then(|name| normalize_request_host(name).map(Cow::into_owned));
 
         Self {
             canonical_ciphers,
@@ -93,6 +101,7 @@ impl NativeTlsProfile {
             has_tls13_aes128_gcm,
             has_legacy_openssl_cipher,
             offers_h2_alpn,
+            sni_server_name,
         }
     }
 }

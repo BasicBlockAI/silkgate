@@ -5,7 +5,7 @@ use serde::Serialize;
 use super::api::AdminState;
 use crate::config::{
     BotsConfig, ChallengePageConfig, EventLogMode, GearboxConfig, GeoIpConfig, LoggingConfig,
-    ProtectionMode, RouteRule, SecurityConfig, SilkGateConfig,
+    ProtectionMode, RouteRule, SecurityConfig, SilkGateConfig, SiteConfig,
 };
 use crate::core::metrics::GatewayMetrics;
 use crate::proxy::bot_feeds::BotFeedsStatusView;
@@ -27,7 +27,35 @@ pub(super) struct AdminConfigView {
     diagnostics: TopologyDiagnosticsView,
     gearbox: GearboxConfig,
     logging: LoggingView,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sites: Vec<SiteView>,
     routes: Vec<RouteRule>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SiteView {
+    host: String,
+    target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preserve_host: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_sni: Option<String>,
+    has_custom_tls: bool,
+}
+
+impl From<&SiteConfig> for SiteView {
+    fn from(site: &SiteConfig) -> Self {
+        Self {
+            host: site.host.clone(),
+            target: site.target.clone(),
+            preserve_host: site.preserve_host,
+            target_host: site.target_host.clone(),
+            target_sni: site.target_sni.clone(),
+            has_custom_tls: site.tls_files().is_some(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -137,6 +165,7 @@ pub(super) fn build_config_view(config: &SilkGateConfig, state: &AdminState) -> 
         diagnostics: build_topology_diagnostics(config, &state.metrics),
         gearbox: config.gearbox,
         logging: LoggingView::from(&config.logging),
+        sites: config.sites.iter().map(SiteView::from).collect(),
         routes: config.routes.clone(),
     }
 }

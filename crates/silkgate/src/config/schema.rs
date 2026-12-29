@@ -19,6 +19,7 @@ use super::routes::default_routes;
 pub use super::routes::{ResolvedRoutePolicy, RouteGateLevel, RouteRule};
 pub use super::security::{IpRuleMode, ProtectionMode, SecurityConfig, parse_flexible_ip_net};
 pub use super::server::{ServerConfig, TlsConfig};
+pub use super::sites::{ResolvedUpstreamOrigin, SiteConfig};
 
 /// Errors produced when loading, parsing, validating, or persisting `SilkGate` configuration.
 #[derive(Debug, Error)]
@@ -213,6 +214,9 @@ pub struct SilkGateConfig {
     /// Opt-in non-blocking `JSONL` security and verification event stream settings (`event_log = "off"` by default).
     #[serde(default)]
     pub logging: LoggingConfig,
+    /// Optional multi-domain virtual-host origin and SNI TLS mappings (`[[sites]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<SiteConfig>,
     /// Ordered route protection rules evaluated first-match-wins.
     #[serde(default = "default_routes")]
     pub routes: Vec<RouteRule>,
@@ -238,6 +242,7 @@ impl SilkGateConfig {
             geoip: GeoIpConfig::default(),
             gearbox: GearboxConfig::default(),
             logging: LoggingConfig::default(),
+            sites: Vec::new(),
             routes: default_routes(),
         }
     }
@@ -333,12 +338,25 @@ impl SilkGateConfig {
         }
     }
 
-    /// Resolves the first matching [`ResolvedRoutePolicy`] for `request_path` (defaulting to [`GateLevel::Silent`]).
+    /// Resolves the first matching [`ResolvedRoutePolicy`] for `request_path` without a `Host` filter.
     #[must_use]
     pub fn match_route(&self, request_path: &str) -> ResolvedRoutePolicy {
+        self.match_route_for_host(None, request_path)
+    }
+
+    /// Resolves the first matching [`ResolvedRoutePolicy`] for `(raw_request_host, request_path)`
+    /// (defaulting to [`GateLevel::Silent`]).
+    #[must_use]
+    pub fn match_route_for_host(
+        &self,
+        raw_request_host: Option<&str>,
+        request_path: &str,
+    ) -> ResolvedRoutePolicy {
+        let normalized_host =
+            raw_request_host.and_then(crate::core::route_policy::normalize_request_host);
         let canonical = crate::core::bots::canonicalize_policy_path(request_path);
         for (index, rule) in self.routes.iter().enumerate() {
-            if rule.matches_canonical_path(&canonical) {
+            if rule.matches_host_and_canonical_path(normalized_host.as_deref(), &canonical) {
                 return ResolvedRoutePolicy {
                     route_index: u16::try_from(index).unwrap_or(u16::MAX - 1),
                     level: GateLevel::from(rule.level),
@@ -361,6 +379,17 @@ impl SilkGateConfig {
     #[must_use]
     pub fn resolve_route_level(&self, request_path: &str) -> GateLevel {
         self.match_route(request_path).level
+    }
+
+    /// Resolves the first matching [`GateLevel`] for `(raw_request_host, request_path)`.
+    #[must_use]
+    pub fn resolve_route_level_for_host(
+        &self,
+        raw_request_host: Option<&str>,
+        request_path: &str,
+    ) -> GateLevel {
+        self.match_route_for_host(raw_request_host, request_path)
+            .level
     }
 
     /// Returns `true` if `peer_ip` is loopback or falls within `server.trusted_proxies`.
