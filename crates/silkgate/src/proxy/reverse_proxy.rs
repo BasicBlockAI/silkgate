@@ -266,30 +266,36 @@ impl UpstreamClient {
             .map_err(|_| ())?,
         };
         let rebuilt = Arc::new(CachedTransport::build(desired_key, tls_config));
+        let mut selected = Arc::clone(&rebuilt);
 
-        let mut next_list: Vec<Arc<CachedTransport>> = self
-            .transports
-            .load()
-            .iter()
-            .filter(|item| {
-                item.key.reload_epoch == rebuilt.key.reload_epoch && item.key != rebuilt.key
-            })
-            .cloned()
-            .collect();
-        if next_list.len() >= MAX_CACHED_UPSTREAM_TRANSPORTS {
-            let shared_trust_check = rebuilt.key.clone();
-            if let Some(evict_pos) = next_list
-                .iter()
-                .position(|item| item.key.shares_trust_store(&shared_trust_check))
-            {
-                next_list.remove(evict_pos);
-            } else {
-                next_list.remove(0);
+        self.transports.rcu(|current_list| {
+            if let Some(existing) = current_list.iter().find(|item| item.key == rebuilt.key) {
+                selected = Arc::clone(existing);
+                return Arc::clone(current_list);
             }
-        }
-        next_list.push(Arc::clone(&rebuilt));
-        self.transports.store(Arc::new(next_list));
-        Ok(rebuilt)
+            selected = Arc::clone(&rebuilt);
+            let mut next_list: Vec<Arc<CachedTransport>> = current_list
+                .iter()
+                .filter(|item| {
+                    item.key.reload_epoch == rebuilt.key.reload_epoch && item.key != rebuilt.key
+                })
+                .cloned()
+                .collect();
+            if next_list.len() >= MAX_CACHED_UPSTREAM_TRANSPORTS {
+                let shared_trust_check = rebuilt.key.clone();
+                if let Some(evict_pos) = next_list
+                    .iter()
+                    .position(|item| item.key.shares_trust_store(&shared_trust_check))
+                {
+                    next_list.remove(evict_pos);
+                } else {
+                    next_list.remove(0);
+                }
+            }
+            next_list.push(Arc::clone(&rebuilt));
+            Arc::new(next_list)
+        });
+        Ok(selected)
     }
 }
 

@@ -494,6 +494,26 @@ level = \"silent\"
         "http://127.0.0.1:4111"
     );
 
+    // Subsequent Web Admin visual saves AND raw TOML edits succeed cleanly while keeping the deferred
+    // `0.0.0.0:9090` staged on disk for next restart and `127.0.0.1:8080` active in memory:
+    let after_ui_patch = commented_store.apply_admin_patch(&AdminConfigPatch {
+        upstream_target: Some(String::from("http://127.0.0.1:3222")),
+        ..AdminConfigPatch::default()
+    })?;
+    assert_eq!(after_ui_patch.server.bind, "127.0.0.1:8080");
+    assert_eq!(after_ui_patch.server.target, "http://127.0.0.1:3222");
+    let exported = commented_store.export_redacted_toml()?;
+    assert!(exported.contains("0.0.0.0:9090"));
+    let after_raw_apply = commented_store.apply_raw_toml(&exported.replace("3222", "3333"))?;
+    assert_eq!(after_raw_apply.server.bind, "127.0.0.1:8080");
+    assert_eq!(after_raw_apply.server.target, "http://127.0.0.1:3333");
+    assert!(
+        commented_store
+            .validate_raw_toml(&exported.replace("0.0.0.0:9090", "0.0.0.0:9999"))
+            .is_err(),
+        "mutating server.bind via HTTP raw TOML editor must still fail validation"
+    );
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

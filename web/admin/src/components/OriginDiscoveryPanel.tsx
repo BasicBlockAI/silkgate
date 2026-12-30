@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   adminApi,
   UnauthorizedError,
@@ -114,6 +114,7 @@ export function OriginDiscoveryPanel({
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState(false);
   const [report, setReport] = useState<OriginAgentDiscoveryReport | null>(null);
+  const scanGeneration = useRef(0);
 
   const actionLabels = {
     allow: copy.actionAllow,
@@ -138,11 +139,14 @@ export function OriginDiscoveryPanel({
   const draftTargetSignature = draftTarget ? JSON.stringify(draftTarget) : "";
 
   useEffect(() => {
+    scanGeneration.current += 1;
+    setScanning(false);
     setReport(null);
     setScanError(false);
-  }, [draftTargetSignature]);
+  }, [activeSelectedHost, draftTargetSignature]);
 
   async function handleScanOrigin() {
+    const requestGen = ++scanGeneration.current;
     setScanning(true);
     setScanError(false);
     try {
@@ -154,15 +158,21 @@ export function OriginDiscoveryPanel({
           : draftTarget
             ? await adminApi.discoverOrigin(token, undefined, draftTarget)
             : await adminApi.discoverOrigin(token);
-      setReport(result);
+      if (scanGeneration.current === requestGen) {
+        setReport(result);
+      }
     } catch (err) {
       if (err instanceof UnauthorizedError) {
         expired();
         return;
       }
-      setScanError(true);
+      if (scanGeneration.current === requestGen) {
+        setScanError(true);
+      }
     } finally {
-      setScanning(false);
+      if (scanGeneration.current === requestGen) {
+        setScanning(false);
+      }
     }
   }
 

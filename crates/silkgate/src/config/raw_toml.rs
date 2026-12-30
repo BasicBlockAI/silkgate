@@ -93,8 +93,13 @@ impl ConfigStore {
         preflight: impl FnOnce(&SilkGateConfig) -> Result<(), ConfigError>,
     ) -> Result<TomlValidationSummary, ConfigError> {
         let current = self.active.load_full();
-        let (_rendered, candidate) =
-            prepare_candidate_from_raw_toml(raw_toml, &current, self.honor_env_overrides)?;
+        let disk_baseline = self.load_disk_startup_baseline(&current);
+        let (_rendered, candidate) = prepare_candidate_from_raw_toml(
+            raw_toml,
+            &current,
+            &disk_baseline,
+            self.honor_env_overrides,
+        )?;
         preflight(&candidate)?;
         Ok(TomlValidationSummary::from(&candidate))
     }
@@ -152,8 +157,13 @@ impl ConfigStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let current = self.active.load_full();
-        let (rendered, candidate) =
-            prepare_candidate_from_raw_toml(raw_toml, &current, self.honor_env_overrides)?;
+        let disk_baseline = self.load_disk_startup_baseline(&current);
+        let (rendered, candidate) = prepare_candidate_from_raw_toml(
+            raw_toml,
+            &current,
+            &disk_baseline,
+            self.honor_env_overrides,
+        )?;
         let prepared = preflight(&candidate)?;
         let contains_secrets = candidate.contains_inline_secrets();
         let validated = Arc::new(candidate);
@@ -162,11 +172,24 @@ impl ConfigStore {
         commit(&validated, prepared);
         Ok(validated)
     }
+
+    fn load_disk_startup_baseline(&self, current: &Arc<SilkGateConfig>) -> Arc<SilkGateConfig> {
+        let Some(path) = &self.backing_path else {
+            return Arc::clone(current);
+        };
+        let loaded = if self.honor_env_overrides {
+            SilkGateConfig::from_file_with_env(path)
+        } else {
+            SilkGateConfig::from_file(path)
+        };
+        loaded.map_or_else(|_| Arc::clone(current), Arc::new)
+    }
 }
 
 fn prepare_candidate_from_raw_toml(
     raw_toml: &str,
     current: &SilkGateConfig,
+    startup_baseline: &SilkGateConfig,
     honor_env_overrides: bool,
 ) -> Result<(Zeroizing<String>, SilkGateConfig), ConfigError> {
     let mut document: DocumentMut = raw_toml.parse()?;
@@ -178,7 +201,8 @@ fn prepare_candidate_from_raw_toml(
     if honor_env_overrides {
         candidate.apply_env_overrides();
     }
-    ensure_http_hot_reload_safe(current, &candidate)?;
+    ensure_http_hot_reload_safe(startup_baseline, &candidate)?;
+    let _ = preserve_bound_startup_fields(current, &mut candidate);
     candidate.validate()?;
     candidate.rebuild_compiled_indexes();
     Ok((rendered, candidate))

@@ -333,7 +333,7 @@ impl ConfigStore {
         if self.honor_env_overrides {
             parsed.apply_env_overrides();
         }
-        super::raw_toml::ensure_http_hot_reload_safe(&current, &parsed)?;
+        let _ = super::raw_toml::preserve_bound_startup_fields(&current, &mut parsed);
         parsed.validate()?;
         parsed.rebuild_compiled_indexes();
         let prepared = preflight(&parsed)?;

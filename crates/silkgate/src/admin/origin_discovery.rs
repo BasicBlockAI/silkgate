@@ -207,11 +207,20 @@ pub(super) async fn handle_post_discover_origin(
     };
 
     let origin = if let Some(draft) = &scope.draft_override {
+        let is_default_scope = scope.scanned_host.is_none();
         crate::config::ResolvedUpstreamOrigin {
             target: &draft.target,
             preserve_host: draft.preserve_host.unwrap_or(config.server.preserve_host),
-            target_host: draft.target_host.as_deref(),
-            target_sni: draft.target_sni.as_deref(),
+            target_host: draft.target_host.as_deref().or_else(|| {
+                is_default_scope
+                    .then_some(config.server.target_host.as_deref())
+                    .flatten()
+            }),
+            target_sni: draft.target_sni.as_deref().or_else(|| {
+                is_default_scope
+                    .then_some(config.server.target_sni.as_deref())
+                    .flatten()
+            }),
             target_ca_cert_file: config.server.target_ca_cert_file.as_deref(),
             target_insecure_skip_verify: config.server.target_insecure_skip_verify,
         }

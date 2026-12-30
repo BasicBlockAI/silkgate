@@ -287,7 +287,7 @@ impl GatewayMetrics {
                 continue;
             }
             self.routes.insert(
-                truncate_str(&item.path, 96),
+                truncate_str(&item.path, 256),
                 RouteAtomicStats {
                     hits: AtomicU64::new(item.hits),
                     total_latency_us: AtomicU64::new(item.total_latency_us),
@@ -334,7 +334,7 @@ impl GatewayMetrics {
                 as_org: truncate_str(&record.as_org, 48),
                 country: truncate_str(&record.country, 4),
                 is_datacenter: record.is_datacenter,
-                host: truncate_str(&record.host, 128),
+                host: truncate_str(&record.host, 255),
                 method: truncate_str(&record.method, 12),
                 path: truncate_str(&record.path, 160),
                 user_agent: truncate_str(&record.user_agent, 160),
