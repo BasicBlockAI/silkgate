@@ -75,7 +75,7 @@ GET /api/search?q=rust    200
   - **办公室或学校共用一个公网 IP**：每个通过验证的浏览器会话单独计数，只有触发限流的会话会收到 `HTTP 429`，共用这个公网 IP 的其他人不受影响。
   - **手机从 Wi-Fi 切到 5G**：通行 Cookie 绑定的是客户端的 TLS 特征，切换网络后即使 IP 地址变了，原来的会话仍然有效。
   - **复制 Cookie 或重放请求**：把浏览器里的 Cookie 复制到 `curl` 或 Python 脚本里，如果 TLS 特征不匹配，网关就会拒绝请求；关键接口只要在前端加一行代码引入 `1.98 KiB` 的签名 SDK，就能给每个请求签名，由网关负责验签和拦截重放请求，后端不用改代码。
-- **一个可执行文件就能管单站或多域名站点**：完全用 Rust 编写（`Tokio + Rustls + Hyper 1.x`），支持按域名转发多个后端（`[[sites]]`）、直连 TLS 1.3 多证书 SNI 匹配、分域名路由限流，并内置中英文 Web 控制台。现有的 DNS 和 CDN 都可以继续用，也不需要 Redis 或 PostgreSQL。
+- **一个可执行文件就能保护多个网站**：用 `[[sites]]` 把各个域名转给对应的后端，也能给不同域名单独设置防护规则。SilkGate 支持 TLS 1.3，会通过 SNI 选择对应域名的证书。程序完全用 Rust 编写，使用 Tokio、Rustls 和 Hyper 1.x，内置中英文 Web 控制台。现有的 DNS 和 CDN 可以继续用，也不需要 Redis 或 PostgreSQL。
 
 ---
 
@@ -107,7 +107,7 @@ docker logs silkgate   # 查看 Web 控制台的访问路径和初始密码
 
 - **Docker Compose + Nginx**：把 Compose 文件里 Nginx 服务使用的镜像从 `nginx:*` 换成 `ghcr.io/basicblockai/silkgate-nginx:latest`（[Compose 示例](./deploy/compose.nginx.yaml)），原来的 `nginx.conf`、证书和端口都不用改。
 - **Nginx、Caddy 或 Traefik 直接运行在宿主机上**：运行 `silkgate init --nginx`（或 `--caddy` / `--traefik`）生成旁路鉴权所需的配置片段。
-- **一台服务器跑多个域名**：在 `[[sites]]` 里按域名分发到不同后端端口（直连 `443` 时可填各自证书），或在 `[[routes]]` 规则上加 `host = "chat.example.com"` 按域名单独限流（[多域名接入说明](https://silkgate.io/zh/docs/modes#multi-site)）。
+- **一台服务器跑多个域名**：在 `[[sites]]` 里填好各域名对应的后端。由 SilkGate 直接提供 HTTPS 时，还能给各站点填写证书。某条防护规则只想用于一个域名，就在对应的 `[[routes]]` 里加上 `host = "chat.example.com"`。具体步骤见[多域名接入说明](https://silkgate.io/zh/docs/modes#multi-site)。
 
 > [!IMPORTANT]
 > 发送支付回调（Webhook）的服务、原生 App 和健康检查程序都无法完成浏览器验证。切换到拦截模式（`enforce`）前，请在 Web 控制台打开「**实时日志 → 放行路径**」，把对应的路径设为免验。如果后端同样运行在 Docker Compose 网络内、需要让 SilkGate 直接监听 `443` 端口并配置 HTTPS 证书，或需要让 Nginx 转发 TLS 请求头，请参考 **[5 分钟安装与接入指南](https://silkgate.io/zh/docs/)**。

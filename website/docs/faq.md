@@ -92,8 +92,26 @@ For the standalone container use `docker exec silkgate silkgate admin info --con
 - For images and scripts check the exact path and `exempt_static_assets`. A specific rule can override the usual exemption.
 - A standard cross-origin `OPTIONS` preflight passes automatically. Your app must still return the right permissions. Check the actual request separately.
 
-## 10. Multiple domains: editing `[[sites]]`, sharing passes across subdomains, or HTTP 421 {#multi-site}
+## 10. Multiple domains {#multi-site}
 
-- **Why does Policy Studio reject changes to `[[sites]]`?** Upstream addresses (`[server].target` and `[[sites]]`) and certificate paths are locked against browser edits so a stolen admin session can't redirect traffic to internal services. Edit `/etc/silkgate/silkgate.toml` over SSH, then run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`. Per-domain `[[routes]]` rules (**Domain (optional)**) can be edited directly in the Web Console.
-- **Visitors verified on `www.example.com` get checked again on `api.example.com`.** Pass cookies apply only to the exact host by default. Set `cookie_domain = "example.com"` under `[security]` when you trust all subdomains under `example.com` (unrelated domains hosted on the same SilkGate instance still get host-only cookies automatically). Keep `require_dynamic_sig = false` on cross-origin subdomain calls, or proxy `/api/*` under the main domain to use `/__silkgate/sdk.js`.
-- **Why did a request get `HTTP 421 Misdirected Request`?** Browsers sometimes reuse one HTTP/2 connection across domains that share an IP or wildcard certificate. On direct HTTPS (`:443`), if the requested `Host` maps to a different TLS certificate (or has a missing/invalid `Host`), SilkGate returns standard `421 Misdirected Request` so the browser automatically opens a fresh TLS connection for that domain. When testing with `curl`, make sure `-H 'Host: ...'` matches the domain in the URL.
+### Why can't I edit sites in the Web Console?
+
+The console cannot change `[[sites]]`, `[server].target` or certificate paths. This prevents someone with a stolen admin session from redirecting requests to internal services.
+
+Edit `/etc/silkgate/silkgate.toml` on the server. Run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` to check and apply it.
+
+You can still edit `[[routes]]` rules in the console. Use **Domain (optional)** to limit a rule to one domain.
+
+### Why does api.example.com ask for verification after www.example.com?
+
+Pass cookies apply only to the current host by default. If you trust every subdomain under `example.com`, set `cookie_domain = "example.com"` under `[security]`. Other domains served by the same SilkGate instance keep separate cookies.
+
+For browser calls from `www.example.com` to `api.example.com`, also configure credentials and CORS as shown in the [API guide](/docs/api-shield). Keep `require_dynamic_sig = false` on these calls. To use SDK signatures, proxy `/api/*` through the page's own domain.
+
+### Why do I see HTTP 421 Misdirected Request?
+
+A browser may reuse an HTTP/2 connection for another domain when the connection is eligible for reuse. If SilkGate handles HTTPS directly and the requested domain is configured for a different certificate, it returns `421 Misdirected Request`. The browser can open a separate TLS connection and retry.
+
+In a multi-domain setup, a missing or invalid request host can also cause `421`. Opening a new connection does not repair an invalid host.
+
+When testing with `curl`, keep the domain in the URL and any `Host` override consistent. To connect to a specific IP, use `--resolve`, as shown in the [HTTPS test](/docs/#https-multi-site).

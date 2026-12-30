@@ -24,7 +24,20 @@ For SMS, also keep limits per phone number and account in your app. A browser se
 
 ## 2. Add the signing script only if needed
 
-The SDK is a small script that adds `X-Silkgate-Sig` to browser `fetch` and `XMLHttpRequest` calls on the **same origin**. This means the scheme, host and port match the page. A page at `https://example.com` can use `/api/chat`. Calls to `https://api.example.com`, server-side Next.js requests, ordinary form submissions and native `EventSource` connections don't get this header. (If your frontend at `https://www.example.com` calls `https://api.example.com`, set `cookie_domain = "example.com"` under `[security]` with `credentials: "include"` to share the pass cookie and `session_rpm` quota across both subdomains, or proxy `/api/*` under the main domain if you also want per-request `X-Silkgate-Sig` signing.)
+The SDK adds `X-Silkgate-Sig` to browser `fetch` and `XMLHttpRequest` calls on the **same origin**. The protocol, domain and port must match the page. A page at `https://example.com` can call `/api/chat`.
+
+Calls to `https://api.example.com` do not get this signature. Neither do server-side Next.js requests, ordinary form submissions or native `EventSource` connections.
+
+If your page is at `https://www.example.com` and your API is at `https://api.example.com`, you can share the pass cookie:
+
+1. Check that you trust every subdomain under `example.com`.
+2. Set `cookie_domain = "example.com"` under `[security]`.
+3. Add `credentials: "include"` to the browser's `fetch` call. For `XMLHttpRequest`, set `withCredentials = true`.
+4. Have the API return `Access-Control-Allow-Origin: https://www.example.com` and `Access-Control-Allow-Credentials: true`.
+
+Sharing the cookie keeps the same session. Requests share a `session_rpm` quota only when they match the same rule on the same SilkGate instance. Separate rules have separate quotas.
+
+Keep `require_dynamic_sig = false` for these cross-origin calls. To require signatures, proxy `/api/*` through the page's own domain and call those same-origin URLs.
 
 ### HTML or Vite with Vue or React
 

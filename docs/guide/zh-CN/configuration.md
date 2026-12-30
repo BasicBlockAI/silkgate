@@ -4,7 +4,7 @@
 
 第一次使用请先看[安装与 5 分钟上手步骤](overview.md)。本页汇总[开启正式防护前的放行核对](#exemptions)以及 [systemd](#systemd)、[同机 Nginx](#nginx)、[直接监听 443](#https) 和 [Docker](#docker) 部署命令。
 
-**`silkgate.toml` 全字段参数字典与五套常用业务路由模板**（个人博客、AI 流式聊天、登录结账与支付回调、网页与 App/小程序共用域名、多域名同机托管）统一维护在仓库内的 [`website/zh/docs/configuration.md`](../../../website/zh/docs/configuration.md) 及带注释的示例配置 [`deploy/silkgate.example.toml`](../../../deploy/silkgate.example.toml) 中，避免多处重复维护。
+完整字段说明和五套示例见[配置参考](../../../website/zh/docs/configuration.md)。示例包括博客、AI 聊天、登录与支付回调、网页与 App，以及多个域名。[初始配置文件](../../../deploy/silkgate.example.toml)里也有注释可供查看。
 
 <a id="exemptions"></a>
 
@@ -38,13 +38,13 @@ sudo systemctl enable --now silkgate
 sudo journalctl -u silkgate -n 30 --no-pager
 ```
 
-在 Web 控制台点保存后无需重启即可立即生效；在服务器上手动改完配置文件（包括增删 `[[sites]]` 多域名后端）或续期证书后，执行以下命令不断连热重载：
+在控制台保存后，修改会立即生效。在服务器上改了配置、增删站点或换好续期证书后，执行下面的命令。检查通过后，程序会重新读取配置，已有连接不会断开：
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate
 ```
 
-修改 `bind` 监听地址或把纯 HTTP 监听首次切换为 HTTPS 后，则执行 `sudo systemctl restart silkgate`。
+修改 `bind`，或把 HTTP 改为 HTTPS 后，执行 `sudo systemctl restart silkgate`。
 
 <a id="nginx"></a>
 
@@ -87,7 +87,11 @@ location / {
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-同一台服务器托管多个域名时，既可以让各站点的 Nginx `server` 都转给 `http://127.0.0.1:8080` 并用 `[[sites]]` 按域名分发到不同后端端口，也可以执行 `silkgate init --nginx`（或 `--caddy` / `--traefik`）保留原代理的转发并在 `[[routes]]` 中通过 `host = "chat.example.com"` 按域名设置防护规则（详见 [`website/zh/docs/modes.md`](../../../website/zh/docs/modes.md)）。
+有多个域名时，可以让各站点的 Nginx `server` 都转给 `http://127.0.0.1:8080`，再用 `[[sites]]` 填好各域名对应的后端。
+
+想保留 Nginx 原来的转发规则，就运行 `silkgate init --nginx`，生成 ForwardAuth 示例。使用 Caddy 或 Traefik 时，分别运行 `silkgate init --caddy` 或 `silkgate init --traefik`。后台的随机路径也要单独转给 SilkGate。
+
+两种接法都可以给 `[[routes]]` 加 `host = "chat.example.com"`，让规则只用于这个域名。具体步骤见[多域名接入说明](../../../website/zh/docs/modes.md#multi-site)。
 
 <a id="https"></a>
 
@@ -114,7 +118,11 @@ cert_file = "/etc/silkgate/fullchain.pem"
 key_file = "/etc/silkgate/privkey.pem"
 ```
 
-接着[预检并启动服务](#systemd)。若要在 `443` 端口直接托管多个域名和不同证书，在 `[[sites]]` 中为对应域名填写 `cert_file` 与 `key_file` 即可按 TLS SNI 自动切换证书。每次证书续期后重复上面的复制命令，再执行 `sudo systemctl reload silkgate`。
+接着[检查配置并启动服务](#systemd)。
+
+还要接入其他 HTTPS 域名时，在 `[[sites]]` 里填上它的 `host` 和 `target`。需要单独的证书，就一起填好 `cert_file` 和 `key_file`。SilkGate 会通过 SNI 选择对应证书。
+
+每次证书续期后，重新执行这个域名的复制命令，再运行 `sudo systemctl reload silkgate`。
 
 <a id="docker"></a>
 

@@ -56,13 +56,17 @@ SilkGate handles HTTPS directly. [Install your certificate and key](/docs/#https
 
 ## Multiple domains on one server {#multi-site}
 
-One SilkGate process can protect and route several domains at once. Pick the pattern that matches how your server handles HTTPS and routing today:
+One SilkGate service can protect several domains. Choose a setup based on which program handles HTTPS and sends requests to your apps:
 
-| Server setup | Where domains are routed | What to put in `silkgate.toml` |
+| Current setup | How requests reach the app | What to configure |
 | --- | --- | --- |
-| **Nginx or Caddy in front** (including 1Panel / aaPanel) | Each site's `proxy_pass` points to `http://127.0.0.1:8080` (keeping `Host $http_host`) | One `[[sites]]` block per domain (`host` + `target`); optional `host` on `[[routes]]` |
-| **Direct HTTPS on `:443`** (no Nginx) | SilkGate terminates HTTPS and forwards each domain to its backend | Default cert in `[tls]` (or first site), plus `cert_file` and `key_file` in each `[[sites]]` block |
-| **ForwardAuth or `silkgate-nginx`** | Nginx / Caddy / Traefik keeps serving static folders and routing backends | Leave `[[sites]]` empty; add `host = "chat.example.com"` on `[[routes]]` rules for specific domains |
+| **Nginx or Caddy handles HTTPS** | Forward each site to `http://127.0.0.1:8080` and keep the visitor's `Host`. | Add `[[sites]]` entries with `host` and `target`. Add `host` to any `[[routes]]` rule that should apply to selected domains. |
+| **SilkGate handles HTTPS on port `443`** | SilkGate chooses the certificate and sends the request to the domain's backend. | Set the default certificate in `[tls]`. Add `cert_file` and `key_file` to sites that need their own certificate. |
+| **ForwardAuth or `silkgate-nginx`** | Nginx, Caddy or Traefik keeps serving files and choosing backends. | Leave out `[[sites]]`. Add `host = "chat.example.com"` to protection rules for that domain. |
+
+The first setup also works with proxy sites managed through 1Panel or aaPanel. In Nginx, keep `proxy_set_header Host $http_host;` as shown in the [quickstart](/docs/#whole-site).
+
+For direct HTTPS, `[tls]` is optional if a site already has certificate files. If `[tls]` is unset, SilkGate uses the first `[[sites]]` entry with both files as its default certificate.
 
 ```toml
 [[sites]]
@@ -84,8 +88,9 @@ pattern = "/*"
 level = "silent"
 ```
 
-- **How domains match:** Exact domains (`"chat.example.com"`) match before wildcards (`"*.example.com"`, longest suffix wins). Any domain without a matching `[[sites]]` block falls back to `[server].target`. On direct `:443`, wildcard certificates follow standard X.509 single-label rules (`*.example.com` covers `chat.example.com`, not `a.b.example.com` or bare `example.com`), and cross-certificate HTTP/2 connection reuse returns `HTTP 421` so browsers open a separate TLS connection automatically.
-- **Sharing one pass across your own subdomains:** By default, pass cookies apply only to the exact host (`www.example.com` and `chat.example.com` verify separately). If you trust all subdomains under `example.com` and want one check to cover `www.example.com` and `api.example.com`, set `cookie_domain = "example.com"` under `[security]`:
+- **Choosing a backend:** An exact domain such as `"chat.example.com"` takes priority over a wildcard. If several wildcards match, the one with the longest suffix wins. If no `[[sites]]` entry matches, SilkGate uses `[server].target`. Protection rules in `[[routes]]` still run from top to bottom and stop at the first match.
+- **Choosing a certificate:** For direct HTTPS, a wildcard certificate for `*.example.com` covers `chat.example.com`. It does not cover `a.b.example.com` or `example.com`. If a request arrives on a TLS connection configured for a different certificate, SilkGate returns `HTTP 421`. The browser can retry using a separate connection.
+- **Sharing verification across subdomains:** By default, `www.example.com` and `chat.example.com` each need their own pass. To share a pass with `api.example.com`, set `cookie_domain = "example.com"` under `[security]`. Do this only if you trust every subdomain under `example.com`. Edit your existing `[security]` section:
 
 ```toml
 [security]
@@ -93,8 +98,8 @@ protection_mode = "observe"
 cookie_domain = "example.com"
 ```
 
-Leave `cookie_domain` unset for untrusted tenant subdomains. Unrelated domains hosted on the same SilkGate instance (such as `other-site.org`) still receive host-only cookies automatically.
-- **Applying `[[sites]]` changes:** Edit `/etc/silkgate/silkgate.toml` on the server, then run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`. Per-domain `[[routes]]` rules can be edited directly in the Web Console.
+Leave `cookie_domain` unset if any subdomain belongs to an untrusted user or service. Other domains served by the same SilkGate instance keep separate cookies. For example, `other-site.org` does not share the `example.com` cookie.
+- **Applying site changes:** Edit `/etc/silkgate/silkgate.toml` on the server. Run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` to check and reload it. Existing connections stay open. You can edit `[[routes]]` rules, including their `host` fields, in the Web Console.
 
 ## Keep multiple backends with ForwardAuth {#forwardauth}
 
@@ -108,10 +113,11 @@ silkgate init --caddy
 silkgate init --traefik
 ```
 
-1. Adapt the example’s domain, ports and app addresses. Keep the generated verification routes, including `/__silkgate/`, separate from the pages being checked. Keep the generated host headers (`X-Original-Host $host;` in Nginx, or `X-Forwarded-Host` with `Forwarded` stripped in Caddy and Traefik)—when domain-scoped `[[routes]]` are active, SilkGate rejects missing or conflicting host headers rather than guessing.
-2. Route the [secret console path](/docs/#partial) directly to SilkGate, or use the SSH tunnel.
-3. Preserve `Set-Cookie` on the way back to the browser. Caddy's `forward_auth` copies headers to the app. Use a full reverse proxy chain if you need automatic pass renewal with Caddy.
-4. Test and reload the proxy. Open both a page and an API through it, then check the [console](/docs/onboarding).
+1. Replace the example's domain, ports and app addresses. Keep `/__silkgate/` and the other generated verification routes separate from protected pages.
+2. Keep the generated host headers. Nginx sends the visitor's domain with `proxy_set_header X-Original-Host $host;`. Caddy and Traefik send `X-Forwarded-Host` and remove `Forwarded`. Rules with `host` need this domain to match correctly. Missing required host information or conflicting host headers cause a `403`.
+3. Route the [secret console path](/docs/#partial) directly to SilkGate, or use the SSH tunnel.
+4. Preserve `Set-Cookie` on the way back to the browser. Caddy's `forward_auth` copies headers to the app. Use a full reverse proxy chain if you need automatic pass renewal with Caddy.
+5. Test and reload the proxy. Open both a page and an API through it, then check the [console](/docs/onboarding).
 
 ## Cloudflare, Alibaba Cloud or Tencent Cloud CDN {#cdn}
 

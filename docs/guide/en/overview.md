@@ -216,9 +216,9 @@ Look for `test is successful`. Once the reload completes without errors, open yo
 
 If the check fails, fix the file and line shown in the error. Reopen the file with `sudo nano "$site"` so you don't overwrite the backup.
 
-### 6. Hosting a second domain on this server?
+### 6. Add another domain
 
-Skip this if you only run one site. To add another domain (such as `chat.example.com` on port `8000`), append a `[[sites]]` block in `/etc/silkgate/silkgate.toml`:
+Skip this if you only run one site. Suppose the second site is `chat.example.com` and its backend listens on port `8000`. Add this `[[sites]]` block at the end of `/etc/silkgate/silkgate.toml`:
 
 ```toml
 [[sites]]
@@ -226,7 +226,10 @@ host = "chat.example.com"
 target = "http://127.0.0.1:8000"
 ```
 
-Run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`, verify locally with `curl -i -H 'Host: chat.example.com' http://127.0.0.1:8080/`, and then update that second domain's Nginx `location /` to forward to `http://127.0.0.1:8080` with the same headers as in step 4.
+1. Check and reload SilkGate with `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`.
+2. Run `curl -i -H 'Host: chat.example.com' http://127.0.0.1:8080/` on the server. Check that you get the second app's usual response.
+3. Back up the second site's Nginx configuration. Follow step 4 to point its `location /` to `http://127.0.0.1:8080` and include the same headers.
+4. Run `sudo nginx -t && sudo systemctl reload nginx`, then open the second site in your browser.
 
 **Setup A is complete.** [Sign in and check your traffic](#login).
 
@@ -314,7 +317,9 @@ curl -i --resolve example.com:443:127.0.0.1 https://example.com/
 
 Check that you get your site's usual response.
 
-After each certificate renewal, repeat the two certificate copy commands above and run `sudo systemctl reload silkgate`. To serve additional domains and certificates on port `443`, copy each domain's certificate and key into `/etc/silkgate/` and add a `[[sites]]` block with `host`, `target`, `cert_file` and `key_file` (see [multi-domain setups](../../../website/docs/modes.md#multi-site)).
+After each certificate renewal, repeat the two copy commands for that domain and run `sudo systemctl reload silkgate`.
+
+To add another HTTPS domain, prepare its certificate and private key, then copy both into `/etc/silkgate/` with the permissions shown above. Add a `[[sites]]` entry with `host`, `target`, `cert_file` and `key_file`. Follow the [second-domain HTTPS steps](../../../website/docs/index.md#https-multi-site) to check, reload and test it.
 
 **Setup B is complete.** [Sign in and check your traffic](#login).
 
@@ -621,8 +626,8 @@ Once you see the version number, configure and start the service using your chos
 | Find the console address | `sudo -u silkgate silkgate admin info --config /etc/silkgate/silkgate.toml` |
 | Reset the console password | `sudo -u silkgate silkgate admin reset-password --config /etc/silkgate/silkgate.toml` |
 | Download the IP database | `sudo -u silkgate silkgate geoip update --config /etc/silkgate/silkgate.toml` |
-| Reload after changing rules, `[[sites]]`, renewed certificates or password resets | `sudo systemctl reload silkgate` |
-| Restart after changing `bind` or enabling HTTPS for the first time | `sudo systemctl restart silkgate` |
+| Reload after editing rules or `[[sites]]`, replacing certificates, or resetting the password | `sudo systemctl reload silkgate` |
+| Restart after changing `bind` or switching from HTTP to HTTPS | `sudo systemctl restart silkgate` |
 
 Environment variables override the corresponding settings in the configuration file.
 

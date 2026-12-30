@@ -21,9 +21,13 @@ In this mode a log entry saying a request *would* get `403` is a prediction. You
 
 ## 3. Exempt known paths and download GeoIP
 
-Open **Live Inspector → Observed**, search for a path you recognize, such as `/api/webhook/stripe`, and expand the row. Click **Exempt path**. This immediately puts that exact path first. A different callback needs its own rule. When multiple domains are configured (`[[sites]]` or domain-scoped `[[routes]]`), each event displays its domain and **Exempt path** scopes the new exemption to that domain automatically so other sites on the server stay protected (malformed requests without a valid `Host` omit the 1-click button; leave **Domain (optional)** blank in **Policy Studio → Route rules** if a rule should cover every domain).
+Open **Live Inspector → Observed**, search for a path you recognize, such as `/api/webhook/stripe`, and expand the row. Click **Exempt path**. This puts an exact-path rule first. A different callback needs its own rule.
 
-For a whole family of callbacks, use **Policy Studio → Route rules**. Add the following rules above `/api/*` and `/*` only if these are your real paths. Keep your app's login and signature checks.
+If you use `[[sites]]` or set `host` on a route, check the domain shown in the event. **Exempt path** limits the new rule to that domain.
+
+If the request has no valid domain, the button is hidden. To create a rule for every domain, open **Policy Studio → Route rules** and leave **Domain (optional)** blank.
+
+For a whole family of callbacks, use **Policy Studio → Route rules**. Add the following rules above `/api/*` and `/*` only if these are your real paths. Keep your app's login and signature checks. The example below applies to all domains. To limit a rule to one domain, add its `host` field.
 
 ```toml
 [[routes]]
@@ -39,7 +43,11 @@ pattern = "/healthz"
 level = "exempt"
 ```
 
-Try `/api/webhook/stripe` and `/api/chat` in **Route simulator** (or include a domain, such as `chat.example.com/api/chat`, to check both the matching rule and its `[[sites]]` backend). The first should be exempt and the second should still be protected. Don't exempt every observed row. A browser's first page visit is supposed to appear here too. [If both clients share a URL, split the paths first.](/docs/configuration#shared-api)
+Try `/api/webhook/stripe` and `/api/chat` in **Route simulator**. The first should be exempt and the second should still be protected. For rules with `host`, include the domain in both test addresses, such as `chat.example.com/api/chat`.
+
+The simulator checks protection rules. To check which backend receives the request, follow the [local test in A6](/docs/#nginx-multi-site).
+
+Don't exempt every observed row. A browser's first page visit is supposed to appear here too. [If both clients share a URL, split the paths first.](/docs/configuration#shared-api)
 
 Save any edits. In **Overview**, click **Download GeoIP DB** in the top notice if it appears. It adds country and network labels for new traffic. [See how cloud networks affect checks.](/docs/bots-and-geoip)
 
@@ -60,4 +68,8 @@ The **Observed** filter shows predictions. Clear it to see actual checks after s
 | Failed | The browser sent a result that didn't pass. | Expand the row and check the reason. |
 | Abandoned (Unverified · Blocked) | No result arrived in time. The visitor may have closed the tab. | Look for a pattern before blocking anyone. |
 
-For text edits, open **Policy Studio → silkgate.toml**, click **Validate**, then **Apply & hot-reload**. It edits the same file as the visual builder (upstream `[[sites]]` and `[server].target` addresses stay read-only in the browser; edit `/etc/silkgate/silkgate.toml` over SSH and run `sudo systemctl reload silkgate` when adding a new domain backend). [Browse five route recipes](/docs/configuration).
+For text edits, open **Policy Studio → silkgate.toml**, click **Validate**, then **Apply & hot-reload**. It edits the same file as the visual builder.
+
+You cannot change `[[sites]]` or `[server].target` in the browser. To add a domain's backend, edit `/etc/silkgate/silkgate.toml` on the server. Run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` to check and apply the change.
+
+[Browse five route recipes](/docs/configuration).

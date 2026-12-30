@@ -92,8 +92,26 @@ sudo systemctl reload silkgate
 - 图片或脚本加载失败，检查完整路径和 `exempt_static_assets`，更具体的路由可以覆盖默认的静态资源放行。
 - 标准的跨域 `OPTIONS` 预检会自动放行，跨域权限仍由后端返回。预检成功后，还要单独检查真正的接口请求。
 
-## 10. 多域名常见问题：改不了 `[[sites]]`、子域名重复验证、或遇到 HTTP 421 {#multi-site}
+## 10. 多个域名怎么配置和排查？ {#multi-site}
 
-- **为什么在控制台的 `silkgate.toml` 编辑器里改不了 `[[sites]]`？** 为防止后台会话泄露后被改成内网探测地址，上游地址（`[server].target` 与 `[[sites]]`）和证书路径禁止通过网页修改。请通过 SSH 编辑 `/etc/silkgate/silkgate.toml`，再执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` 不断连生效。分域名的 `[[routes]]` 规则（**限定域名（选填）**）仍可直接在控制台增删改。
-- **访客在 `www.example.com` 通过验证后，调 `api.example.com` 又被拦下？** 通行 Cookie 默认只对当前域名生效。确认 `example.com` 下的子域名都是自有可信服务后，在 `[security]` 下设置 `cookie_domain = "example.com"` 即可共用一次验证（同一台 SilkGate 上托管的其他无关主域名仍保持各自独立）。跨子域请求请关闭 `require_dynamic_sig`，或把 `/api/*` 反代到主域名同源后再开启 `sdk.js` 签名。
-- **为什么看到 `HTTP 421 Misdirected Request`？** 多个域名共用同一 IP 或泛域名证书时，浏览器可能会在已有 HTTP/2 连接上直接发另一个域名的请求。SilkGate 直连监听 `:443` 时，一旦发现请求的 `Host` 对应另一张证书（或 `Host` 缺失、格式非法），会按标准返回 `421 Misdirected Request`，让浏览器自动为该域名单独建立新 TLS 连接。用 `curl` 调试时，确认 `-H 'Host: ...'` 与访问网址中的域名一致即可。
+### 为什么在控制台改不了站点？
+
+控制台不能修改 `[[sites]]`、`[server].target` 和证书路径。这样即使后台账号被盗，也不能从网页把请求改发到内网服务。
+
+请在服务器上编辑 `/etc/silkgate/silkgate.toml`。执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查通过后会重新读取。
+
+`[[routes]]` 仍可以在控制台修改。某条规则只想用于一个域名，就填上「**限定域名（选填）**」。
+
+### www.example.com 验证过了，为什么 api.example.com 还要验证？
+
+通行 Cookie 默认只对当前域名生效。如果确认 `example.com` 下的所有子域名都可信，可以在 `[security]` 里填 `cookie_domain = "example.com"`。同一个 SilkGate 服务上的其他域名仍使用各自的 Cookie。
+
+网页从 `www.example.com` 调用 `api.example.com` 时，还要按[接口指南](/zh/docs/api-shield)设置 Cookie 发送方式和跨域权限。这些请求保留 `require_dynamic_sig = false`。需要 SDK 签名时，把 `/api/*` 转发到网页所在的域名下。
+
+### 为什么看到 HTTP 421 Misdirected Request？
+
+条件允许时，浏览器可能用同一条 HTTP/2 连接访问另一个域名。由 SilkGate 直接提供 HTTPS 时，如果新域名配置的是另一张证书，就会返回 `421 Misdirected Request`。浏览器可以为这个域名单独建新连接，再次请求。
+
+配置多个域名后，请求没有提供有效域名，也可能收到 `421`。这种情况需要修正请求里的域名，重新连接本身不能解决。
+
+用 `curl` 测试时，访问网址中的域名要与手动设置的 `Host` 一致。需要连接指定 IP 时，按 [HTTPS 测试示例](/zh/docs/#https-multi-site)使用 `--resolve`。

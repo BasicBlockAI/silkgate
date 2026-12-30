@@ -12,11 +12,15 @@
 | `silent` 无感验证 | 新访客打开页面时自动检查，必要时再请他点一下。 | 文章、首页、网页接口 |
 | `checkbox` 点击验证 | 还没通过这一档验证的访客需要点一下。 | 登录页、结账页 |
 
-只匹配登录页就写 `pattern = "/login"`。`/api/mobile/*` 包含 `/api/mobile` 本身以及 `/api/mobile/orders` 等下级路径。多域名场景下可加 `host = "chat.example.com"`（或 `"*.example.com"`）让规则只对指定域名生效，不写 `host` 则对全部域名生效。没有命中任何规则的路径按 `silent` 处理。
+只匹配登录页就写 `pattern = "/login"`。`/api/mobile/*` 包含 `/api/mobile` 本身，以及 `/api/mobile/orders` 等下级路径。
+
+规则只想用于一个域名，就加 `host = "chat.example.com"`。想匹配子域名，可以填 `host = "*.example.com"`。不写 `host`，规则就对所有域名生效。没有命中规则的请求按 `silent` 处理。
 
 ## 五套可以直接改的模板
 
-**选一套**改现有文件的路由部分，其他配置段和原来需要的白名单都保留。换成自己网站的实际路径，删掉重复项，最后只留一条 `/*`。用**路径匹配测试**试一个应该命中的地址，再试一个不该命中的地址（多域名可直接填 `chat.example.com/api/chat`）。
+**选一套**改现有文件的路由部分，其他配置段和原来需要的白名单都保留。换成自己网站的实际路径，删掉重复项，最后只留一条 `/*`。
+
+用**路径匹配测试**试一个应该命中的地址，再试一个不该命中的地址。规则里填了 `host` 时，测试地址也要带上域名，例如 `chat.example.com/api/chat`。
 
 ### 1. 个人博客或文档站
 
@@ -99,7 +103,11 @@ level = "silent"
 
 ### 5. 一台服务器托管多个域名 {#multi-site}
 
-一个 SilkGate 进程可以用 `[[sites]]` 按域名（或 `*.example.com` 通配符）转发到不同后端，也能在 `[[routes]]` 里用 `host` 给某个域名单独设白名单和限额。下面只放行 `chat.example.com` 上的回调并对它的 `/api/chat` 限流每分钟 30 次，`blog.example.com` 会跳过这两条专属规则直接命中最后的 `/*`。在服务器上修改 `[[sites]]` 后执行 `sudo systemctl reload silkgate`（`SIGHUP`）即可不断连生效。
+用 `[[sites]]` 指定各域名的后端。某条防护规则只想用于指定域名，就在 `[[routes]]` 里加 `host`。两处都能填写完整域名，也支持 `*.example.com` 这样的通配符。
+
+下面只放行 `chat.example.com` 的回调。访问它的 `/api/chat` 时，每个会话每分钟最多请求 30 次。`blog.example.com` 会跳过这两条规则，使用最后的 `/*`。
+
+在服务器上改完 `[[sites]]` 后，执行 `sudo systemctl reload silkgate`。这会发送 `SIGHUP`，让程序重新读取配置，已有连接不会断开。
 
 ```toml
 [[sites]]
@@ -150,20 +158,26 @@ level = "silent"
 
 `[tls]` 下的 `cert_file` 和 `key_file` 默认都没填。[直接提供 HTTPS](/zh/docs/#https) 时证书和私钥要一起填。Nginx 管证书时保留注释即可。
 
-### `[[sites]]` · 多域名转发与分站点证书
+### `[[sites]]` · 域名、后端和证书
 
-只有一个后端（或使用 [ForwardAuth](/zh/docs/modes#forwardauth) 仍由 Nginx / Caddy / Traefik 分发后端）时无需配置 `[[sites]]`。由 SilkGate 转发多个站点时，每个域名加一段 `[[sites]]`：
+只有一个后端时，不用配 `[[sites]]`。使用 [ForwardAuth](/zh/docs/modes#forwardauth)，仍由 Nginx、Caddy 或 Traefik 选择后端时，也不用配。
+
+由 SilkGate 选择后端时，为需要指定后端的域名各加一段 `[[sites]]`：
 
 | 字段 | 用途 |
 | --- | --- |
-| `host` | 精确域名（如 `"chat.example.com"`）或通配符（如 `"*.example.com"`），不要带 `https://`、端口号或路径。精确域名优先于通配符（后缀更长的优先），未命中的域名走 `[server].target`。 |
-| `target` | 该域名对应的后端地址（`http://...`、`https://...` 或 `unix:///run/app.sock`）。 |
-| `preserve_host` | 可选（`true` 或 `false`），省略时继承 `[server].preserve_host`。 |
-| `target_host` | 可选，发给该站点后端的 `Host` 请求头（优先于 `preserve_host`）。 |
-| `target_sni` | 可选，连接 `https://` 后端时指定的 TLS 服务名（例如通过内网 IP 连接 HTTPS 上游时使用）。 |
-| `cert_file`、`key_file` | 可选，[直连监听 `:443`](/zh/docs/#https-multi-site) 时该域名的 PEM 证书链与私钥。两项须同时填写或同时省略，按访客握手的 TLS SNI 自动切换，支持 `SIGHUP` 无损热加载。 |
+| `host` | 填 `"chat.example.com"` 这样的域名，也可以填 `"*.example.com"`。不要带协议、端口号或路径。 |
+| `target` | 这个域名对应的后端地址。支持 `http://`、`https://`，也支持 `unix:///run/app.sock` 这样的本地套接字。 |
+| `preserve_host` | 可选。`true` 表示保留访客请求中的 `Host`。不填就使用 `[server].preserve_host`。 |
+| `target_host` | 可选。指定发给这个后端的 `Host`，优先于 `preserve_host`。 |
+| `target_sni` | 可选。连接 HTTPS 后端时使用的 TLS 服务名。通过 IP 或内网主机名连接，但需要使用另一个服务名时填写。 |
+| `cert_file`、`key_file` | 可选。[由 SilkGate 提供 HTTPS](/zh/docs/#https-multi-site) 时，填写这个站点的 PEM 证书链和私钥路径。两项一起填，或都不填。 |
 
-为防止后台会话泄露后被改成内网探测地址，`[[sites]]` 的后端地址和证书路径在浏览器控制台里只读展示。修改时请登录服务器编辑 `/etc/silkgate/silkgate.toml`，再执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` 即可不断连生效。
+`[[sites]]` 先匹配完整域名，再匹配通配符。多个通配符都匹配时，选后缀最长的一个。没有匹配项时，转给 `[server].target`。
+
+由 SilkGate 提供 HTTPS 时，程序通过 SNI 选择对应的证书。更换证书文件或修改路径后，发送 `SIGHUP` 就能重新读取。
+
+控制台不能修改 `[[sites]]`。这样即使后台账号被盗，也不能从网页把请求改发到内网服务。新增、删除或修改站点，请在服务器上编辑 `/etc/silkgate/silkgate.toml`。执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查通过后会重新读取配置。已有连接不会断开。
 
 ### `[admin]` · Web 控制台
 
@@ -229,4 +243,8 @@ level = "silent"
 
 ### `[[routes]]` · 路由的可选项
 
-每条规则要有 `pattern` 和 `level`。可选填 `host`（如 `"chat.example.com"` 或 `"*.example.com"`）让该规则只对指定域名生效，省略则对所有域名生效。`silent` 和 `checkbox` 可用 `session_rpm` 限制每个会话每分钟命中这条规则的请求数，范围 1–100000，不填就不限。`require_dynamic_sig` 默认是 `false`。`exempt` 规则不加 `session_rpm` 和 `require_dynamic_sig`。
+每条规则都要有 `pattern` 和 `level`。
+
+只用于一个域名时，加上 `host = "chat.example.com"`。匹配子域名可以填 `"*.example.com"`。不写 `host` 就对所有域名生效。
+
+`silent` 和 `checkbox` 可以用 `session_rpm` 限制每个会话每分钟命中这条规则的次数。范围是 1–100000，不填就不限。`require_dynamic_sig` 默认是 `false`。`exempt` 规则不要加 `session_rpm` 和 `require_dynamic_sig`。

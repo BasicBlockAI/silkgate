@@ -98,12 +98,12 @@ export const help = {
         max_file_size_mb: "单个文件大小上限为 1–100 MB，默认 10 MB。请为当前文件和备份预留两倍空间。",
       },
       "[[sites]]": {
-        host: '精确域名（如 "blog.example.com"）或通配符（如 "*.example.com"），不带协议与端口。',
-        target: '该域名对应的后端源站（如 "http://127.0.0.1:4000"、"https://..." 或 "unix:///..."）。',
-        "cert_file, key_file": "直连 HTTPS 模式下的分站点 PEM 证书与私钥路径（按 SNI 自动匹配，选填）。",
+        host: '填 "blog.example.com" 或 "*.example.com"。不要带协议、端口号或路径。',
+        target: "这个域名对应的后端地址。支持 http://、https:// 和 unix:///run/app.sock 这样的本地套接字。",
+        "cert_file, key_file": "由 SilkGate 提供 HTTPS 时，填写这个站点的 PEM 证书链和私钥路径。两项一起填，或都不填。程序通过 SNI 选择证书。",
       },
       "[[routes]]": {
-        host: '可选的域名过滤（如 "chat.example.com" 或 "*.example.com"），省略则对全部域名生效。',
+        host: '只用于指定域名时，填 "chat.example.com" 或 "*.example.com"。不填就对所有域名生效。',
         pattern: '首条匹配生效。将 "/login*" 放在 "/*" 之前。',
         level: '"silent" 无感验证，"checkbox" 点击验证，"exempt" 直接放行。直接放行时省略以下两项。',
         session_rpm: "单会话每分钟 1–100000 次，省略则不限。",

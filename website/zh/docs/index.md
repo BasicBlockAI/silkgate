@@ -47,7 +47,9 @@ sudo apt update && sudo apt install -y curl nano less
 
 Nginx 继续负责 HTTPS 和证书。我们只改当前网站的配置，让它把请求交给 SilkGate。
 
-下面假设 Nginx 和网站后端都运行在这台服务器上。如果 Nginx 在容器里，请选路线 C。同一台服务器上有多个域名时，先按下文跑通第一个域名，再按 [A6 步骤](#nginx-multi-site)把其余域名接进来即可（若 Nginx 还直接托管本地静态目录，也可以选 [ForwardAuth](/zh/docs/modes#forwardauth)）。
+下面假设 Nginx 和网站后端都运行在这台服务器上。如果 Nginx 在容器里，请选路线 C。
+
+有多个域名时，先按下文接好第一个，再按 [A6 步骤](#nginx-multi-site)接入其他域名。如果 Nginx 直接提供静态文件，或把不同路径转给不同后端，可以用 [ForwardAuth](/zh/docs/modes#forwardauth)保留原来的规则。
 
 ### A1. 找到网站配置和后端端口 {#app-port}
 
@@ -268,13 +270,15 @@ sudo nginx -t && sudo systemctl reload nginx
 
 如果重载后网站打不开，立即按[回退步骤](#rollback)恢复。
 
-### A6. 这台服务器上还有第 2、第 3 个域名怎么接？ {#nginx-multi-site}
+### A6. 接入第二个域名 {#nginx-multi-site}
 
 **服务器上只有一个网站的话，跳过这一小节。**
 
-一个 SilkGate 服务可以同时接管这台机器上所有的 Nginx `server` 站点（用宝塔面板或 1Panel 建的多个反代站点也一样），按访问域名分发到各自的后端端口。假设 `example.com` 跑在 `3000` 端口（已经填在 `[server].target`），第二个站点 `chat.example.com` 跑在 `8000` 端口：
+多个 Nginx 站点可以把请求交给同一个 SilkGate 服务。用宝塔或 1Panel 配好的反代站点也可以这样接。
 
-1. 打开 `/etc/silkgate/silkgate.toml`，为新增的每个域名加一段 `[[sites]]`（没写进 `[[sites]]` 的域名默认走 `[server].target`）：
+下面假设 `example.com` 的后端在 `3000` 端口，已经填进 `[server].target`。第二个站点是 `chat.example.com`，后端在 `8000` 端口。
+
+1. 打开 `/etc/silkgate/silkgate.toml`，按下面的例子添加第二个域名。没有匹配到 `[[sites]]` 的域名，仍转给 `[server].target`。
 
 ```toml
 [[sites]]
@@ -282,7 +286,7 @@ host = "chat.example.com"
 target = "http://127.0.0.1:8000"
 ```
 
-2. 检查配置、不断连重载 SilkGate，先在服务器上试通第二个域名，暂时别动它的 Nginx 配置：
+2. 在服务器上逐条执行下面的命令。配置检查通过后，再重新读取配置并测试第二个域名。看到第二个后端的正常响应后，才继续修改 Nginx。
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
@@ -290,15 +294,17 @@ sudo systemctl reload silkgate
 curl -i -H 'Host: chat.example.com' http://127.0.0.1:8080/
 ```
 
-3. 看到第二个站点的正常响应后，备份第二个站点的 Nginx 配置文件，把它的 `location /` 也按 [A4 步骤](#whole-site)改成指向同一个 `http://127.0.0.1:8080`，再执行 `sudo nginx -t && sudo systemctl reload nginx`。
+3. 备份第二个站点的 Nginx 配置。按 [A4 步骤](#whole-site)修改它的 `location /`，转给 `http://127.0.0.1:8080`，请求头也照样填上。执行 `sudo nginx -t && sudo systemctl reload nginx`，再用浏览器打开第二个网站。
 
-后续想单独给某个域名设会话限流或放行路径，在控制台路由表的**限定域名**（选填）里填上该域名即可（或在 `[[routes]]` 下写 `host = "chat.example.com"`）。如果某个站点由 Nginx 直接读取本地静态目录而不是转发端口，见[多域名选型与 ForwardAuth](/zh/docs/modes#multi-site)。
+想给某个域名单独限流或放行路径，就在控制台规则的「**限定域名（选填）**」里填上它。直接改配置文件时，在对应的 `[[routes]]` 里加上 `host = "chat.example.com"`。
+
+如果某个网站由 Nginx 直接提供静态文件，请看 [ForwardAuth 接入步骤](/zh/docs/modes#forwardauth)。
 
 **路线 A 到这里就装好了。** [登录 Web 控制台，验证网站流量](#login)。
 
 ## 路线 B · 让 SilkGate 直接提供 HTTPS {#https}
 
-适合没有 Nginx、后端已经在运行、`443` 端口空闲的服务器。SilkGate 直接使用你的域名证书，访客通过 HTTPS 访问网站（多个域名和证书也可按 [B5 步骤](#https-multi-site)通过 `[[sites]]` 自动匹配）。
+适合没有 Nginx、后端已经在运行、`443` 端口空闲的服务器。SilkGate 使用你的域名证书，通过 HTTPS 提供网站内容。还有其他域名和证书时，再按 [B5 步骤](#https-multi-site)添加。
 
 ### B1. 确认域名、端口和后端
 
@@ -414,13 +420,15 @@ sudo systemctl reload silkgate
 可以把这三条命令放进 Certbot 的续期成功脚本（deploy hook），以后自动更新。
 :::
 
-### B5. 在 443 端口同时托管第 2 个域名和证书 {#https-multi-site}
+### B5. 添加第二个 HTTPS 域名 {#https-multi-site}
 
 **只托管一个域名的话，跳过这一小节。**
 
-SilkGate 支持在 `443` 端口按浏览器的 TLS SNI 自动切换证书，并把不同域名转给各自的后端端口：
+浏览器建立 HTTPS 连接时，会通过 SNI 告诉 SilkGate 要访问哪个域名。SilkGate 据此选择证书，再把请求转给对应的后端。
 
-1. 把第二个域名的证书和私钥也复制一份到 `/etc/silkgate/`，赋权给 `silkgate` 账号：
+先按 B1、B2 为新域名设置解析并准备证书。下面以 `chat.example.com` 为例，它的后端在 `8000` 端口。
+
+1. 把新域名的证书和私钥复制到 `/etc/silkgate/`。下面的命令会让 `silkgate` 账号能够读取文件，并限制私钥的读取权限：
 
 ```bash
 sudo install -o silkgate -g silkgate -m 0644 \
@@ -439,13 +447,15 @@ cert_file = "/etc/silkgate/chat-fullchain.pem"
 key_file = "/etc/silkgate/chat-privkey.pem"
 ```
 
-3. 检查配置、不断连热重载 SilkGate，然后在本机测试新域名的证书和后端响应：
+3. 在服务器上逐条执行下面的命令。配置检查通过后，再让 SilkGate 重新读取配置，然后测试新域名：
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
 sudo systemctl reload silkgate
 curl -i --resolve chat.example.com:443:127.0.0.1 https://chat.example.com/
 ```
+
+确认没有证书报错，并能看到新后端的正常响应。这个域名的证书续期后，也要重新执行对应的两条复制命令，再让 SilkGate 重新读取。
 
 **路线 B 到这里就装好了。** [登录 Web 控制台，验证网站流量](#login)。
 
@@ -657,7 +667,7 @@ https://example.com/k9m2p4x8q1w5n3r64t/
 
 换成自己的域名和随机路径，末尾的 `/` 别漏。输入日志里的用户名和密码登录。
 
-控制台和网站共用 HTTPS 端口，不需要额外开放后台端口。托管多个域名时，把 `Secret Path` 接在其中任意一个域名后面，打开的都是同一个总控制台。
+控制台和网站共用 HTTPS 端口，不需要额外开放后台端口。同一个 SilkGate 服务下的多个域名，共用一个控制台。把 `Secret Path` 接在已将后台路径转给 SilkGate 的域名后面，就能打开。
 
 ### 还没有域名，想先在电脑上试试
 
@@ -855,8 +865,8 @@ sudo -u silkgate silkgate admin info --config /etc/silkgate/silkgate.toml
 | 查看运行状态 | `sudo systemctl status silkgate` |
 | 查看最近 50 行日志 | `sudo journalctl -u silkgate -n 50 --no-pager` |
 | 持续查看日志，按 Ctrl+C 退出 | `sudo journalctl -u silkgate -f` |
-| 手动修改规则、`[[sites]]`、续期证书或重置密码后重新加载 | `sudo systemctl reload silkgate` |
-| 修改 `bind` 监听地址或首次开启 HTTPS 后重启 | `sudo systemctl restart silkgate` |
+| 修改规则或 `[[sites]]`、更换证书、重置密码后重新读取 | `sudo systemctl reload silkgate` |
+| 修改 `bind` 或从 HTTP 改为 HTTPS 后重启 | `sudo systemctl restart silkgate` |
 | 停止服务 | `sudo systemctl stop silkgate` |
 
 ## 环境变量速查表

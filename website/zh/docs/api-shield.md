@@ -24,7 +24,20 @@ session_rpm = 30
 
 ## 2. 需要每次验签时，再给网页加脚本
 
-SDK 是一小段脚本，会给浏览器里的**同源** `fetch` 和 `XMLHttpRequest` 请求加上 `X-Silkgate-Sig`。同源指协议、主机名和端口都相同。比如在 `https://example.com` 上直接调 `/api/chat` 就可以。发给 `https://api.example.com` 的请求、Next.js 服务端请求、普通表单和原生 `EventSource` 连接都不会自动带上这个头。（如果前端在 `https://www.example.com`、接口在独立的 `https://api.example.com`，可在 `[security]` 下设置 `cookie_domain = "example.com"` 并让前端 `fetch` 带上 `credentials: "include"` 来共用通行 Cookie 和 `session_rpm` 限额；若还想启用每次请求的 `X-Silkgate-Sig` 签名，则将 `/api/*` 反代到主域名下保持同源。）
+SDK 会给浏览器里的**同源** `fetch` 和 `XMLHttpRequest` 请求加上 `X-Silkgate-Sig`。同源指协议、域名和端口都相同。比如在 `https://example.com` 上调用 `/api/chat`。
+
+发给 `https://api.example.com` 的请求不会带这个签名。Next.js 服务端请求、普通表单和原生 `EventSource` 连接也不会带。
+
+如果网页在 `https://www.example.com`，接口在 `https://api.example.com`，可以让它们共用通行 Cookie：
+
+1. 先确认 `example.com` 下的所有子域名都可信。
+2. 在 `[security]` 里填 `cookie_domain = "example.com"`。
+3. 给浏览器的 `fetch` 加上 `credentials: "include"`。使用 `XMLHttpRequest` 时，设置 `withCredentials = true`。
+4. 让接口返回 `Access-Control-Allow-Origin: https://www.example.com` 和 `Access-Control-Allow-Credentials: true`。
+
+共用 Cookie 后，请求会使用同一个会话。只有在同一个 SilkGate 服务里命中同一条规则，才会共用 `session_rpm` 额度。不同规则仍分别计数。
+
+这些跨域请求要保留 `require_dynamic_sig = false`。如果需要签名，就把 `/api/*` 转发到网页所在的域名下，让前端调用同源地址。
 
 ### 普通 HTML、Vite 的 Vue 或 React 项目
 

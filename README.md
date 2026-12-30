@@ -75,7 +75,7 @@ The first request is typical of scanners looking for exposed files and directori
   - **Users sharing a public IP:** Each verified browser session has its own quota. Only the session that exceeds its limit receives `HTTP 429`; other users on the same office or campus network are unaffected.
   - **Switching from Wi-Fi to cellular:** Pass cookies bind to the client's TLS handshake characteristics, so the session stays valid even when the client's IP address changes.
   - **Copied cookies and replayed requests:** If someone copies a browser cookie into `curl` or a Python script, SilkGate rejects the request when the TLS profile doesn't match. Adding the `1.98 KiB` signing SDK to your frontend enables per-request signatures and replay protection without any backend code changes.
-- **Deploy a single binary for one site or many:** Written entirely in Rust (`Tokio + Rustls + Hyper 1.x`) with TLS 1.3 SNI multi-certificate termination, virtual-host upstream routing (`[[sites]]`), per-domain route policies, and a bilingual Web Console built in. Keep your existing DNS and CDN, with no Redis or PostgreSQL required.
+- **Run one site or several with a single binary:** Use `[[sites]]` to send each domain to its backend. SilkGate supports TLS 1.3 and uses SNI to choose each domain's certificate. You can also set protection rules for individual domains. Written entirely in Rust with Tokio, Rustls and Hyper 1.x, it includes an English and Chinese Web Console. Keep your existing DNS and CDN. No Redis or PostgreSQL is needed.
 
 ---
 
@@ -107,7 +107,7 @@ docker logs silkgate   # show the Web Console URL and initial password
 
 - **Docker Compose + Nginx:** Replace the `nginx:*` image in your Compose file with `ghcr.io/basicblockai/silkgate-nginx:latest` ([Compose example](./deploy/compose.nginx.yaml)). Keep your existing `nginx.conf`, certificates, and port mappings.
 - **Nginx, Caddy, or Traefik running on the host:** Run `silkgate init --nginx` (or `--caddy` / `--traefik`) to generate a ForwardAuth configuration snippet.
-- **Multiple domains on one server:** Map each domain to its own backend under `[[sites]]` (with optional per-domain certificates on `:443`) or add `host = "chat.example.com"` on `[[routes]]` rules ([multi-domain guide](https://silkgate.io/docs/modes#multi-site)).
+- **Multiple domains on one server:** Use `[[sites]]` to map domains to backends. If SilkGate serves HTTPS directly on port `443`, you can also give each site its own certificate. To apply a protection rule to one domain, add `host = "chat.example.com"` to that `[[routes]]` entry. Follow the [multi-domain guide](https://silkgate.io/docs/modes#multi-site).
 
 > [!IMPORTANT]
 > Payment webhook senders, native mobile apps, and health check clients can't complete browser verification. Before switching from `observe` to `enforce`, exempt the corresponding paths in the Web Console under **Live Inspector → Exempt path**. For containerized Compose origins, serving HTTPS directly on port `443`, or forwarding TLS headers from Nginx, see the **[5-Minute Deployment Guide](https://silkgate.io/docs/)**.

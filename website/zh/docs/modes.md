@@ -56,13 +56,17 @@ SilkGate 自己接收 HTTPS 请求。[配好证书和私钥](/zh/docs/#https)后
 
 ## 一台服务器跑多个域名 {#multi-site}
 
-一个 SilkGate 进程可以同时保护和转发多个域名。按服务器上现有的 HTTPS 和转发方式选一种：
+一个 SilkGate 服务可以保护多个域名。先看现在由谁处理 HTTPS、把请求转给后端，再选下面的接法：
 
-| 服务器现状 | 域名由谁分发 | `silkgate.toml` 里配什么 |
+| 现在怎么运行 | 请求怎么到后端 | 需要配置什么 |
 | --- | --- | --- |
-| **前面有 Nginx 或 Caddy**（含宝塔面板、1Panel） | 各站点的 `proxy_pass` 都指向 `http://127.0.0.1:8080`（保留 `Host $http_host`） | 每个域名加一段 `[[sites]]`（填 `host` 和 `target`）；需要分站点限流时在 `[[routes]]` 加 `host` |
-| **没有 Nginx，直接监听 `:443`** | SilkGate 直接终止 HTTPS，再按域名转给不同后端 | `[tls]`（或第一个站点）填默认证书，各 `[[sites]]` 填各自的 `cert_file` 和 `key_file` |
-| **ForwardAuth 旁路或 `silkgate-nginx` 镜像** | 仍由 Nginx / Caddy / Traefik 托管静态目录和分发后端 | 不用配 `[[sites]]`；只需在针对特定域名的 `[[routes]]` 规则里加 `host = "chat.example.com"` |
+| **Nginx 或 Caddy 负责 HTTPS** | 各站点都转给 `http://127.0.0.1:8080`，并保留访客请求中的 `Host`。 | 在 `[[sites]]` 里填 `host` 和 `target`。规则只用于指定域名时，再给 `[[routes]]` 加 `host`。 |
+| **SilkGate 在 `443` 端口提供 HTTPS** | SilkGate 选择证书，再把请求转给对应的后端。 | 在 `[tls]` 里填默认证书。某个站点需要其他证书时，在它的 `[[sites]]` 里填 `cert_file` 和 `key_file`。 |
+| **ForwardAuth 或 `silkgate-nginx`** | Nginx、Caddy 或 Traefik 照常提供文件、选择后端。 | 不用配 `[[sites]]`。规则只用于某个域名时，加上 `host = "chat.example.com"`。 |
+
+宝塔或 1Panel 管理的反代站点，也可以用第一种接法。使用 Nginx 时，按[安装示例](/zh/docs/#whole-site)保留 `proxy_set_header Host $http_host;`。
+
+由 SilkGate 提供 HTTPS 时，如果站点里已经填了证书，也可以不填 `[tls]`。这时程序会找到第一组同时填有证书和私钥的 `[[sites]]`，把它用作默认证书。
 
 ```toml
 [[sites]]
@@ -84,8 +88,9 @@ pattern = "/*"
 level = "silent"
 ```
 
-- **域名匹配顺序**：精确域名（`"chat.example.com"`）优先于通配符（`"*.example.com"`，后缀更长的优先）；未命中任何 `[[sites]]` 的域名默认走 `[server].target`。直连 `:443` 使用泛域名证书时遵循标准单层匹配规则（`*.example.com` 覆盖 `chat.example.com`，不覆盖 `a.b.example.com` 或根域名 `example.com`），跨证书复用 HTTP/2 连接会收到 `HTTP 421`，浏览器会自动改建新连接。
-- **多个子域名共用一次验证**：默认通行 Cookie 只对当前域名生效（`www.example.com` 和 `chat.example.com` 各自独立）。如果 `example.com` 下的子域名都是你自己的可信服务，想让访客在 `www.example.com` 通过验证后调 `api.example.com` 不用再验一次，可在 `[security]` 下设置 `cookie_domain = "example.com"`：
+- **请求转给哪个后端**：先找 `"chat.example.com"` 这样的完整域名，再找通配符。多个通配符都匹配时，选后缀最长的一个。没有匹配的 `[[sites]]` 时，转给 `[server].target`。`[[routes]]` 仍按从上往下的顺序匹配，命中第一条就停。
+- **HTTPS 用哪张证书**：`*.example.com` 的证书可以用于 `chat.example.com`，不能用于 `a.b.example.com` 或 `example.com`。如果请求对应的证书与当前 TLS 连接不同，SilkGate 会返回 `HTTP 421`。浏览器可以为这个域名单独建新连接，再次请求。
+- **让子域名共用验证结果**：默认情况下，`www.example.com` 和 `chat.example.com` 要分别验证。想让 `api.example.com` 也使用同一份凭证，可以在 `[security]` 里填 `cookie_domain = "example.com"`。只有确认这个域名下的所有子域名都可信时，才这样设置。修改原有的 `[security]` 配置段：
 
 ```toml
 [security]
@@ -93,8 +98,8 @@ protection_mode = "observe"
 cookie_domain = "example.com"
 ```
 
-如果有不受信任的子域名，保持 `cookie_domain` 不填即可。同一台 SilkGate 上托管的其他无关主域名（如 `other-site.org`）仍会自动下发仅限自身域名的 Cookie。
-- **修改 `[[sites]]` 后怎么生效**：在服务器上编辑 `/etc/silkgate/silkgate.toml`，再执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` 即可不断连生效。按域名划分的 `[[routes]]` 规则则可直接在 Web 控制台里增删改。
+如果有子域名交给不可信的用户或服务使用，就不要填 `cookie_domain`。同一个 SilkGate 服务上的其他域名仍使用各自的 Cookie。例如，`other-site.org` 不会共用 `example.com` 的凭证。
+- **修改站点后怎么生效**：在服务器上编辑 `/etc/silkgate/silkgate.toml`。执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查通过后会重新读取配置。已有连接不会断开。`[[routes]]` 的规则和 `host` 可以直接在控制台修改。
 
 ## 已有多个后端，用 ForwardAuth 保留原来的转发规则 {#forwardauth}
 
@@ -108,10 +113,11 @@ silkgate init --caddy
 silkgate init --traefik
 ```
 
-1. 替换示例中的域名、端口和后端地址。保留生成的 `/__silkgate/` 等验证路径，别让验证请求本身再走一次验证。保留示例里的域名请求头（Nginx 的 `X-Original-Host $host;`，或 Caddy / Traefik 清理 `Forwarded` 后写入的 `X-Forwarded-Host`）——配置了分域名 `[[routes]]` 时，缺少域名或请求头不一致会被直接拒绝，不会降级猜测。
-2. 把[随机后台路径](/zh/docs/#partial)单独转给 SilkGate，或通过 SSH 隧道登录。
-3. 确保浏览器能收到续期用的 `Set-Cookie`。Caddy 的 `forward_auth` 把响应头复制给后端。需要自动续期时，建议让 Caddy 直接反代到 SilkGate。
-4. 检查并重载代理。访问一个页面、调用一次接口，再看[控制台](/zh/docs/onboarding)。
+1. 替换示例中的域名、端口和后端地址。保留生成的 `/__silkgate/` 等验证路径，别让验证请求再走一次验证。
+2. 保留生成的域名请求头。Nginx 用 `proxy_set_header X-Original-Host $host;` 传递访客访问的域名。Caddy 和 Traefik 使用 `X-Forwarded-Host`，并移除 `Forwarded`。规则里填了 `host` 时，需要靠这些信息匹配域名。缺少必要的域名信息，或相关请求头互相冲突时，会返回 `403`。
+3. 把[随机后台路径](/zh/docs/#partial)单独转给 SilkGate，或通过 SSH 隧道登录。
+4. 确保浏览器能收到续期用的 `Set-Cookie`。Caddy 的 `forward_auth` 把响应头复制给后端。需要自动续期时，建议让 Caddy 直接反代到 SilkGate。
+5. 检查并重载代理。访问一个页面、调用一次接口，再看[控制台](/zh/docs/onboarding)。
 
 ## 套了 Cloudflare、阿里云或腾讯云 CDN {#cdn}
 

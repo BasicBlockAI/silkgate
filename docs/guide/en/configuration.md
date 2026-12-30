@@ -4,7 +4,7 @@ English | [简体中文](../zh-CN/configuration.md)
 
 New here? [Install and check the gateway first](overview.md). This guide covers [pre-Enforce exemptions](#exemptions), [systemd](#systemd), [Nginx](#nginx), [direct HTTPS](#https) and [Docker](#docker).
 
-For the **single authoritative `silkgate.toml` field-by-field reference and five route templates** (personal blog, streaming AI chat, login/checkout with webhooks, web + mobile app sharing a domain, and multi-domain virtual hosts), see [`website/docs/configuration.md`](../../../website/docs/configuration.md) and the commented starter template [`deploy/silkgate.example.toml`](../../../deploy/silkgate.example.toml).
+See the [configuration reference](../../../website/docs/configuration.md) for every `silkgate.toml` field and five examples: blogs, AI chat, login and payment callbacks, web and mobile clients, and multiple domains. The [starter configuration](../../../deploy/silkgate.example.toml) includes comments explaining the settings.
 
 <a id="exemptions"></a>
 
@@ -38,13 +38,13 @@ sudo systemctl enable --now silkgate
 sudo journalctl -u silkgate -n 30 --no-pager
 ```
 
-Console edits apply immediately without restarting. After manual edits on disk (including adding `[[sites]]` virtual hosts) or certificate renewals, validate and reload without dropping open connections:
+Changes saved in the Web Console apply immediately. After editing the file on the server, changing `[[sites]]` or replacing renewed certificates, run the command below. It checks the configuration and reloads it without closing existing connections:
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate
 ```
 
-Changing `bind` or enabling HTTPS on a previously plain-HTTP listener requires `sudo systemctl restart silkgate`.
+If you change `bind` or switch the listener from HTTP to HTTPS, run `sudo systemctl restart silkgate`.
 
 <a id="nginx"></a>
 
@@ -87,7 +87,11 @@ If your site also uses WebSockets, define `map $http_upgrade $connection_upgrade
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-If one server hosts multiple domains, you can either map each domain to its backend under `[[sites]]` (while pointing each Nginx `server` block to `http://127.0.0.1:8080`) or keep Nginx's upstream routing with `silkgate init --nginx` (`--caddy` / `--traefik`) and scope per-domain rules via `[[routes]] host = "chat.example.com"` (see [`website/docs/modes.md`](../../../website/docs/modes.md)).
+For several domains, point each site's Nginx `server` block at `http://127.0.0.1:8080`. Then use `[[sites]]` to map each domain to its backend.
+
+To keep Nginx choosing the backends, generate a ForwardAuth example with `silkgate init --nginx`. For Caddy or Traefik, use `silkgate init --caddy` or `silkgate init --traefik`. Forward the secret console path to SilkGate too.
+
+In either setup, add `host = "chat.example.com"` to a `[[routes]]` entry when the rule should apply only to that domain. See the [deployment guide](../../../website/docs/modes.md#multi-site).
 
 <a id="https"></a>
 
@@ -114,7 +118,11 @@ cert_file = "/etc/silkgate/fullchain.pem"
 key_file = "/etc/silkgate/privkey.pem"
 ```
 
-Then [validate and start the service](#systemd). To serve multiple domains on `:443` with separate certificates, add `cert_file` and `key_file` inside `[[sites]]` entries (selected automatically via TLS SNI). After each certificate renewal, repeat the `install` commands and run `sudo systemctl reload silkgate`.
+Then [validate and start the service](#systemd).
+
+To add another HTTPS domain, create a `[[sites]]` entry with its `host` and `target`. Add `cert_file` and `key_file` if it needs a separate certificate. SilkGate uses SNI to select the certificate.
+
+After each certificate renewal, repeat the copy commands for that domain and run `sudo systemctl reload silkgate`.
 
 <a id="docker"></a>
 
