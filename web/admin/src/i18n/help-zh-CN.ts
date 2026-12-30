@@ -57,7 +57,7 @@ export const help = {
     loggingExcludeStatic: "在全量请求模式下跳过正常放行的图片、JS、CSS 与字体请求，让日志聚焦在页面与接口调用。",
     loggingRedactQuery: "落盘前自动将 URL 参数中的 token、key、secret、password、code、jwt、sig 等敏感值替换为 [REDACTED]。",
     loggingPropagateReqId: "自动复用可信代理传入的 X-Request-Id（无则自动生成），同时发给后端源站与客户端响应头，方便前后端日志一一对应。",
-    loggingExcludePaths: "用英文逗号分隔不想写入正常放行日志的路径（如 /healthz, /metrics, /internal/*）。",
+    loggingExcludePaths: "每行填一条不想写入正常放行日志的路径（如 /healthz、/metrics 或 /internal/*）。",
     escalateDatacenter: "云机房既有脚本，也有企业 VPN。让访客点一次确认，避免直接返回 403 误拦正常访问。",
     escalateAsns: "从总览的「来源网络」复制运营商编号（如 24940），要求该网络的访客点击确认。多个编号用英文逗号分隔。",
     denyAsns: "整个网络的访问都会收到 403。请谨慎使用，仅建议封禁确认没有正常访客的扫描机房。",

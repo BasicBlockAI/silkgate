@@ -114,7 +114,8 @@ impl SilkGateConfig {
     }
 
     /// Resolves the canonical trend key for `normalized_request_host` across configured `[[sites]]`
-    /// or `[[routes]].host` rules, returning `None` for single-site gateways or unmatched `Host` headers.
+    /// or `[[routes]].host` rules (exact match beats longest wildcard), returning `None` for
+    /// single-site gateways or unmatched `Host` headers.
     #[must_use]
     pub fn resolve_site_trend_key<'a>(
         &'a self,
@@ -130,12 +131,50 @@ impl SilkGateConfig {
         for rule in &self.routes {
             if let Some(pattern) = rule.host.as_deref() {
                 let trimmed = pattern.trim();
-                if !trimmed.is_empty() && host_pattern_matches(trimmed, host) {
+                if !trimmed.is_empty()
+                    && !trimmed.starts_with("*.")
+                    && host_pattern_matches(trimmed, host)
+                {
                     return Some(trimmed);
                 }
             }
         }
-        None
+        let mut best_wildcard: Option<&'a str> = None;
+        let mut best_len = 0_usize;
+        for rule in &self.routes {
+            if let Some(pattern) = rule.host.as_deref() {
+                let trimmed = pattern.trim();
+                if trimmed.starts_with("*.")
+                    && host_pattern_matches(trimmed, host)
+                    && trimmed.len() > best_len
+                {
+                    best_len = trimmed.len();
+                    best_wildcard = Some(trimmed);
+                }
+            }
+        }
+        best_wildcard
+    }
+
+    /// Collects all unique lowercase domain trend keys configured across `[[sites]]` and `[[routes]].host`.
+    #[must_use]
+    pub fn configured_site_trend_keys(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        for site in &self.sites {
+            let clean = site.host.trim().to_ascii_lowercase();
+            if !clean.is_empty() && !keys.contains(&clean) {
+                keys.push(clean);
+            }
+        }
+        for rule in &self.routes {
+            if let Some(host) = rule.host.as_deref() {
+                let clean = host.trim().to_ascii_lowercase();
+                if !clean.is_empty() && !keys.contains(&clean) {
+                    keys.push(clean);
+                }
+            }
+        }
+        keys
     }
 
     /// Finds the best-matching [`SiteConfig`] for `raw_request_host` (exact match beats longest wildcard).

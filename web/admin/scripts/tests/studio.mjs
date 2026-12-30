@@ -101,7 +101,9 @@ describe("Visual policy form", () => {
   it("opens a closed invalid textarea, focuses it and submits only corrected newline entries", async (context) => {
     const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
     const root = mount(context, PolicyEditorPanel, studio);
-    const [, deny] = root.querySelectorAll("textarea");
+    const [, deny] = root.querySelectorAll(
+      'textarea[placeholder="' + messages.policyEditor.ipListPlaceholder + '"]',
+    );
     await act(() => deny.input("127.0.0.7"));
     assert.equal(deny.getAttribute("aria-invalid"), "true");
     assert.equal(deny.nextSibling.textContent, messages.errors.loopback);

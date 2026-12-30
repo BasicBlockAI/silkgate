@@ -67,7 +67,12 @@ function toPatch(
   const escalate = parseAsnCsvInput(advanced.escalateAsnsInput);
   const deny = parseAsnCsvInput(advanced.denyAsnsInput);
   const normalizedLogging = normalizeLoggingPatch(advanced.logging);
-  const excludePaths = parseLogExcludePathsInput(advanced.loggingExcludePathsInput ?? "");
+  const savedAdvanced = createAdvancedPolicyDraft(config);
+  const rawExcludeInput = advanced.loggingExcludePathsInput ?? "";
+  const excludePaths =
+    rawExcludeInput === savedAdvanced.loggingExcludePathsInput
+      ? normalizeLoggingPatch(config.logging).exclude_paths
+      : parseLogExcludePathsInput(rawExcludeInput);
   if (
     !escalate ||
     !deny ||

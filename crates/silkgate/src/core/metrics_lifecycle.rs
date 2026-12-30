@@ -47,14 +47,15 @@ impl GatewayMetrics {
     }
 
     /// Associates an issued `challenge_nonce` from `GET /__silkgate/challenge?return_to=...`
-    /// (`ForwardAuth` subrequest flow) with the newest unattached pending challenge for `(client_ip, host, path)`.
+    /// (`ForwardAuth` subrequest flow) with the newest unattached pending challenge for `(client_ip, host, path)`,
+    /// returning `true` when an existing pending `ForwardAuth` challenge record was matched.
     pub fn bind_recent_pending_challenge_nonce(
         &self,
         client_ip: &str,
         host: &str,
         path: &str,
         nonce: u64,
-    ) {
+    ) -> bool {
         let mut ring = self
             .intercepts
             .lock()
@@ -71,9 +72,10 @@ impl GatewayMetrics {
                 && record.path == path
             {
                 record.challenge_nonce = Some(nonce);
-                return;
+                return true;
             }
         }
+        false
     }
 
     /// Updates the matching [`super::metrics::InterceptRecord`] in-place when `POST /__silkgate/verify`

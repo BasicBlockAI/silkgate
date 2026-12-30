@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
 use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder as AutoConnBuilder;
 use rustls::ServerConfig as RustlsServerConfig;
 use rustls::pki_types::pem::PemObject;
@@ -20,11 +20,13 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::task::JoinSet;
 use tokio_rustls::LazyConfigAcceptor;
 
 use super::conn_guard::{
-    ConnectionActivity, ListenerPolicy, PeerConnectionGuard, PeerConnectionLimiter,
-    TrackedResponseBody, configure_accepted_tcp_socket, drive_connection_with_idle_reaper,
+    ConnectionActivity, ListenerPolicy, ListenerStreamTracker, PeerConnectionGuard,
+    PeerConnectionLimiter, ScopedStreamExecutor, TrackedResponseBody,
+    configure_accepted_tcp_socket, drive_connection_with_idle_reaper,
 };
 use super::fingerprint::NativeTlsProfile;
 use super::handlers::{ProxyRuntime, handle_proxy_request};
@@ -49,6 +51,27 @@ const HTTP2_MAX_CONCURRENT_STREAMS: u32 = 256;
 /// Brief pause after a transient OS resource error on `accept()` (e.g. `EMFILE`/`ENFILE`) so in-flight
 /// sockets can close instead of spinning CPU or permanently killing the listener task.
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
+
+/// Drains active HTTP/1.1 & HTTP/2 connections up to `drain_timeout`, then aborts remaining
+/// connection tasks AND awaits completion of all spawned HTTP/2 stream `JoinHandle`s so stream
+/// cancellation destructors (`499 client_aborted` / `stream_aborted`) finish before final log flush.
+async fn drain_spawned_connections(
+    mut tasks: JoinSet<()>,
+    stream_tracker: &ListenerStreamTracker,
+    drain_timeout: Duration,
+) {
+    if !tasks.is_empty()
+        && tokio::time::timeout(drain_timeout, async {
+            while tasks.join_next().await.is_some() {}
+        })
+        .await
+        .is_err()
+    {
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
+    stream_tracker.abort_and_join_all().await;
+}
 
 /// Returns `true` for per-connection `accept()` errors (aborted/reset handshakes) that require zero backoff.
 #[must_use]
@@ -102,8 +125,11 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PermittedIo<S> {
     }
 }
 
-fn configured_auto_conn_builder(policy: ListenerPolicy) -> AutoConnBuilder<TokioExecutor> {
-    let mut builder = AutoConnBuilder::new(TokioExecutor::new());
+fn configured_auto_conn_builder(
+    policy: ListenerPolicy,
+    executor: ScopedStreamExecutor,
+) -> AutoConnBuilder<ScopedStreamExecutor> {
+    let mut builder = AutoConnBuilder::new(executor);
     builder
         .http1()
         .timer(TokioTimer::new())
@@ -205,6 +231,35 @@ pub async fn serve_reloadable_tcp_listener(
     .await
 }
 
+/// Serves an already-bound `TcpListener` with a custom shutdown connection/stream drain deadline
+/// (used by integration tests verifying forced HTTP/2 drain expiry and cancellation flushing).
+///
+/// # Errors
+///
+/// Returns [`ListenerError::Io`] if accepting an incoming TCP socket fails unrecoverably.
+#[doc(hidden)]
+pub async fn serve_tcp_listener_with_drain_timeout(
+    listener: TcpListener,
+    tls_config: Option<Arc<RustlsServerConfig>>,
+    runtime: Arc<ProxyRuntime>,
+    shutdown_rx: watch::Receiver<bool>,
+    shutdown_drain_timeout: Duration,
+) -> Result<(), ListenerError> {
+    let reloadable_tls = tls_config.map(|cfg| Arc::new(ArcSwapOption::from(Some(cfg))));
+    let policy = ListenerPolicy {
+        shutdown_drain_timeout,
+        ..ListenerPolicy::default()
+    };
+    serve_reloadable_tcp_listener_with_policy(
+        listener,
+        reloadable_tls,
+        runtime,
+        shutdown_rx,
+        policy,
+    )
+    .await
+}
+
 pub(crate) async fn serve_reloadable_tcp_listener_with_policy(
     listener: TcpListener,
     tls_config: Option<Arc<ArcSwapOption<RustlsServerConfig>>>,
@@ -214,10 +269,20 @@ pub(crate) async fn serve_reloadable_tcp_listener_with_policy(
 ) -> Result<(), ListenerError> {
     let conn_limiter = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
     let peer_limiter = PeerConnectionLimiter::new();
+    let stream_tracker = ListenerStreamTracker::new();
+    let mut conn_tasks: JoinSet<()> = JoinSet::new();
     loop {
         tokio::select! {
+            Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => {}
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
+                    drop(listener);
+                    drain_spawned_connections(
+                        conn_tasks,
+                        &stream_tracker,
+                        policy.shutdown_drain_timeout,
+                    )
+                    .await;
                     return Ok(());
                 }
             }
@@ -262,13 +327,17 @@ pub(crate) async fn serve_reloadable_tcp_listener_with_policy(
                 };
                 let conn_runtime = Arc::clone(&runtime);
                 let tls_snapshot = tls_config.as_ref().and_then(|swap| swap.load_full());
-                tokio::spawn(async move {
+                let conn_shutdown = shutdown_rx.clone();
+                let conn_executor = stream_tracker.executor_for_connection();
+                conn_tasks.spawn(async move {
                     serve_tcp_connection(
                         permitted_stream,
                         peer_addr,
                         tls_snapshot,
                         conn_runtime,
                         policy,
+                        conn_executor,
+                        conn_shutdown,
                     )
                     .await;
                 });
@@ -283,9 +352,11 @@ async fn serve_tcp_connection(
     tls_config: Option<Arc<RustlsServerConfig>>,
     runtime: Arc<ProxyRuntime>,
     policy: ListenerPolicy,
+    executor: ScopedStreamExecutor,
+    shutdown_rx: watch::Receiver<bool>,
 ) {
     let activity = ConnectionActivity::new();
-    let builder = configured_auto_conn_builder(policy);
+    let builder = configured_auto_conn_builder(policy, executor.clone());
     if let Some(server_config) = tls_config {
         let handshake = async {
             let acceptor = LazyConfigAcceptor::new(RustlsAcceptor::default(), stream);
@@ -327,10 +398,12 @@ async fn serve_tcp_connection(
         });
         drive_connection_with_idle_reaper(
             &builder,
+            executor,
             TokioIo::new(tls_stream),
             service,
             activity,
             policy,
+            shutdown_rx,
         )
         .await;
     } else {
@@ -351,10 +424,12 @@ async fn serve_tcp_connection(
         });
         drive_connection_with_idle_reaper(
             &builder,
+            executor,
             TokioIo::new(stream),
             service,
             activity,
             policy,
+            shutdown_rx,
         )
         .await;
     }
@@ -399,11 +474,22 @@ pub async fn serve_bound_unix_listener(
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<(), ListenerError> {
     let conn_limiter = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
+    let policy = ListenerPolicy::default();
+    let stream_tracker = ListenerStreamTracker::new();
+    let mut conn_tasks: JoinSet<()> = JoinSet::new();
     loop {
         tokio::select! {
+            Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => {}
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
+                    drop(listener);
                     let _ = std::fs::remove_file(socket_path);
+                    drain_spawned_connections(
+                        conn_tasks,
+                        &stream_tracker,
+                        policy.shutdown_drain_timeout,
+                    )
+                    .await;
                     return Ok(());
                 }
             }
@@ -433,20 +519,38 @@ pub async fn serve_bound_unix_listener(
                     _peer_guard: None,
                 };
                 let conn_runtime = Arc::clone(&runtime);
-                let policy = ListenerPolicy::default();
-                tokio::spawn(async move {
+                let conn_shutdown = shutdown_rx.clone();
+                let conn_executor = stream_tracker.executor_for_connection();
+                conn_tasks.spawn(async move {
+                    let activity = ConnectionActivity::new();
+                    let svc_activity = Arc::clone(&activity);
                     let service = service_fn(move |req| {
-                        handle_proxy_request(
-                            Arc::clone(&conn_runtime),
-                            PeerTransport::UnixSocket,
-                            None,
-                            req,
-                        )
+                        let req_runtime = Arc::clone(&conn_runtime);
+                        let stream_guard = svc_activity.begin_stream();
+                        async move {
+                            let resp = handle_proxy_request(
+                                req_runtime,
+                                PeerTransport::UnixSocket,
+                                None,
+                                req,
+                            )
+                            .await?;
+                            Ok::<_, std::convert::Infallible>(
+                                resp.map(|body| TrackedResponseBody::new(body, stream_guard)),
+                            )
+                        }
                     });
-                    let builder = configured_auto_conn_builder(policy);
-                    let _ = builder
-                        .serve_connection_with_upgrades(TokioIo::new(permitted_stream), service)
-                        .await;
+                    let builder = configured_auto_conn_builder(policy, conn_executor.clone());
+                    drive_connection_with_idle_reaper(
+                        &builder,
+                        conn_executor,
+                        TokioIo::new(permitted_stream),
+                        service,
+                        activity,
+                        policy,
+                        conn_shutdown,
+                    )
+                    .await;
                 });
             }
         }

@@ -3,7 +3,9 @@
 
 pub mod api;
 mod audit_log_api;
+mod audit_log_export;
 mod audit_log_query;
+mod audit_log_scanner;
 pub mod auth_api;
 mod auth_guard;
 mod config_view;

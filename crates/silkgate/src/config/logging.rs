@@ -229,9 +229,21 @@ impl LoggingConfig {
         }
         for pattern in &self.exclude_paths {
             let trimmed = pattern.trim();
-            if !trimmed.starts_with('/') || trimmed.chars().any(char::is_control) {
+            if !trimmed.starts_with('/')
+                || trimmed.len() > 1_024
+                || trimmed
+                    .chars()
+                    .any(|ch| ch.is_control() || ch.is_whitespace())
+            {
                 return Err(ConfigError::Validation(format!(
-                    "`logging.exclude_paths` entry `{pattern}` must begin with `/` and contain no control characters"
+                    "`logging.exclude_paths` entry `{pattern}` must begin with `/`, be <= 1024 bytes, and contain no whitespace or control characters"
+                )));
+            }
+            if let Some(star_pos) = trimmed.find('*')
+                && star_pos + 1 != trimmed.len()
+            {
+                return Err(ConfigError::Validation(format!(
+                    "`logging.exclude_paths` entry `{pattern}` allows `*` only at the end"
                 )));
             }
         }

@@ -381,27 +381,31 @@ export function applyHostToSimulatorInput(currentInput: string, siteHostPattern:
 }
 
 /**
- * Collects unique concrete domains for Live Inspector's exact-domain dropdown.
+ * Collects unique selectable domains (including wildcard scopes) for Live Inspector's domain dropdown.
  */
 export function collectInterceptDomains(
   items: readonly Pick<InterceptRecord, "host">[],
   sites?: readonly Pick<SiteView, "host">[],
   activeDomain?: string,
+  routes?: readonly Pick<RouteRule, "host">[],
 ): string[] {
   const domains: string[] = [];
-  const pushConcrete = (raw?: string | null) => {
+  const pushHost = (raw?: string | null) => {
     const clean = raw?.trim().toLowerCase() ?? "";
-    if (clean && !clean.startsWith("*.") && !domains.includes(clean)) {
+    if (clean && !domains.includes(clean)) {
       domains.push(clean);
     }
   };
   for (const site of sites ?? []) {
-    pushConcrete(site.host);
+    pushHost(site.host);
+  }
+  for (const route of routes ?? []) {
+    pushHost(route.host);
   }
   for (const item of items) {
-    pushConcrete(item.host);
+    pushHost(item.host);
   }
-  pushConcrete(activeDomain);
+  pushHost(activeDomain);
   return domains;
 }
 

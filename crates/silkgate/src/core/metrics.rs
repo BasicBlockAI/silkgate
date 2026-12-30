@@ -117,28 +117,43 @@ impl GatewayMetrics {
 
     /// Increments verified human pass-cookie hits.
     pub fn inc_human_passed(&self) {
-        let now = current_unix_sec();
+        self.inc_human_passed_at(current_unix_sec());
+    }
+
+    /// Increments verified human pass-cookie hits attributed to `now_unix`.
+    pub fn inc_human_passed_at(&self, now_unix: u64) {
+        let ts = now_unix.max(1);
         self.human_passed_total.fetch_add(1, Ordering::Relaxed);
-        self.rolling_60s.record(now, true);
+        self.rolling_60s.record(ts, true);
         self.trends
-            .record_global_traffic(now, TrendTrafficKind::Passed);
+            .record_global_traffic(ts, TrendTrafficKind::Passed);
     }
 
     /// Increments exempted route/protocol hits.
     pub fn inc_exempt_passed(&self) {
-        let now = current_unix_sec();
+        self.inc_exempt_passed_at(current_unix_sec());
+    }
+
+    /// Increments exempted route/protocol hits attributed to `now_unix`.
+    pub fn inc_exempt_passed_at(&self, now_unix: u64) {
+        let ts = now_unix.max(1);
         self.exempt_passed_total.fetch_add(1, Ordering::Relaxed);
-        self.rolling_60s.record(now, true);
+        self.rolling_60s.record(ts, true);
         self.trends
-            .record_global_traffic(now, TrendTrafficKind::Passed);
+            .record_global_traffic(ts, TrendTrafficKind::Passed);
     }
 
     /// Records issuance of a visitor challenge (`Silent` or `Checkbox`).
     pub fn inc_challenge_issued(&self, level: GateLevel) {
-        let now = current_unix_sec();
-        self.rolling_60s.record(now, false);
+        self.inc_challenge_issued_at(current_unix_sec(), level);
+    }
+
+    /// Records issuance of a visitor challenge (`Silent` or `Checkbox`) attributed to `now_unix`.
+    pub fn inc_challenge_issued_at(&self, now_unix: u64, level: GateLevel) {
+        let ts = now_unix.max(1);
+        self.rolling_60s.record(ts, false);
         self.trends
-            .record_global_traffic(now, TrendTrafficKind::Challenged);
+            .record_global_traffic(ts, TrendTrafficKind::Challenged);
         match level {
             GateLevel::Checkbox => {
                 self.checkbox_challenges_issued
@@ -195,17 +210,28 @@ impl GatewayMetrics {
 
     /// Records a rejected challenge verification attempt.
     pub fn inc_challenge_rejected(&self) {
+        self.inc_challenge_rejected_at(current_unix_sec());
+    }
+
+    /// Records a rejected challenge verification attempt attributed to `now_unix`.
+    pub fn inc_challenge_rejected_at(&self, now_unix: u64) {
+        let ts = now_unix.max(1);
         self.challenges_rejected.fetch_add(1, Ordering::Relaxed);
         self.trends
-            .record_global_traffic(current_unix_sec(), TrendTrafficKind::Blocked);
+            .record_global_traffic(ts, TrendTrafficKind::Blocked);
     }
 
     /// Records an explicit IP or ASN `403` policy denial into rolling pulse and trend buckets.
     pub fn inc_policy_denied(&self) {
-        let now = current_unix_sec();
-        self.rolling_60s.record(now, false);
+        self.inc_policy_denied_at(current_unix_sec());
+    }
+
+    /// Records an explicit IP or ASN `403` policy denial attributed to `now_unix`.
+    pub fn inc_policy_denied_at(&self, now_unix: u64) {
+        let ts = now_unix.max(1);
+        self.rolling_60s.record(ts, false);
         self.trends
-            .record_global_traffic(now, TrendTrafficKind::Blocked);
+            .record_global_traffic(ts, TrendTrafficKind::Blocked);
     }
 
     /// Records a blocked cookie-export attempt (`AES-256-GCM` protocol binding mismatch).
@@ -221,27 +247,42 @@ impl GatewayMetrics {
 
     /// Records an API request rejected by `X-Silkgate-Sig` per-request dynamic signature verification.
     pub fn inc_dynamic_sig_blocked(&self) {
-        let now = current_unix_sec();
-        self.rolling_60s.record(now, false);
+        self.inc_dynamic_sig_blocked_at(current_unix_sec());
+    }
+
+    /// Records an `X-Silkgate-Sig` rejection attributed to `now_unix`.
+    pub fn inc_dynamic_sig_blocked_at(&self, now_unix: u64) {
+        let ts = now_unix.max(1);
+        self.rolling_60s.record(ts, false);
         self.trends
-            .record_global_traffic(now, TrendTrafficKind::Blocked);
+            .record_global_traffic(ts, TrendTrafficKind::Blocked);
         self.dynamic_sigs_blocked.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Records a per-session (`session_id`) route rate-limit (`429`) hit.
     pub fn inc_session_rate_limited(&self) {
-        let now = current_unix_sec();
-        self.rolling_60s.record(now, false);
+        self.inc_session_rate_limited_at(current_unix_sec());
+    }
+
+    /// Records a per-session (`session_id`) route rate-limit (`429`) hit attributed to `now_unix`.
+    pub fn inc_session_rate_limited_at(&self, now_unix: u64) {
+        let ts = now_unix.max(1);
+        self.rolling_60s.record(ts, false);
         self.trends
-            .record_global_traffic(now, TrendTrafficKind::Blocked);
+            .record_global_traffic(ts, TrendTrafficKind::Blocked);
         self.session_rate_limited_total
             .fetch_add(1, Ordering::Relaxed);
     }
 
     /// Records a passive upstream origin error (`502/503/504` or connect failure).
     pub fn inc_upstream_error(&self) {
+        self.inc_upstream_error_at(current_unix_sec());
+    }
+
+    /// Records a passive upstream origin error attributed to `now_unix`.
+    pub fn inc_upstream_error_at(&self, now_unix: u64) {
         self.upstream_errors_total.fetch_add(1, Ordering::Relaxed);
-        self.trends.record_global_upstream_error(current_unix_sec());
+        self.trends.record_global_upstream_error(now_unix.max(1));
     }
 
     /// Records a per-site request disposition into the `24h` (`1m`) and `7d` (`1h`) site trend rings.
@@ -250,30 +291,69 @@ impl GatewayMetrics {
             .record_site_traffic(current_unix_sec(), site_key, kind);
     }
 
+    /// Records a per-site request disposition at an explicit `timestamp_unix`.
+    pub fn record_site_trend_at(
+        &self,
+        timestamp_unix: u64,
+        site_key: &str,
+        kind: TrendTrafficKind,
+    ) {
+        self.trends
+            .record_site_traffic(timestamp_unix.max(1), site_key, kind);
+    }
+
     /// Records a per-site upstream `5xx` or connection error into the site trend rings.
     pub fn record_site_upstream_error(&self, site_key: &str) {
+        self.record_site_upstream_error_at(current_unix_sec(), site_key);
+    }
+
+    /// Records a per-site upstream `5xx` or connection error attributed to `timestamp_unix`.
+    pub fn record_site_upstream_error_at(&self, timestamp_unix: u64, site_key: &str) {
         self.trends
-            .record_site_upstream_error(current_unix_sec(), site_key);
+            .record_site_upstream_error(timestamp_unix.max(1), site_key);
+    }
+
+    /// Prunes per-site trend rings whose keys are no longer active after a configuration hot-reload.
+    pub fn reconcile_site_trends(&self, active_site_keys: &[String]) {
+        self.trends.reconcile_configured_sites(active_site_keys);
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn trends_snapshot_at(&self, now_sec: u64) -> TrendsSnapshot {
+        self.trends.snapshot_at(now_sec)
     }
 
     /// Records a dropped non-blocking `JSONL` security stream line when the bounded queue is full.
     pub fn inc_event_log_dropped(&self) {
-        self.event_logs_dropped_total
-            .fetch_add(1, Ordering::Relaxed);
+        self.inc_event_logs_dropped(1);
+    }
+
+    /// Records `count` dropped or failed `JSONL` audit records (`O(1)` atomic add).
+    pub fn inc_event_logs_dropped(&self, count: u64) {
+        if count > 0 {
+            self.event_logs_dropped_total
+                .fetch_add(count, Ordering::Relaxed);
+        }
     }
 
     /// Records a classified crawler hit and its policy disposition.
     pub fn record_crawler(&self, kind: CrawlerKind, action: BotAction) {
-        let now = current_unix_sec();
-        self.rolling_60s.record(now, action == BotAction::Allow);
+        self.record_crawler_at(current_unix_sec(), kind, action);
+    }
+
+    /// Records a classified crawler hit and its policy disposition attributed to `now_unix`.
+    pub fn record_crawler_at(&self, now_unix: u64, kind: CrawlerKind, action: BotAction) {
+        let ts = now_unix.max(1);
+        self.rolling_60s.record(ts, action == BotAction::Allow);
         match action {
             BotAction::Allow => {
                 self.trends
-                    .record_global_traffic(now, TrendTrafficKind::Passed);
+                    .record_global_traffic(ts, TrendTrafficKind::Passed);
             }
             BotAction::Deny => {
                 self.trends
-                    .record_global_traffic(now, TrendTrafficKind::Blocked);
+                    .record_global_traffic(ts, TrendTrafficKind::Blocked);
             }
             BotAction::Challenge => {}
         }
@@ -313,6 +393,15 @@ impl GatewayMetrics {
     /// Appends an entry to the 200-item live intercept ring buffer (evicting oldest when full)
     /// and returns its monotonic sequence `id`.
     pub fn record_intercept(&self, event: InterceptEvent<'_>) -> u64 {
+        self.record_intercept_for_site(event, None)
+    }
+
+    /// Appends an intercept entry while attributing per-site trend spikes directly to `site_key`.
+    pub fn record_intercept_for_site(
+        &self,
+        event: InterceptEvent<'_>,
+        site_key: Option<&str>,
+    ) -> u64 {
         let id = self.next_intercept_id.fetch_add(1, Ordering::Relaxed);
         let (asn, as_org, country, is_datacenter) = match event.network {
             Some(network) => (
@@ -342,8 +431,9 @@ impl GatewayMetrics {
             challenge_nonce: None,
         };
 
-        self.trends.record_intercept_spike(
+        self.trends.record_intercept_spike_for_site(
             record.timestamp_unix.max(1),
+            site_key,
             &record.host,
             &record.path,
             &record.category,

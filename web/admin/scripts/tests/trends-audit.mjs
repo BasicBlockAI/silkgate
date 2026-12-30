@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { act, flush, mount } from "./dom.mjs";
+import { act, flush, globals, mount } from "./dom.mjs";
 import { config, LOCALES, messages, metrics } from "./fixtures.mjs";
 import { loadTsModule } from "./loader.mjs";
 
@@ -255,5 +255,395 @@ describe("TrafficTrendsCard & AuditLogsPanel UI flows", () => {
     assert.ok(exportedBlob);
     const csvText = await exportedBlob.text();
     assert.ok(csvText.includes("1780003540,access"));
+  });
+
+  it("renders a compact empty state when no traffic has been recorded yet", (context) => {
+    const nowUnix = 1_780_005_600;
+    const emptyRoot = mount(context, TrafficTrendsCard, {
+      metrics: { ...metrics, trends: { now_unix: nowUnix, minutes_24h: [], hours_7d: [], sites: {} } },
+      config,
+      messages,
+    });
+    assert.ok(emptyRoot.find(".trends-empty"));
+    assert.equal(emptyRoot.querySelector(".trends-svg"), null);
+  });
+
+  it("keeps timestamp-pinned bar selection across 1-minute window rollover", async (context) => {
+    const nowUnix = 1_780_005_600;
+    const targetTs = nowUnix - 120;
+    const selections = [];
+    const trendRoot = mount(context, TrafficTrendsCard, {
+      metrics: {
+        ...metrics,
+        trends: {
+          now_unix: nowUnix,
+          minutes_24h: [
+            { ts: targetTs, passed: 9, challenged: 1, blocked: 2, top_target: "/pinned-slot" },
+            { ts: nowUnix - 60, passed: 3, challenged: 0, blocked: 0 },
+          ],
+          hours_7d: [],
+          sites: {},
+        },
+      },
+      config,
+      messages,
+      onInspectWindow: (sel) => selections.push(sel),
+    });
+    await act(() => trendRoot.button(messages.trends.range1h).click());
+    const svg = trendRoot.find(".trends-svg");
+    await act(() => svg.emit("keydown", { key: "ArrowLeft" }));
+    assert.ok(trendRoot.textContent.includes("/pinned-slot"));
+
+    // Roll window forward by 1 minute: selection MUST remain on `targetTs` (`/pinned-slot`), not shift!
+    await trendRoot.update({
+      metrics: {
+        ...metrics,
+        trends: {
+          now_unix: nowUnix + 60,
+          minutes_24h: [
+            { ts: targetTs, passed: 9, challenged: 1, blocked: 2, top_target: "/pinned-slot" },
+            { ts: nowUnix - 60, passed: 3, challenged: 0, blocked: 0 },
+            { ts: nowUnix, passed: 7, challenged: 0, blocked: 1, top_target: "/newer-slot" },
+          ],
+          hours_7d: [],
+          sites: {},
+        },
+      },
+      config,
+      messages,
+      onInspectWindow: (sel) => selections.push(sel),
+    });
+    assert.ok(trendRoot.textContent.includes("/pinned-slot"));
+    await act(() => svg.emit("keydown", { key: "Enter" }));
+    assert.equal(selections.at(-1)?.from, targetTs);
+  });
+
+  it("exports immediate search text before debounce, surfaces truncation notices, and reloads on refreshNonce", async (context) => {
+    const targetTs = 1_780_005_480;
+    const fetchCalls = [];
+    let exportParams = null;
+    context.mock.method(adminApi, "fetchAuditLogs", async (_tok, params) => {
+      fetchCalls.push(params);
+      return {
+        enabled: true,
+        event_log: "file",
+        scope: "security",
+        detail: "forensic",
+        file_path: "./data/events.jsonl",
+        files_count: 1,
+        total_disk_bytes: 2048,
+        max_disk_bytes: 10485760,
+        truncated: false,
+        items: [
+          {
+            ts: targetTs,
+            kind: "intercept",
+            ip: "198.51.100.8",
+            host: "sub.example.com",
+            method: "GET",
+            path: "/wp-login.php",
+            status: 403,
+            action: "deny_403",
+          },
+        ],
+      };
+    });
+    context.mock.method(adminApi, "exportAuditLogs", async (_tok, _fmt, params) => {
+      exportParams = params;
+      return { content: '{"ts":1}\n', truncated: true, count: 5000 };
+    });
+    context.mock.method(URL, "createObjectURL", () => "blob:trunc");
+
+    const auditRoot = mount(context, AuditLogsPanel, {
+      token: "",
+      config,
+      messages,
+      refreshNonce: 0,
+      onConfigureLogging() {},
+      expired() {},
+    });
+    await flush();
+    assert.ok(auditRoot.textContent.includes("in 1 file"));
+
+    // Type search query and IMMEDIATELY click Export JSONL without waiting 180ms:
+    const searchInput = auditRoot.find('input[type="search"]');
+    await act(() => {
+      searchInput.value = "req_live_immediate";
+      searchInput.emit("input");
+    });
+    await act(() => auditRoot.button(messages.auditLogs.exportJsonl).click());
+    await flush();
+    assert.equal(exportParams?.q, "req_live_immediate");
+    assert.ok(auditRoot.textContent.includes("5000"));
+
+    // Incrementing `refreshNonce` from header Refresh reloads disk audit results:
+    const beforeCount = fetchCalls.length;
+    await auditRoot.update({
+      token: "",
+      config,
+      messages,
+      refreshNonce: 1,
+      onConfigureLogging() {},
+      expired() {},
+    });
+    await flush();
+    assert.equal(fetchCalls.length, beforeCount + 1);
+  });
+
+  it("re-attaches ResizeObserver when transitioning from empty state or empty domain to active chart", async (context) => {
+    const nowUnix = 1_780_005_600;
+    const observedEls = [];
+    let disconnected = 0;
+    const multiCfg = {
+      ...config,
+      sites: [
+        { host: "active.example.com", target: "http://127.0.0.1:4001" },
+        { host: "idle.example.com", target: "http://127.0.0.1:4002" },
+      ],
+    };
+
+    // 1. Mount empty -> 0 observed elements:
+    const root = mount(context, TrafficTrendsCard, {
+      metrics: { ...metrics, trends: { now_unix: nowUnix, minutes_24h: [], hours_7d: [], sites: {} } },
+      config: multiCfg,
+      messages,
+    });
+    globals(context, {
+      ResizeObserver: class MockResizeObserver {
+        constructor(cb) {
+          this.cb = cb;
+        }
+        observe(el) {
+          Object.defineProperty(el, "clientWidth", { value: 340, configurable: true });
+          observedEls.push(el);
+          this.cb();
+        }
+        disconnect() {
+          disconnected += 1;
+        }
+      },
+    });
+    assert.equal(observedEls.length, 0);
+
+    // 2. Traffic arrives -> chart mounts, ResizeObserver attaches and sets mobile viewBox 340:
+    const activeMetrics = {
+      ...metrics,
+      trends: {
+        now_unix: nowUnix,
+        minutes_24h: [{ ts: nowUnix - 60, passed: 15, challenged: 2, blocked: 1 }],
+        hours_7d: [],
+        sites: {
+          "active.example.com": {
+            minutes_24h: [{ ts: nowUnix - 60, passed: 15, challenged: 2, blocked: 1 }],
+          },
+        },
+      },
+    };
+    await root.update({ metrics: activeMetrics, config: multiCfg, messages });
+    assert.equal(observedEls.length, 1);
+    assert.equal(root.find(".trends-svg").getAttribute("viewBox"), "0 0 340 172");
+
+    // 3. Switch to empty domain `idle.example.com` -> disconnects observer; switch back -> re-observes!
+    const domainSelect = root.find(".domain-filter");
+    await act(() => {
+      domainSelect.value = "idle.example.com";
+      domainSelect.emit("change");
+    });
+    assert.equal(disconnected, 1);
+    await act(() => {
+      domainSelect.value = "active.example.com";
+      domainSelect.emit("change");
+    });
+    assert.equal(observedEls.length, 2);
+    assert.equal(root.find(".trends-svg").getAttribute("viewBox"), "0 0 340 172");
+  });
+
+  it("ignores out-of-order fetch responses, clears stale rows on filter error, and suppresses stale export banners", async (context) => {
+    const pendingFetches = [];
+    context.mock.method(adminApi, "fetchAuditLogs", (_tok, params) => {
+      return new Promise((resolve, reject) => {
+        pendingFetches.push({ params, resolve, reject });
+      });
+    });
+    let resolveExport = null;
+    context.mock.method(adminApi, "exportAuditLogs", () => {
+      return new Promise((resolve) => {
+        resolveExport = resolve;
+      });
+    });
+    context.mock.method(URL, "createObjectURL", () => "blob:race");
+
+    const multiCfg = {
+      ...config,
+      sites: [{ host: "*.example.com", target: "http://127.0.0.1:4000" }],
+    };
+    const root = mount(context, AuditLogsPanel, {
+      token: "",
+      config: multiCfg,
+      messages,
+      initialWindow: { from: 1000, to: 1060, host: "*.example.com" },
+      onConfigureLogging() {},
+      expired() {},
+    });
+
+    // Drill-down sends `site: "*.example.com"` (not literal `host`) so exact sites are not over-selected:
+    assert.equal(pendingFetches.length, 1);
+    assert.equal(pendingFetches[0].params.site, "*.example.com");
+
+    // Trigger a second fetch (`action = "blocked"`) BEFORE the first fetch resolves (out-of-order):
+    await act(() => root.button(messages.auditLogs.filterBlocked).click());
+    assert.equal(pendingFetches.length, 2);
+
+    // Resolve the SECOND fetch first, then resolve the stale FIRST fetch: stale row MUST be ignored!
+    await act(async () => {
+      pendingFetches[1].resolve({
+        enabled: true,
+        event_log: "file",
+        scope: "all",
+        detail: "standard",
+        file_path: "./data/events.jsonl",
+        files_count: 2,
+        total_disk_bytes: 4096,
+        max_disk_bytes: 0,
+        truncated: false,
+        incomplete: true,
+        items: [{ ts: 1050, kind: "intercept", ip: "198.51.100.2", path: "/fresh-blocked", status: 403, action: "deny_403" }],
+      });
+      await flush();
+    });
+    await act(async () => {
+      pendingFetches[0].resolve({
+        enabled: true,
+        event_log: "file",
+        scope: "all",
+        detail: "standard",
+        file_path: "./data/events.jsonl",
+        files_count: 2,
+        total_disk_bytes: 4096,
+        max_disk_bytes: 0,
+        truncated: false,
+        items: [{ ts: 1010, kind: "access", ip: "198.51.100.1", path: "/stale-all", status: 200, action: "pass_human" }],
+      });
+      await flush();
+    });
+    assert.ok(root.textContent.includes("/fresh-blocked"));
+    assert.ok(!root.textContent.includes("/stale-all"));
+    assert.ok(root.textContent.includes(messages.auditLogs.incompleteNotice));
+
+    // Start an export, then switch filter (`action = "error"`) while export is still in-flight:
+    await act(() => root.button(messages.auditLogs.exportCsv).click());
+    await act(() => root.button(messages.auditLogs.filterError).click());
+    assert.equal(pendingFetches.length, 3);
+
+    // Resolve the earlier export with `truncated: true`, and FAIL the new filter refresh:
+    // stale truncation banner must NOT appear, and stale `/fresh-blocked` row must be cleared!
+    await act(async () => {
+      resolveExport({ content: "ts\r\n", truncated: true, count: 5000 });
+      pendingFetches[2].reject(new Error("log_scan_busy"));
+      await flush();
+    });
+    assert.ok(!root.textContent.includes("/fresh-blocked"));
+    assert.ok(root.textContent.includes("log_scan_busy"));
+    assert.ok(!root.textContent.includes("5000"));
+    assert.equal(root.button(messages.auditLogs.exportCsv).disabled, true);
+  });
+
+  it("expands companion Observe-mode intercept + access rows and duplicate same-second rows independently", async (context) => {
+    context.mock.method(adminApi, "fetchAuditLogs", async () => ({
+      enabled: true,
+      event_log: "file",
+      scope: "all",
+      detail: "forensic",
+      file_path: "./data/events.jsonl",
+      files_count: 1,
+      total_disk_bytes: 2048,
+      max_disk_bytes: 0,
+      truncated: false,
+      incomplete: false,
+      items: [
+        {
+          ts: 1780009000,
+          kind: "access",
+          request_id: "req_shared_observe_01",
+          ip: "198.51.100.44",
+          host: "app.example.com",
+          method: "POST",
+          path: "/v1/submit",
+          status: 503,
+          upstream_status: 503,
+          action: "upstream_5xx",
+          category: "ai_training",
+          duration_ms: 84,
+        },
+        {
+          ts: 1780009000,
+          kind: "intercept",
+          id: 91,
+          request_id: "req_shared_observe_01",
+          ip: "198.51.100.44",
+          host: "app.example.com",
+          method: "POST",
+          path: "/v1/submit",
+          status: 403,
+          action: "observe_deny_403",
+          category: "ai_training",
+          reason: "bot_category_policy",
+        },
+        {
+          ts: 1780009000,
+          kind: "access",
+          ip: "198.51.100.55",
+          host: "app.example.com",
+          method: "GET",
+          path: "/health",
+          status: 200,
+          action: "pass_human",
+        },
+        {
+          ts: 1780009000,
+          kind: "access",
+          ip: "198.51.100.66",
+          host: "app.example.com",
+          method: "GET",
+          path: "/health",
+          status: 200,
+          action: "pass_human",
+        },
+      ],
+    }));
+
+    const root = mount(context, AuditLogsPanel, {
+      token: "",
+      config,
+      messages,
+      onConfigureLogging() {},
+      expired() {},
+    });
+    await flush();
+
+    const summaries = root.querySelectorAll(".audit-summary");
+    assert.equal(summaries.length, 4);
+
+    // Click row 0 (`access` 503 sharing `ts`, `request_id`, and `path` with row 1 `intercept`):
+    // ONLY 1 forensic drawer must render!
+    await act(() => summaries[0].click());
+    let drawers = root.querySelectorAll(".forensics");
+    assert.equal(drawers.length, 1);
+    assert.ok(drawers[0].textContent.includes("84 ms"));
+
+    // Click row 1 (`intercept` `observe_deny_403` with same `ts`, `request_id`, `path`):
+    // switches cleanly to row 1's single forensic drawer!
+    await act(() => summaries[1].click());
+    drawers = root.querySelectorAll(".forensics");
+    assert.equal(drawers.length, 1);
+    assert.ok(!drawers[0].textContent.includes("84 ms"));
+
+    // Click row 2 (one of two same-second `access` rows without `request_id` on `/health`):
+    // ONLY row 2 (`198.51.100.55`) expands, NOT row 3 (`198.51.100.66`)!
+    await act(() => summaries[2].click());
+    drawers = root.querySelectorAll(".forensics");
+    assert.equal(drawers.length, 1);
+    assert.ok(drawers[0].textContent.includes("198.51.100.55"));
+    assert.ok(!drawers[0].textContent.includes("198.51.100.66"));
   });
 });

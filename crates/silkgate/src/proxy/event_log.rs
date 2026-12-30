@@ -1,27 +1,18 @@
-//! High-throughput, non-blocking, sharded pre-formatted `JSONL` request audit & security event stream.
-//!
-//! Design guarantees:
-//! - **`0 ns` & `0` threads when disabled (`event_log = "off"`, default)**: `OnceLock` is never initialized.
-//! - **16 sharded pre-formatted byte buffers (`0` per-field `String` heap allocations)**: Worker threads
-//!   format `JSONL` directly into reusable `16 KiB` shard buffers via `itoa` and single-pass escaping,
-//!   eliminating cross-thread `Box`/`String` allocator churn even at `100,000+ RPS` under `scope = "all"`.
-//! - **Bounded `16 MiB` in-flight byte capacity (`512` chunks) + `200 ms` sweep**: Absorbs `80,000+`-request
-//!   bursts with `0` dropped audit lines while flushing low-traffic single lines within `<= 200 ms` (or `0 ms`
-//!   on explicit `flush()` / graceful shutdown).
-//! - **Multi-file `0600` quantitative rotation (`.1` .. `.N`), background `.jsonl.gz` compression, and
-//!   native `logrotate` compatibility (`SIGHUP` + inode change detection)**.
+//! High-throughput, non-blocking, sharded pre-formatted `JSONL` request audit & security event stream
+//! (`0 ns` when `event_log = "off"`, `16` reusable `16 KiB` shards, `512`-chunk burst queue, `200 ms`
+//! idle sweep, `0600` quantitative rotation, `.jsonl.gz` archiving, and `logrotate` `SIGHUP` reopen).
 
 use std::io::{self, Write};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{
     Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel,
 };
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 
 use super::audit_format::{AuditRecordInput, write_audit_jsonl_line};
 use super::audit_rotate::{AuditFileRotator, FileRotationSpec};
@@ -78,15 +69,25 @@ struct ShardBuffer {
 }
 
 enum WriterCommand {
-    Chunk { target: SinkTarget, bytes: Vec<u8> },
+    Chunk {
+        target: SinkTarget,
+        bytes: Vec<u8>,
+        records: u64,
+    },
     Reopen,
     Flush(SyncSender<()>),
 }
 
 struct ActiveAuditPipeline {
+    /// Serializes cold-path `flush()`/`reopen()` drain+enqueue so competing flushers never overtake drained chunks.
+    barrier_lock: Mutex<()>,
+    /// Shared `read()` across shard-unlock-to-`try_send(Chunk)`; exclusive `write()` during `drain_shards_for_barrier()`.
+    enqueue_gate: RwLock<()>,
     shards: [Mutex<ShardBuffer>; SHARD_COUNT],
     recycled: Mutex<Vec<Vec<u8>>>,
     next_shard: AtomicUsize,
+    unreported_drops: AtomicU64,
+    bound_metrics: Arc<Mutex<Option<Weak<GatewayMetrics>>>>,
     tx: SyncSender<WriterCommand>,
 }
 
@@ -109,29 +110,74 @@ impl ActiveAuditPipeline {
         }
     }
 
+    fn record_drops(&self, count: u64, metrics: Option<&GatewayMetrics>) {
+        let add = count.max(1);
+        if let Some(m) = metrics {
+            let pending = self.unreported_drops.swap(0, Ordering::Relaxed);
+            m.inc_event_logs_dropped(add.saturating_add(pending));
+            return;
+        }
+        let upgraded = self.bound_metrics.lock().as_ref().and_then(Weak::upgrade);
+        if let Some(m) = upgraded {
+            let pending = self.unreported_drops.swap(0, Ordering::Relaxed);
+            m.inc_event_logs_dropped(add.saturating_add(pending));
+        } else {
+            self.unreported_drops.fetch_add(add, Ordering::Relaxed);
+        }
+    }
+
+    fn flush_unreported_drops(&self, metrics: &GatewayMetrics) {
+        let pending = self.unreported_drops.swap(0, Ordering::Relaxed);
+        if pending > 0 {
+            metrics.inc_event_logs_dropped(pending);
+        }
+    }
+
     fn dispatch_chunk(
         &self,
         target: SinkTarget,
         bytes: Vec<u8>,
         records: u64,
+        blocking: bool,
         metrics: Option<&GatewayMetrics>,
     ) {
         if bytes.is_empty() {
             return;
         }
-        match self.tx.try_send(WriterCommand::Chunk { target, bytes }) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-                if let Some(m) = metrics {
-                    for _ in 0..records.max(1) {
-                        m.inc_event_log_dropped();
-                    }
+        if let Some(m) = metrics {
+            self.flush_unreported_drops(m);
+        }
+        let cmd = WriterCommand::Chunk {
+            target,
+            bytes,
+            records: records.max(1),
+        };
+        if blocking {
+            if self.tx.send(cmd).is_err() {
+                self.record_drops(records, metrics);
+            }
+        } else {
+            match self.tx.try_send(cmd) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                    self.record_drops(records, metrics);
                 }
             }
         }
     }
 
-    fn sweep_partial_shards(&self) {
+    fn sweep_partial_shards_background(&self) {
+        let Some(_enqueue_guard) = self.enqueue_gate.try_read() else {
+            // An explicit `flush()` / `reopen()` holds `write()` and is draining all shards itself.
+            return;
+        };
+        self.sweep_partial_shards_under_read_guard(None);
+    }
+
+    fn sweep_partial_shards_under_read_guard(
+        &self,
+        mut on_between_unlock_and_enqueue: Option<&mut dyn FnMut()>,
+    ) {
         for shard_mutex in &self.shards {
             let mut shard = shard_mutex.lock();
             if shard.bytes.is_empty() {
@@ -142,24 +188,60 @@ impl ActiveAuditPipeline {
                 let chunk = std::mem::replace(&mut shard.bytes, replacement);
                 let records = std::mem::replace(&mut shard.records, 0);
                 drop(shard);
-                self.dispatch_chunk(target, chunk, records, None);
+                if let Some(hook) = on_between_unlock_and_enqueue.as_deref_mut() {
+                    hook();
+                }
+                self.dispatch_chunk(target, chunk, records, false, None);
             } else {
                 shard.bytes.clear();
                 shard.records = 0;
             }
         }
     }
+
+    /// Acquires the exclusive `enqueue_gate` write barrier (waiting for every concurrent extractor
+    /// between shard-unlock and `tx.try_send(Chunk)` to finish enqueuing into `self.tx`) and
+    /// atomically extracts all remaining non-empty shard buffers without holding `write()` across
+    /// potentially blocking channel sends.
+    fn drain_shards_for_barrier(&self) -> Vec<(SinkTarget, Vec<u8>, u64)> {
+        let _exclusive_gate = self.enqueue_gate.write();
+        let mut drained = Vec::new();
+        for shard_mutex in &self.shards {
+            let mut shard = shard_mutex.lock();
+            if shard.bytes.is_empty() {
+                continue;
+            }
+            if let Some(target) = shard.target.take() {
+                let replacement = self.take_recycled_buffer();
+                let chunk = std::mem::replace(&mut shard.bytes, replacement);
+                let records = std::mem::replace(&mut shard.records, 0);
+                drained.push((target, chunk, records));
+            } else {
+                shard.bytes.clear();
+                shard.records = 0;
+            }
+        }
+        drained
+    }
 }
 
 /// Parameters describing a resolved visitor challenge verification event (`POST /__silkgate/verify`).
 #[derive(Debug, Clone, Copy)]
-pub struct VerifyStreamEvent {
+pub struct VerifyStreamEvent<'a> {
     /// Event timestamp in Unix seconds.
     pub timestamp_unix: u64,
     /// Correlated initial intercept sequence `id`, if matched in the ring buffer.
     pub intercept_id: Option<u64>,
     /// Client IP address.
     pub client_ip: IpAddr,
+    /// Normalized virtual-host domain, if present.
+    pub host: &'a str,
+    /// Resolved configured virtual-host site attribution key, if multi-domain policy is active.
+    pub site: &'a str,
+    /// Optional request correlation ID.
+    pub request_id: &'a str,
+    /// Exact HTTP status code returned by `/__silkgate/verify` (`200`, `400`, `403`, `408`, `429`).
+    pub status: u16,
     /// Outcome code (`"passed_silent"`, `"passed_checkbox"`, `"challenge_checkbox"`, `"failed_challenge"`).
     pub outcome: &'static str,
     /// Optional internal 20-signal probe forensic code.
@@ -175,12 +257,14 @@ pub(crate) struct CompletedAccessEvent<'a> {
 /// Shared non-blocking `JSONL` request audit & security event stream handle cloned across listener tasks.
 pub struct EventLogSink {
     pipeline: OnceLock<Option<Arc<ActiveAuditPipeline>>>,
+    bound_metrics: Arc<Mutex<Option<Weak<GatewayMetrics>>>>,
 }
 
 impl std::fmt::Debug for EventLogSink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EventLogSink")
             .field("initialized", &self.pipeline.get().is_some())
+            .field("metrics_bound", &self.bound_metrics.lock().is_some())
             .finish()
     }
 }
@@ -194,9 +278,24 @@ impl Default for EventLogSink {
 impl EventLogSink {
     /// Creates an uninitialized sink (`0` threads and `0` heap allocations until enabled).
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             pipeline: OnceLock::new(),
+            bound_metrics: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Binds `metrics` weakly so background writer I/O or periodic sweep drop counts publish
+    /// directly into `event_logs_dropped_total` without waiting for subsequent logged traffic.
+    pub fn bind_metrics(&self, metrics: &Arc<GatewayMetrics>) {
+        *self.bound_metrics.lock() = Some(Arc::downgrade(metrics));
+        self.drain_pending_drops(metrics);
+    }
+
+    /// Transfers any pending background writer drop count into `metrics` in `O(1)` without blocking.
+    pub fn drain_pending_drops(&self, metrics: &GatewayMetrics) {
+        if let Some(Some(pipe)) = self.pipeline.get() {
+            pipe.flush_unreported_drops(metrics);
         }
     }
 
@@ -210,6 +309,7 @@ impl EventLogSink {
         logging: &LoggingConfig,
         record_id: u64,
         evt: &InterceptEvent<'_>,
+        site: &str,
         status: Option<u16>,
         request_id: &str,
         query: Option<&str>,
@@ -234,6 +334,7 @@ impl EventLogSink {
             client_ip_addr: None,
             network: evt.network,
             host: evt.host,
+            site,
             method: evt.method,
             path: evt.path,
             query,
@@ -266,7 +367,7 @@ impl EventLogSink {
         metrics: &GatewayMetrics,
     ) {
         self.emit_intercept_detailed(
-            logging, record_id, evt, None, "", None, "", "", "", None, metrics,
+            logging, record_id, evt, "", None, "", None, "", "", "", None, metrics,
         );
     }
 
@@ -274,7 +375,7 @@ impl EventLogSink {
     pub fn emit_verify(
         &self,
         logging: &LoggingConfig,
-        event: VerifyStreamEvent,
+        event: VerifyStreamEvent<'_>,
         metrics: &GatewayMetrics,
     ) {
         let Some(target) = SinkTarget::from_config(logging) else {
@@ -283,25 +384,22 @@ impl EventLogSink {
         if logging.scope == LogScope::Blocked && event.outcome != "failed_challenge" {
             return;
         }
-        let status = match event.outcome {
-            "failed_challenge" => Some(403),
-            _ => Some(200),
-        };
         let input = AuditRecordInput {
             timestamp_unix: event.timestamp_unix,
             kind: "verify",
             intercept_id: event.intercept_id,
-            request_id: "",
+            request_id: event.request_id,
             client_ip: "",
             client_ip_addr: Some(event.client_ip),
             network: None,
-            host: "",
+            host: event.host,
+            site: event.site,
             method: "POST",
             path: "/__silkgate/verify",
             query: None,
             proto: "",
             tls_tier: "",
-            status,
+            status: Some(event.status),
             upstream_status: None,
             upstream_target: "",
             action: event.outcome,
@@ -335,21 +433,48 @@ impl EventLogSink {
     /// Signals the writer thread to reopen its active file descriptor (for `SIGHUP` / external `logrotate`).
     pub fn reopen(&self) {
         if let Some(Some(pipe)) = self.pipeline.get() {
-            pipe.sweep_partial_shards();
+            let _barrier_guard = pipe.barrier_lock.lock();
+            for (target, chunk, records) in pipe.drain_shards_for_barrier() {
+                pipe.dispatch_chunk(target, chunk, records, false, None);
+            }
             let _ = pipe.tx.try_send(WriterCommand::Reopen);
         }
     }
 
-    /// Synchronously sweeps all 16 worker shards, flushes queued chunks to disk, and waits for any
-    /// background `.gz` archive compression job (used on graceful shutdown, Admin log queries, and tests).
+    /// Synchronously sweeps all 16 worker shards without dropping buffered records, flushes queued
+    /// chunks to disk, and waits for any background `.gz` archive compression job.
     pub fn flush(&self) {
+        self.flush_internal(None);
+    }
+
+    fn flush_internal(&self, on_after_drain_before_enqueue: Option<&mut dyn FnMut()>) {
         let Some(Some(pipe)) = self.pipeline.get() else {
             return;
         };
-        pipe.sweep_partial_shards();
-        let (ack_tx, ack_rx) = sync_channel(1);
-        if pipe.tx.send(WriterCommand::Flush(ack_tx)).is_ok() {
-            let _ = ack_rx.recv_timeout(Duration::from_secs(5));
+        let ack_rx = {
+            let _barrier_guard = pipe.barrier_lock.lock();
+            let drained = pipe.drain_shards_for_barrier();
+            if let Some(hook) = on_after_drain_before_enqueue {
+                hook();
+            }
+            for (target, chunk, records) in drained {
+                pipe.dispatch_chunk(target, chunk, records, true, None);
+            }
+            let (ack_tx, ack_rx) = sync_channel(1);
+            if pipe.tx.send(WriterCommand::Flush(ack_tx)).is_err() {
+                return;
+            }
+            ack_rx
+        };
+        let _ = ack_rx.recv();
+    }
+
+    /// Synchronously flushes all buffered shards and transfers any background writer I/O or sweep
+    /// drop counts into `metrics.event_logs_dropped_total`.
+    pub fn flush_with_metrics(&self, metrics: &GatewayMetrics) {
+        self.flush();
+        if let Some(Some(pipe)) = self.pipeline.get() {
+            pipe.flush_unreported_drops(metrics);
         }
     }
 
@@ -360,12 +485,15 @@ impl EventLogSink {
         input: &AuditRecordInput<'_>,
         metrics: &GatewayMetrics,
     ) {
-        let maybe_pipe = self.pipeline.get_or_init(spawn_pipeline_threads);
+        let maybe_pipe = self
+            .pipeline
+            .get_or_init(|| spawn_pipeline_threads(Arc::clone(&self.bound_metrics)));
         let Some(pipe) = maybe_pipe else {
             metrics.inc_event_log_dropped();
             return;
         };
 
+        let _enqueue_guard = pipe.enqueue_gate.read();
         let shard_idx = pipe.next_shard.fetch_add(1, Ordering::Relaxed) & (SHARD_COUNT - 1);
         let Some(shard_mutex) = pipe.shards.get(shard_idx) else {
             return;
@@ -409,10 +537,12 @@ impl EventLogSink {
         }
 
         if let Some((old_t, old_b, old_c)) = prev_flush {
-            pipe.dispatch_chunk(old_t, old_b, old_c, Some(metrics));
+            pipe.dispatch_chunk(old_t, old_b, old_c, false, Some(metrics));
         }
         if let Some((cur_t, cur_b, cur_c)) = ready_flush {
-            pipe.dispatch_chunk(cur_t, cur_b, cur_c, Some(metrics));
+            pipe.dispatch_chunk(cur_t, cur_b, cur_c, false, Some(metrics));
+        } else {
+            pipe.flush_unreported_drops(metrics);
         }
     }
 }
@@ -426,17 +556,24 @@ fn is_hard_block_action(action: &str) -> bool {
             | "rate_limit_429"
             | "failed_challenge"
             | "observe_deny_403"
+            | "observe_api_403"
             | "observe_sig_403"
             | "observe_rate_429"
     )
 }
 
-fn spawn_pipeline_threads() -> Option<Arc<ActiveAuditPipeline>> {
+fn spawn_pipeline_threads(
+    bound_metrics: Arc<Mutex<Option<Weak<GatewayMetrics>>>>,
+) -> Option<Arc<ActiveAuditPipeline>> {
     let (tx, rx) = sync_channel::<WriterCommand>(WRITER_QUEUE_CAPACITY);
     let pipeline = Arc::new(ActiveAuditPipeline {
+        barrier_lock: Mutex::new(()),
+        enqueue_gate: RwLock::new(()),
         shards: std::array::from_fn(|_| Mutex::new(ShardBuffer::default())),
         recycled: Mutex::new(Vec::with_capacity(MAX_RECYCLED_BUFFERS)),
         next_shard: AtomicUsize::new(0),
+        unreported_drops: AtomicU64::new(0),
+        bound_metrics,
         tx,
     });
     let writer_pipe = Arc::clone(&pipeline);
@@ -449,13 +586,20 @@ fn spawn_pipeline_threads() -> Option<Arc<ActiveAuditPipeline>> {
 
 fn run_writer_loop(pipeline: &Arc<ActiveAuditPipeline>, rx: &Receiver<WriterCommand>) {
     let mut coalesce_buf: Vec<u8> = Vec::with_capacity(SYSCALL_COALESCE_WATERMARK + 32 * 1024);
+    let mut coalesce_records = 0_u64;
     let mut rotator = AuditFileRotator::new();
+    let mut last_partial_sweep = Instant::now();
 
     loop {
+        if last_partial_sweep.elapsed() >= PARTIAL_SHARD_SWEEP_INTERVAL {
+            pipeline.sweep_partial_shards_background();
+            last_partial_sweep = Instant::now();
+        }
         let first = match rx.recv_timeout(PARTIAL_SHARD_SWEEP_INTERVAL) {
             Ok(cmd) => cmd,
             Err(RecvTimeoutError::Timeout) => {
-                pipeline.sweep_partial_shards();
+                pipeline.sweep_partial_shards_background();
+                last_partial_sweep = Instant::now();
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => break,
@@ -464,8 +608,13 @@ fn run_writer_loop(pipeline: &Arc<ActiveAuditPipeline>, rx: &Receiver<WriterComm
         let mut pending_ack: Option<SyncSender<()>> = None;
         let mut pending_reopen = false;
         let mut current_target: Option<SinkTarget> = match first {
-            WriterCommand::Chunk { target, bytes } => {
+            WriterCommand::Chunk {
+                target,
+                bytes,
+                records,
+            } => {
                 coalesce_buf.extend_from_slice(&bytes);
+                coalesce_records = coalesce_records.saturating_add(records);
                 pipeline.return_recycled_buffer(bytes);
                 Some(target)
             }
@@ -482,15 +631,23 @@ fn run_writer_loop(pipeline: &Arc<ActiveAuditPipeline>, rx: &Receiver<WriterComm
 
         while coalesce_buf.len() < SYSCALL_COALESCE_WATERMARK {
             match rx.try_recv() {
-                Ok(WriterCommand::Chunk { target, bytes }) => {
+                Ok(WriterCommand::Chunk {
+                    target,
+                    bytes,
+                    records,
+                }) => {
                     if current_target.as_ref() != Some(&target) {
                         if let Some(prev_target) = current_target.take() {
-                            flush_coalesced(&prev_target, &coalesce_buf, &mut rotator);
+                            if !flush_coalesced(&prev_target, &coalesce_buf, &mut rotator) {
+                                pipeline.record_drops(coalesce_records, None);
+                            }
                             coalesce_buf.clear();
+                            coalesce_records = 0;
                         }
                         current_target = Some(target);
                     }
                     coalesce_buf.extend_from_slice(&bytes);
+                    coalesce_records = coalesce_records.saturating_add(records);
                     pipeline.return_recycled_buffer(bytes);
                 }
                 Ok(WriterCommand::Reopen) => {
@@ -508,8 +665,11 @@ fn run_writer_loop(pipeline: &Arc<ActiveAuditPipeline>, rx: &Receiver<WriterComm
         if let Some(active_target) = current_target.take()
             && !coalesce_buf.is_empty()
         {
-            flush_coalesced(&active_target, &coalesce_buf, &mut rotator);
+            if !flush_coalesced(&active_target, &coalesce_buf, &mut rotator) {
+                pipeline.record_drops(coalesce_records, None);
+            }
             coalesce_buf.clear();
+            coalesce_records = 0;
         }
         if pending_reopen {
             rotator.reopen();
@@ -521,15 +681,13 @@ fn run_writer_loop(pipeline: &Arc<ActiveAuditPipeline>, rx: &Receiver<WriterComm
     }
 }
 
-fn flush_coalesced(target: &SinkTarget, batch: &[u8], rotator: &mut AuditFileRotator) {
+fn flush_coalesced(target: &SinkTarget, batch: &[u8], rotator: &mut AuditFileRotator) -> bool {
     match target {
         SinkTarget::Stdout => {
             let mut stdout = io::stdout().lock();
-            let _ = stdout.write_all(batch);
+            stdout.write_all(batch).is_ok()
         }
-        SinkTarget::File(spec) => {
-            rotator.write_batch(spec, batch);
-        }
+        SinkTarget::File(spec) => rotator.write_batch(spec, batch),
     }
 }
 
@@ -540,160 +698,5 @@ pub fn new_shared_event_log_sink() -> Arc<EventLogSink> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::io::Read;
-    use std::net::Ipv4Addr;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    use flate2::read::GzDecoder;
-
-    use super::*;
-    use crate::proxy::audit_rotate::numbered_backup_path;
-
-    #[test]
-    fn sharded_pipeline_batches_jsonl_rotates_multi_file_gzip_and_handles_external_logrotate() {
-        let dir = std::env::temp_dir().join(format!(
-            "sg-event-log-v2-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        assert!(fs::create_dir_all(&dir).is_ok());
-        let log_path = dir.join("events.jsonl");
-
-        let sink = EventLogSink::new();
-        let metrics = GatewayMetrics::new();
-
-        // 1. Disabled mode (`Off`) does not initialize the pipeline or create files:
-        let off_cfg = LoggingConfig::default();
-        sink.emit_intercept(
-            &off_cfg,
-            1,
-            &InterceptEvent {
-                timestamp_unix: 100,
-                client_ip: "198.51.100.1",
-                host: "",
-                method: "GET",
-                path: "/.env",
-                user_agent: "GPTBot/1.2",
-                category: "ai_training",
-                reason: "bot_category_policy",
-                action: "deny_403",
-                network: None,
-            },
-            &metrics,
-        );
-        assert!(sink.pipeline.get().is_none());
-        assert!(!log_path.exists());
-
-        // 2. Enabled file mode sweeps shards on `flush()` and writes valid JSONL lines:
-        let file_cfg = LoggingConfig {
-            event_log: EventLogMode::File,
-            file: log_path.clone(),
-            max_file_size_mb: 1,
-            ..LoggingConfig::default()
-        };
-        for idx in 1..=5_u64 {
-            sink.emit_intercept(
-                &file_cfg,
-                idx,
-                &InterceptEvent {
-                    timestamp_unix: 1_765_000_000 + idx,
-                    client_ip: "198.51.100.42",
-                    host: "app.example.com",
-                    method: "GET",
-                    path: "/pricing",
-                    user_agent: "HeadlessChrome/136.0",
-                    category: "visitor",
-                    reason: "missing_cookie",
-                    action: "challenge_checkbox",
-                    network: None,
-                },
-                &metrics,
-            );
-        }
-        sink.emit_verify(
-            &file_cfg,
-            VerifyStreamEvent {
-                timestamp_unix: 1_765_000_006,
-                intercept_id: Some(5),
-                client_ip: IpAddr::V4(Ipv4Addr::new(198, 51, 100, 42)),
-                outcome: "failed_challenge",
-                verify_detail: Some("kinematics_dead_center_or_linear"),
-            },
-            &metrics,
-        );
-        sink.flush();
-
-        let content = fs::read_to_string(&log_path).unwrap_or_default();
-        let lines: Vec<&str> = content.lines().collect();
-        assert_eq!(lines.len(), 6);
-        assert!(
-            lines
-                .last()
-                .is_some_and(|l| l.contains("kinematics_dead_center_or_linear"))
-        );
-
-        // 3. External `logrotate` moves active file and calls `reopen()` (SIGHUP):
-        let external_moved = dir.join("events.jsonl.external");
-        assert!(fs::rename(&log_path, &external_moved).is_ok());
-        sink.reopen();
-        sink.emit_intercept(
-            &file_cfg,
-            99,
-            &InterceptEvent {
-                timestamp_unix: 1_765_000_100,
-                client_ip: "198.51.100.88",
-                host: "app.example.com",
-                method: "GET",
-                path: "/after-rotate",
-                user_agent: "curl/8.0",
-                category: "visitor",
-                reason: "missing_cookie",
-                action: "deny_403",
-                network: None,
-            },
-            &metrics,
-        );
-        sink.flush();
-        let reopened_text = fs::read_to_string(&log_path).unwrap_or_default();
-        assert!(reopened_text.contains("/after-rotate"));
-
-        // 4. Multi-file `.gz` rotation keeps `.1.gz` and `.2.gz` readable via `GzDecoder`:
-        let mut rotator = AuditFileRotator::new();
-        let rot_base = dir.join("audit.jsonl");
-        let spec = FileRotationSpec {
-            path: rot_base.clone(),
-            max_bytes: 80,
-            max_files: 2,
-            compress_rotated: true,
-        };
-        rotator.write_batch(
-            &spec,
-            b"{\"seq\":1,\"msg\":\"first-batch-line-padding-xxxxxxxxxx\"}\n",
-        );
-        rotator.write_batch(
-            &spec,
-            b"{\"seq\":2,\"msg\":\"second-batch-line-padding-xxxxxxxxx\"}\n",
-        );
-        rotator.write_batch(
-            &spec,
-            b"{\"seq\":3,\"msg\":\"third-batch-line-padding-xxxxxxxxxx\"}\n",
-        );
-        rotator.flush_compression();
-
-        let gz_1 = numbered_backup_path(&rot_base, 1, true);
-        let gz_2 = numbered_backup_path(&rot_base, 2, true);
-        assert!(gz_1.is_file());
-        assert!(gz_2.is_file());
-        if let Ok(file_1) = fs::File::open(&gz_1) {
-            let mut decoded = String::new();
-            let _ = GzDecoder::new(file_1).read_to_string(&mut decoded);
-            assert!(decoded.contains("\"seq\":2"));
-        }
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "event_log_tests.rs"]
+mod tests;

@@ -1,11 +1,12 @@
 //! Global and bounded per-site (`[[sites]]`, `<= 32` domains) `24h` (`1-minute`, `1,440` buckets)
 //! and `7d` (`1-hour`, `168` buckets) traffic trend collector and cold-path persistence hooks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dashmap::DashMap;
+use parking_lot::Mutex;
 
 use super::metrics_trend_ring::FixedTrendRing;
 pub use super::metrics_trend_ring::{
@@ -94,6 +95,7 @@ pub struct TrafficTrendsCollector {
     events_sequence: AtomicU64,
     global: DualHorizonTrendSeries,
     sites: DashMap<String, Arc<DualHorizonTrendSeries>>,
+    site_insert_lock: Mutex<Option<HashSet<String>>>,
 }
 
 impl Default for TrafficTrendsCollector {
@@ -110,6 +112,7 @@ impl TrafficTrendsCollector {
             events_sequence: AtomicU64::new(0),
             global: DualHorizonTrendSeries::new(),
             sites: DashMap::with_shard_amount(16),
+            site_insert_lock: Mutex::new(None),
         }
     }
 
@@ -157,6 +160,24 @@ impl TrafficTrendsCollector {
         country: &str,
         asn: Option<u32>,
     ) {
+        self.record_intercept_spike_for_site(now_sec, None, host, path, category, country, asn);
+    }
+
+    /// Records dominant target & source spike attribution, optionally creating/updating `explicit_site_key`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal zero-allocation spike recorder passing borrowed intercept fields directly"
+    )]
+    pub fn record_intercept_spike_for_site(
+        &self,
+        now_sec: u64,
+        explicit_site_key: Option<&str>,
+        host: &str,
+        path: &str,
+        category: &str,
+        country: &str,
+        asn: Option<u32>,
+    ) {
         let global_target = if host.is_empty() {
             truncate_str(path, 96)
         } else {
@@ -165,22 +186,45 @@ impl TrafficTrendsCollector {
         let source = format_spike_source(category, country, asn);
         self.global.record_spike(now_sec, &global_target, &source);
 
-        if !host.is_empty() {
+        let local_path = truncate_str(path, 96);
+        if let Some(site_key) = explicit_site_key
+            && let Some(series) = self.get_or_create_site_series(site_key)
+        {
+            series.record_spike(now_sec, &local_path, &source);
+        } else if !host.is_empty() {
             let lower_host = host.to_ascii_lowercase();
-            let local_path = truncate_str(path, 96);
             if let Some(existing_site) = self.sites.get(lower_host.as_str()) {
                 existing_site.record_spike(now_sec, &local_path, &source);
             } else {
+                let mut best_match: Option<(usize, Arc<DualHorizonTrendSeries>)> = None;
                 for entry in &self.sites {
-                    if entry.key().starts_with("*.")
-                        && host_pattern_matches(entry.key(), &lower_host)
+                    let key = entry.key();
+                    if key.starts_with("*.")
+                        && host_pattern_matches(key, &lower_host)
+                        && best_match.as_ref().is_none_or(|(len, _)| key.len() > *len)
                     {
-                        entry.value().record_spike(now_sec, &local_path, &source);
-                        break;
+                        best_match = Some((key.len(), Arc::clone(entry.value())));
                     }
+                }
+                if let Some((_, series)) = best_match {
+                    series.record_spike(now_sec, &local_path, &source);
                 }
             }
         }
+        self.events_sequence.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Removes site trend rings whose keys are no longer present in `active_site_keys` after a hot
+    /// reload and updates the admission set so stale in-flight requests cannot resurrect removed rings.
+    pub fn reconcile_configured_sites(&self, active_site_keys: &[String]) {
+        let mut guard = self.site_insert_lock.lock();
+        let allowed: HashSet<String> = active_site_keys
+            .iter()
+            .map(|raw| truncate_str(&raw.trim().to_ascii_lowercase(), 255))
+            .filter(|clean| !clean.is_empty())
+            .collect();
+        self.sites.retain(|key, _| allowed.contains(key));
+        *guard = Some(allowed);
         self.events_sequence.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -214,9 +258,15 @@ impl TrafficTrendsCollector {
             },
             effective_now,
         );
+        let allowed_snapshot = self.site_insert_lock.lock().clone();
         for (site_host, site_view) in saved.sites.iter().take(MAX_TRACKED_SITE_TRENDS) {
             let clean_key = truncate_str(&site_host.trim().to_ascii_lowercase(), 255);
             if clean_key.is_empty() || site_view.is_empty() {
+                continue;
+            }
+            if let Some(allowed) = &allowed_snapshot
+                && !allowed.contains(&clean_key)
+            {
                 continue;
             }
             let series = Arc::new(DualHorizonTrendSeries::new());
@@ -242,14 +292,28 @@ impl TrafficTrendsCollector {
         if let Some(existing) = self.sites.get(normalized.as_str()) {
             return Some(Arc::clone(existing.value()));
         }
-        if self.sites.len() >= MAX_TRACKED_SITE_TRENDS {
+        let guard = self.site_insert_lock.lock();
+        if let Some(existing) = self.sites.get(normalized.as_str()) {
+            return Some(Arc::clone(existing.value()));
+        }
+        if let Some(allowed) = guard.as_ref()
+            && !allowed.contains(&normalized)
+        {
             return None;
         }
-        let entry = self
-            .sites
-            .entry(normalized)
-            .or_insert_with(|| Arc::new(DualHorizonTrendSeries::new()));
-        Some(Arc::clone(entry.value()))
+        if self.sites.len() >= MAX_TRACKED_SITE_TRENDS {
+            let now_sec = super::metrics_types::current_unix_sec();
+            let empty_key = self
+                .sites
+                .iter()
+                .find(|entry| entry.value().export_view(now_sec).is_empty())
+                .map(|entry| entry.key().clone());
+            let stale = empty_key?;
+            self.sites.remove(&stale);
+        }
+        let series = Arc::new(DualHorizonTrendSeries::new());
+        self.sites.insert(normalized, Arc::clone(&series));
+        Some(series)
     }
 }
 

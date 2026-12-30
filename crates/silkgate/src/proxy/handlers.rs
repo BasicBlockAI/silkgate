@@ -6,11 +6,14 @@ use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header
 use hyper::body::Incoming;
 
 pub(crate) use super::admin_mount::{
-    api_verification_required_response, dynamic_sig_required_response,
-    dynamic_sig_subrequest_response, header_str, json_response, session_rate_limited_response,
-    unix_now_ms, unix_now_secs,
+    IngressTrace, InterceptHttpContext, api_verification_required_response,
+    dynamic_sig_required_response, dynamic_sig_subrequest_response, finalize_gateway_response,
+    header_str, json_response, session_rate_limited_response, unix_now_ms, unix_now_secs,
 };
-use super::admin_mount::{dispatch_same_port_admin, match_same_port_admin};
+use super::admin_mount::{
+    build_ingress_trace, dispatch_same_port_admin, match_same_port_admin,
+    reject_malformed_framing_request,
+};
 use super::bot_feeds::BotFeedManager;
 use super::event_log::{EventLogSink, new_shared_event_log_sink};
 use super::fcrdns::FcrDnsVerifier;
@@ -21,7 +24,7 @@ use super::forward_auth::{
 };
 use super::forward_origin::{
     ForwardTransportMeta, forward_verified_request, resolve_http_proto_label,
-    resolve_or_mint_request_id, resolve_tls_tier_label,
+    resolve_tls_tier_label,
 };
 use super::gate_eval::{GateDecision, GateEvalInput, evaluate_gate_policy};
 use super::geoip::GeoIpResolver;
@@ -93,8 +96,11 @@ impl ProxyRuntime {
         let initial_snapshot = config.load();
         let initial_geoip = GeoIpResolver::from_config(&initial_snapshot.geoip);
         let initial_bot_feeds = BotFeedManager::from_config(&initial_snapshot.bots);
+        metrics.reconcile_site_trends(&initial_snapshot.configured_site_trend_keys());
         drop(initial_snapshot);
         let admin_creds = AdminCredentialManager::unconfigured_placeholder();
+        let event_log = new_shared_event_log_sink();
+        event_log.bind_metrics(&metrics);
         Self {
             config,
             master_secret: Arc::new(master_secret),
@@ -110,52 +116,32 @@ impl ProxyRuntime {
             admin_creds,
             telemetry_store: TelemetrySnapshotStore::in_memory(),
             tls_listener: ListenerTlsReloadHandle::Unbound,
-            event_log: new_shared_event_log_sink(),
+            event_log,
             upstream: UpstreamClient::new(),
         }
     }
 
-    /// Records an intercept in the 200-entry UI ring buffer and non-blockingly enqueues a `JSONL`
-    /// stream event when `[logging] event_log != "off"` (`0 ns` when `"off"`).
-    pub(crate) fn record_intercept_and_emit(
-        &self,
-        config: &SilkGateConfig,
-        event: InterceptEvent<'_>,
-    ) -> u64 {
-        self.record_intercept_with_http_context(config, event, None, None, None, "", "", None)
-    }
-
     /// Records an intercept and emits a `JSONL` event enriched with HTTP status and `forensic` fields.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Private proxy-layer intercept emitter carrying optional HTTP transport fields without heap wrapper"
-    )]
     pub(crate) fn record_intercept_with_http_context(
         &self,
         config: &SilkGateConfig,
         event: InterceptEvent<'_>,
-        status: Option<u16>,
-        headers: Option<&HeaderMap>,
-        query: Option<&str>,
-        proto: &str,
-        tls_tier: &str,
-        session_id: Option<u64>,
+        ctx: InterceptHttpContext<'_>,
     ) -> u64 {
-        let record_id = self.metrics.record_intercept(event);
+        let record_id = self
+            .metrics
+            .record_intercept_for_site(event, ctx.site_trend_key);
         if config.logging.event_log != EventLogMode::Off {
             let is_forensic = config.logging.detail == LogDetail::Forensic;
-            let req_id = headers
-                .map(|hdrs| resolve_or_mint_request_id(hdrs, false, is_forensic))
-                .unwrap_or_default();
             let referer = if is_forensic {
-                headers
+                ctx.headers
                     .and_then(|hdrs| header_str(hdrs, header::REFERER.as_str()))
                     .unwrap_or("")
             } else {
                 ""
             };
             let tag_buf;
-            let session_tag = if is_forensic && let Some(sid) = session_id {
+            let session_tag = if is_forensic && let Some(sid) = ctx.session_id {
                 tag_buf = super::audit_format::compute_session_tag(&self.master_secret, sid);
                 std::str::from_utf8(&tag_buf).ok()
             } else {
@@ -165,12 +151,13 @@ impl ProxyRuntime {
                 &config.logging,
                 record_id,
                 &event,
-                status,
-                &req_id,
-                query,
+                ctx.site_trend_key.unwrap_or(""),
+                ctx.status,
+                ctx.request_id,
+                ctx.query,
                 referer,
-                proto,
-                tls_tier,
+                ctx.proto,
+                ctx.tls_tier,
                 session_tag,
                 &self.metrics,
             );
@@ -234,16 +221,9 @@ pub async fn handle_proxy_request(
     native_tls: Option<Arc<NativeTlsProfile>>,
     request: Request<Incoming>,
 ) -> Result<Response<ProxyBody>, std::convert::Infallible> {
-    if has_smuggling_framing_anomaly(request.version(), request.headers()) {
-        runtime.metrics.inc_challenge_rejected();
-        return Ok(json_response(
-            StatusCode::BAD_REQUEST,
-            r#"{"error":"silkgate_malformed_framing"}"#,
-        ));
-    }
-
     let config = runtime.config.load();
     let client = resolve_client_identity(transport, request.headers(), &config);
+    let trace = build_ingress_trace(&config, &client, request.headers());
     let raw_request_host = resolve_effective_request_host(
         request.headers(),
         request.uri(),
@@ -252,6 +232,20 @@ pub async fn handle_proxy_request(
     );
     let normalized_request_host =
         raw_request_host.and_then(crate::core::route_policy::normalize_request_host);
+    let site_trend_key = config.resolve_site_trend_key(normalized_request_host.as_deref());
+
+    if has_smuggling_framing_anomaly(request.version(), request.headers()) {
+        return Ok(reject_malformed_framing_request(
+            &runtime,
+            &config,
+            &client,
+            &trace,
+            normalized_request_host.as_deref(),
+            site_trend_key,
+            &request,
+        ));
+    }
+
     let subnet = CanonicalSubnet::from_ip(client.client_ip);
     let strict_subnet = config.security.strict_ip_binding.then_some(subnet);
     let (effective_native_tls, allow_proxy_tls) =
@@ -263,9 +257,13 @@ pub async fn handle_proxy_request(
         raw_request_host,
         normalized_request_host.as_deref(),
     ) {
-        return Ok(json_response(
-            StatusCode::MISDIRECTED_REQUEST,
-            r#"{"error":"silkgate_misdirected_request"}"#,
+        return Ok(finalize_gateway_response(
+            json_response(
+                StatusCode::MISDIRECTED_REQUEST,
+                r#"{"error":"silkgate_misdirected_request"}"#,
+            ),
+            &config,
+            &trace.request_id,
         ));
     }
     let fingerprint = extract_protocol_fingerprint(
@@ -286,7 +284,8 @@ pub async fn handle_proxy_request(
 
     let path = request.uri().path();
     if path.starts_with("/__silkgate/") {
-        return Ok(handle_internal_endpoint(&runtime, &config, security, request).await);
+        let resp = handle_internal_endpoint(&runtime, &config, security, &trace, request).await;
+        return Ok(finalize_gateway_response(resp, &config, &trace.request_id));
     }
 
     if config.admin.enabled
@@ -316,6 +315,9 @@ pub async fn handle_proxy_request(
         &runtime,
         &config,
         GateEvalInput {
+            started_unix: trace.started_unix,
+            request_id: &trace.request_id,
+            site_trend_key,
             client_ip: client.client_ip,
             subnet,
             proto_hash: fingerprint.proto_hash,
@@ -327,40 +329,60 @@ pub async fn handle_proxy_request(
             proto: proto_label,
             tls_tier: tls_tier_label,
             is_navigation: is_browser_html_navigation(request.method(), request.headers()),
+            defer_static_accounting: true,
+            statuses: super::gate_eval::GateEvalStatusProfile::REVERSE_PROXY,
         },
     )
     .await;
 
+    let response = dispatch_gate_decision(
+        &runtime,
+        &config,
+        client,
+        ForwardTransportMeta {
+            proto_hash: fingerprint.proto_hash,
+            proto_label,
+            tls_tier_label,
+        },
+        &trace,
+        decision,
+        request,
+    )
+    .await;
+    Ok(finalize_gateway_response(
+        response,
+        &config,
+        &trace.request_id,
+    ))
+}
+
+async fn dispatch_gate_decision(
+    runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
+    client: ResolvedClient,
+    transport: ForwardTransportMeta,
+    trace: &IngressTrace,
+    decision: GateDecision,
+    request: Request<Incoming>,
+) -> Response<ProxyBody> {
     match decision {
-        GateDecision::Forward(forward) => Ok(forward_verified_request(
-            &runtime,
-            &config,
-            client,
-            ForwardTransportMeta {
-                proto_hash: fingerprint.proto_hash,
-                proto_label,
-                tls_tier_label,
-            },
-            &forward,
-            request,
-        )
-        .await),
-        GateDecision::Deny403 => Ok(forbidden_response(
-            "silkgate_access_denied",
-            &config.challenge,
-        )),
-        GateDecision::RequireDynamicSig(reason) => Ok(dynamic_sig_required_response(reason)),
-        GateDecision::RateLimited429 { retry_after_secs } => {
-            Ok(session_rate_limited_response(retry_after_secs))
+        GateDecision::Forward(forward) => {
+            forward_verified_request(runtime, config, client, transport, trace, &forward, request)
+                .await
         }
-        GateDecision::Challenge { level, record_id } => Ok(render_direct_challenge_or_api_403(
-            &runtime,
-            &config,
-            fingerprint.proto_hash,
+        GateDecision::Deny403 => forbidden_response("silkgate_access_denied", &config.challenge),
+        GateDecision::RequireDynamicSig(reason) => dynamic_sig_required_response(reason),
+        GateDecision::RateLimited429 { retry_after_secs } => {
+            session_rate_limited_response(retry_after_secs)
+        }
+        GateDecision::Challenge { level, record_id } => render_direct_challenge_or_api_403(
+            runtime,
+            config,
+            transport.proto_hash,
             level,
             record_id,
             &request,
-        )),
+        ),
     }
 }
 

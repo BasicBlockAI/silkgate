@@ -16,6 +16,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::ClientConfig as RustlsClientConfig;
 
+use super::audit_body::MeasuredRequestBody;
 use super::rfc9110::{
     UpstreamHostPolicy, UpstreamIdentityHeaders, is_safe_get_upgrade_request,
     prepare_upstream_request_headers, sanitize_upstream_response_headers,
@@ -69,7 +70,7 @@ const MAX_CACHED_UPSTREAM_TRANSPORTS: usize = 256;
 struct CachedTransport {
     key: TransportCacheKey,
     tls_config: Arc<RustlsClientConfig>,
-    clients: [Client<UpstreamConnector, Incoming>; UPSTREAM_POOL_SHARDS],
+    clients: [Client<UpstreamConnector, MeasuredRequestBody>; UPSTREAM_POOL_SHARDS],
     next_shard: AtomicUsize,
 }
 
@@ -91,7 +92,7 @@ impl CachedTransport {
         }
     }
 
-    fn pick_client(&self) -> Option<&Client<UpstreamConnector, Incoming>> {
+    fn pick_client(&self) -> Option<&Client<UpstreamConnector, MeasuredRequestBody>> {
         let idx = self.next_shard.fetch_add(1, Ordering::Relaxed) % UPSTREAM_POOL_SHARDS;
         self.clients.get(idx)
     }
@@ -161,7 +162,24 @@ impl UpstreamClient {
     /// Streams `req` to a host-resolved [`ResolvedUpstreamOrigin`] (`[[sites]]` or fallback `[server]`).
     pub async fn forward_to_origin(
         &self,
-        mut req: Request<Incoming>,
+        req: Request<Incoming>,
+        origin: ResolvedUpstreamOrigin<'_>,
+        client: ResolvedClient,
+        identity_headers: Option<UpstreamIdentityHeaders<'_>>,
+    ) -> Response<ProxyBody> {
+        self.forward_measured_to_origin(
+            req.map(MeasuredRequestBody::passthrough),
+            origin,
+            client,
+            identity_headers,
+        )
+        .await
+    }
+
+    /// Streams a measured [`MeasuredRequestBody`] request to `origin` without payload buffering.
+    pub(crate) async fn forward_measured_to_origin(
+        &self,
+        mut req: Request<MeasuredRequestBody>,
         origin: ResolvedUpstreamOrigin<'_>,
         client: ResolvedClient,
         identity_headers: Option<UpstreamIdentityHeaders<'_>>,
@@ -300,7 +318,7 @@ impl UpstreamClient {
 }
 
 async fn forward_websocket_upgrade(
-    req: &mut Request<Incoming>,
+    req: &mut Request<MeasuredRequestBody>,
     target: &UpstreamTarget,
     tls_config: &Arc<RustlsClientConfig>,
     override_sni: Option<&str>,

@@ -147,6 +147,7 @@ export interface AdminLocaleMessages {
     readonly legendBlocked: string;
     readonly legendOrigin5xx: string;
     readonly clickHint: string;
+    readonly keyboardHint: string;
     readonly inspectWindowButton: string;
     readonly topSpikeLabel: string;
     readonly empty: string;
@@ -166,7 +167,9 @@ export interface AdminLocaleMessages {
     readonly detailBadgeStandard: string;
     readonly detailBadgeForensic: string;
     readonly diskUsage: string;
+    readonly diskUsageOne: string;
     readonly diskCap: string;
+    readonly lastLoadedLabel: string;
     readonly filterAll: string;
     readonly filterPassed: string;
     readonly filterChallenged: string;
@@ -185,6 +188,8 @@ export interface AdminLocaleMessages {
     readonly exporting: string;
     readonly loading: string;
     readonly truncatedNotice: string;
+    readonly incompleteNotice: string;
+    readonly exportTruncatedNotice: string;
     readonly empty: string;
     readonly colStatus: string;
     readonly colDuration: string;

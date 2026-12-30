@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   UnauthorizedError,
@@ -11,7 +12,7 @@ import {
 import type { AdminLocaleMessages } from "../i18n/types";
 import { downloadFile } from "../utils/download";
 import { formatInterceptNetworkTag, hasMultiDomainPolicy } from "../utils/policy-helpers";
-import { collectTrendDomains, formatByteSize } from "../utils/trend-helpers";
+import { buildAuditRowKeys, collectTrendDomains, formatByteSize } from "../utils/trend-helpers";
 import { CopyButton, Icon } from "./Controls";
 import type { TrendWindowSelection } from "./TrafficTrendsCard";
 
@@ -19,6 +20,8 @@ interface AuditLogsPanelProps {
   readonly token: string;
   readonly config: AdminConfigResponse;
   readonly messages: AdminLocaleMessages;
+  readonly modeSwitcher?: ComponentChildren;
+  readonly refreshNonce?: number;
   readonly initialWindow?: TrendWindowSelection | null;
   readonly onClearWindow?: () => void;
   readonly onConfigureLogging: () => void;
@@ -69,10 +72,25 @@ function statusBadgeTone(status: number | null | undefined, action: string): str
   return "accent";
 }
 
+function formatClockTime(date: Date): string {
+  try {
+    return new Intl.DateTimeFormat(activeDocumentLocale(), {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(11, 19);
+  }
+}
+
 export function AuditLogsPanel({
   token,
   config,
   messages,
+  modeSwitcher,
+  refreshNonce = 0,
   initialWindow,
   onClearWindow,
   onConfigureLogging,
@@ -89,10 +107,13 @@ export function AuditLogsPanel({
   const [reloadTick, setReloadTick] = useState(0);
   const [loading, setLoading] = useState(true);
   const [exportingFormat, setExportingFormat] = useState<"csv" | "jsonl" | null>(null);
+  const [exportTruncatedCount, setExportTruncatedCount] = useState<number | null>(null);
+  const [lastLoadedAt, setLastLoadedAt] = useState<Date | null>(null);
   const [errorText, setErrorText] = useState("");
   const [data, setData] = useState<AuditLogQueryResponse | null>(null);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const filterEpochRef = useRef(0);
 
   useEffect(() => {
     setCustomWindow(initialWindow ?? null);
@@ -106,7 +127,7 @@ export function AuditLogsPanel({
     return () => clearTimeout(timer);
   }, [query]);
 
-  function buildParams(limit = 150): AuditLogQueryParams {
+  function buildParams(limit = 150, searchText = debouncedQuery): AuditLogQueryParams {
     const nowSec = Math.floor(Date.now() / 1000);
     let from: number | undefined;
     let to: number | undefined;
@@ -120,26 +141,32 @@ export function AuditLogsPanel({
     } else if (timePreset === "24h") {
       from = nowSec - 86400;
     }
+    const cleanQuery = searchText.trim();
     return {
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
-      ...(domainFilter ? { host: domainFilter } : {}),
+      ...(domainFilter ? { site: domainFilter } : {}),
       ...(action !== "all" ? { action } : {}),
       ...(statusFilter !== "all" ? { status: statusFilter } : {}),
-      ...(debouncedQuery.trim() ? { q: debouncedQuery.trim() } : {}),
+      ...(cleanQuery ? { q: cleanQuery } : {}),
       limit,
     };
   }
 
+  const loggingSignature = `${config.logging?.event_log ?? ""}:${config.logging?.scope ?? ""}:${config.logging?.detail ?? ""}:${config.logging?.file ?? ""}`;
+
   useEffect(() => {
     let cancelled = false;
+    filterEpochRef.current += 1;
     setLoading(true);
     setErrorText("");
+    setExportTruncatedCount(null);
     adminApi
-      .fetchAuditLogs(token, buildParams(150))
+      .fetchAuditLogs(token, buildParams(150, debouncedQuery))
       .then((res) => {
         if (!cancelled) {
           setData(res);
+          setLastLoadedAt(new Date());
           setLoading(false);
         }
       })
@@ -149,26 +176,52 @@ export function AuditLogsPanel({
           expired();
           return;
         }
+        setData((prev) =>
+          prev ? { ...prev, items: [], truncated: false, incomplete: false } : null,
+        );
         setErrorText(err instanceof Error ? err.message : messages.statusBanner.loadFailed);
         setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [token, action, statusFilter, domainFilter, timePreset, customWindow, debouncedQuery, reloadTick]);
+  }, [
+    token,
+    action,
+    statusFilter,
+    domainFilter,
+    timePreset,
+    customWindow,
+    debouncedQuery,
+    reloadTick,
+    refreshNonce,
+    loggingSignature,
+  ]);
 
   async function handleExport(format: "csv" | "jsonl") {
-    if (exportingFormat) return;
+    if (exportingFormat || loading) return;
+    const exportEpoch = filterEpochRef.current;
+    const exportQuerySnapshot = query.trim();
     setExportingFormat(format);
+    setExportTruncatedCount(null);
     try {
-      const content = await adminApi.exportAuditLogs(token, format, buildParams(5000));
+      const raw = await adminApi.exportAuditLogs(token, format, buildParams(5000, query));
+      const result =
+        typeof raw === "string" ? { content: raw, truncated: false, count: 0 } : raw;
       const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
       const mime = format === "csv" ? "text/csv;charset=utf-8" : "application/x-ndjson;charset=utf-8";
-      downloadFile(`silkgate-audit-${stamp}.${format}`, content, mime);
+      downloadFile(`silkgate-audit-${stamp}.${format}`, result.content, mime);
+      if (
+        result.truncated &&
+        filterEpochRef.current === exportEpoch &&
+        query.trim() === exportQuerySnapshot
+      ) {
+        setExportTruncatedCount(result.count || 5000);
+      }
     } catch (err) {
       if (err instanceof UnauthorizedError) {
         expired();
-      } else {
+      } else if (filterEpochRef.current === exportEpoch) {
         setErrorText(err instanceof Error ? err.message : messages.statusBanner.loadFailed);
       }
     } finally {
@@ -176,10 +229,10 @@ export function AuditLogsPanel({
     }
   }
 
-  const domainOptions = collectTrendDomains(undefined, config.sites, domainFilter);
+  const domainOptions = collectTrendDomains(undefined, config.sites, domainFilter, config.routes);
   const showDomainFilter =
     hasMultiDomainPolicy(config.sites, config.routes) ||
-    domainOptions.length > 0 ||
+    domainOptions.length > 1 ||
     Boolean(domainFilter);
 
   const actionFilters: readonly [AuditLogActionFilter, string][] = [
@@ -206,6 +259,7 @@ export function AuditLogsPanel({
   if (!loading && data && !data.enabled && data.files_count === 0) {
     return (
       <section class="panel inspector audit-disabled">
+        {modeSwitcher && <div class="panel-head inspector-head">{modeSwitcher}</div>}
         <div class="empty">
           <Icon name="file" size={28} />
           <strong>{copy.disabledTitle}</strong>
@@ -220,170 +274,210 @@ export function AuditLogsPanel({
   }
 
   const items = data?.items ?? [];
+  const rowKeys = buildAuditRowKeys(items);
+  const hasPendingTyping = query.trim() !== debouncedQuery.trim();
+  const exportDisabled =
+    loading || Boolean(exportingFormat) || Boolean(errorText) || (!items.length && !hasPendingTyping);
+  const diskSummary = data
+    ? (data.files_count === 1 ? copy.diskUsageOne : copy.diskUsage)
+        .replace("{used}", formatByteSize(data.total_disk_bytes))
+        .replace("{files}", String(data.files_count))
+    : "";
 
   return (
-    <section class="panel inspector audit-panel">
-      <div class="stream-toolbar audit-toolbar">
-        <div class="seg-group" role="group" aria-label={copy.title}>
-          {actionFilters.map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              class="seg-btn"
-              aria-pressed={action === id}
-              onClick={() => setAction(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <select
-          class="audit-select"
-          aria-label={copy.colStatus}
-          value={statusFilter}
-          onChange={(event) => setStatusFilter(event.currentTarget.value)}
-        >
-          <option value="all">{copy.statusAll}</option>
-          <option value="2xx">2xx</option>
-          <option value="4xx">4xx</option>
-          <option value="5xx">5xx</option>
-          <option value="403">403</option>
-          <option value="429">429</option>
-          <option value="502">502</option>
-        </select>
-
-        {showDomainFilter && (
-          <select
-            class="domain-filter"
-            aria-label={labels.domainFilterLabel}
-            value={domainFilter}
-            onChange={(event) => setDomainFilter(event.currentTarget.value)}
-          >
-            <option value="">{labels.domainFilterAll}</option>
-            {domainOptions.map((host) => (
-              <option key={host} value={host}>
-                {host}
-              </option>
-            ))}
-          </select>
-        )}
-
-        {customWindow ? (
-          <button
-            type="button"
-            class="btn small window-chip"
-            title={copy.clearWindow}
-            onClick={() => {
-              setCustomWindow(null);
-              onClearWindow?.();
-            }}
-          >
-            <Icon name="clock" size={13} />
-            {copy.windowChip.replace("{range}", formatWindowChipRange(customWindow.from, customWindow.to))}
-            <Icon name="close" size={13} />
-          </button>
-        ) : (
-          <select
-            class="audit-select"
-            aria-label={labels.colTime}
-            value={timePreset}
-            onChange={(event) => setTimePreset(event.currentTarget.value as QuickTimePreset)}
-          >
-            <option value="all">{copy.timeAll}</option>
-            <option value="15m">{copy.time15m}</option>
-            <option value="1h">{copy.time1h}</option>
-            <option value="24h">{copy.time24h}</option>
-          </select>
-        )}
-
-        <div class="input-icon">
-          <Icon name="search" />
-          <input
-            type="search"
-            ref={searchRef}
-            value={query}
-            aria-label={copy.searchPlaceholder}
-            placeholder={copy.searchPlaceholder}
-            onInput={(event) => setQuery(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && !event.isComposing) {
-                event.preventDefault();
-                setQuery("");
-              }
-            }}
-          />
-          {query && (
-            <button
-              type="button"
-              class="icon-button"
-              aria-label={ui.clear}
-              onClick={() => {
-                setQuery("");
-                searchRef.current?.focus();
-              }}
-            >
-              <Icon name="close" />
-            </button>
+    <section class="panel inspector audit-panel" aria-busy={loading}>
+      {(modeSwitcher || data) && (
+        <div class="panel-head inspector-head">
+          {modeSwitcher ?? <h2 class="audit-fallback-title">{copy.title}</h2>}
+          {data && (
+            <div class="tools audit-head-badges">
+              <span class="badge">{scopeBadge}</span>
+              <span class="badge">{detailBadge}</span>
+              <button type="button" class="text-button" onClick={onConfigureLogging}>
+                {data.enabled ? copy.policyLink : copy.configureButton}
+                <Icon name="arrow" />
+              </button>
+            </div>
           )}
         </div>
+      )}
 
-        <div class="tools">
-          <button
-            type="button"
-            class="btn"
-            aria-label={messages.header.refresh}
-            title={messages.header.refresh}
-            onClick={() => setReloadTick((val) => val + 1)}
-          >
-            <Icon name="refresh" />
-          </button>
-          <button
-            type="button"
-            class="btn"
-            disabled={!items.length || Boolean(exportingFormat)}
-            onClick={() => void handleExport("csv")}
-          >
-            <Icon name="download" />
-            {exportingFormat === "csv" ? copy.exporting : copy.exportCsv}
-          </button>
-          <button
-            type="button"
-            class="btn"
-            disabled={!items.length || Boolean(exportingFormat)}
-            onClick={() => void handleExport("jsonl")}
-          >
-            <Icon name="file" />
-            {exportingFormat === "jsonl" ? copy.exporting : copy.exportJsonl}
-          </button>
+      <div class="audit-toolbar">
+        <div class="audit-filter-row">
+          <div class="seg-group" role="group" aria-label={copy.title}>
+            {actionFilters.map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                class="seg-btn"
+                aria-pressed={action === id}
+                onClick={() => setAction(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div class="audit-select-group">
+            <select
+              class="audit-select"
+              aria-label={copy.colStatus}
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.currentTarget.value)}
+            >
+              <option value="all">{copy.statusAll}</option>
+              <option value="2xx">2xx</option>
+              <option value="4xx">4xx</option>
+              <option value="5xx">5xx</option>
+              <option value="403">403</option>
+              <option value="429">429</option>
+              <option value="502">502</option>
+            </select>
+
+            {showDomainFilter && (
+              <select
+                class="audit-select domain-filter"
+                aria-label={labels.domainFilterLabel}
+                value={domainFilter}
+                onChange={(event) => setDomainFilter(event.currentTarget.value)}
+              >
+                <option value="">{labels.domainFilterAll}</option>
+                {domainOptions.map((host) => (
+                  <option key={host} value={host}>
+                    {host}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {customWindow ? (
+              <button
+                type="button"
+                class="btn small window-chip"
+                title={copy.clearWindow}
+                onClick={() => {
+                  setCustomWindow(null);
+                  onClearWindow?.();
+                }}
+              >
+                <Icon name="clock" size={13} />
+                {copy.windowChip.replace("{range}", formatWindowChipRange(customWindow.from, customWindow.to))}
+                <Icon name="close" size={13} />
+              </button>
+            ) : (
+              <select
+                class="audit-select"
+                aria-label={labels.colTime}
+                value={timePreset}
+                onChange={(event) => setTimePreset(event.currentTarget.value as QuickTimePreset)}
+              >
+                <option value="all">{copy.timeAll}</option>
+                <option value="15m">{copy.time15m}</option>
+                <option value="1h">{copy.time1h}</option>
+                <option value="24h">{copy.time24h}</option>
+              </select>
+            )}
+          </div>
+        </div>
+
+        <div class="audit-search-row">
+          <div class="input-icon audit-search">
+            <Icon name="search" />
+            <input
+              type="search"
+              ref={searchRef}
+              value={query}
+              aria-label={copy.searchPlaceholder}
+              placeholder={copy.searchPlaceholder}
+              onInput={(event) => setQuery(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !event.isComposing) {
+                  event.preventDefault();
+                  setQuery("");
+                }
+              }}
+            />
+            {query && (
+              <button
+                type="button"
+                class="icon-button"
+                aria-label={ui.clear}
+                onClick={() => {
+                  setQuery("");
+                  searchRef.current?.focus();
+                }}
+              >
+                <Icon name="close" />
+              </button>
+            )}
+          </div>
+
+          <div class="tools audit-actions">
+            <button
+              type="button"
+              class="btn"
+              aria-label={messages.header.refresh}
+              title={messages.header.refresh}
+              disabled={loading}
+              onClick={() => setReloadTick((val) => val + 1)}
+            >
+              {loading ? <span class="spinner" /> : <Icon name="refresh" />}
+            </button>
+            <button
+              type="button"
+              class="btn"
+              disabled={exportDisabled}
+              onClick={() => void handleExport("csv")}
+            >
+              <Icon name="download" />
+              {exportingFormat === "csv" ? copy.exporting : copy.exportCsv}
+            </button>
+            <button
+              type="button"
+              class="btn"
+              disabled={exportDisabled}
+              onClick={() => void handleExport("jsonl")}
+            >
+              <Icon name="file" />
+              {exportingFormat === "jsonl" ? copy.exporting : copy.exportJsonl}
+            </button>
+          </div>
         </div>
       </div>
 
       {data && (
         <div class="audit-meta-bar">
-          <div class="tools audit-meta-info">
-            <span class="badge">{scopeBadge}</span>
-            <span class="badge">{detailBadge}</span>
-            <small class="truncate">
-              <code title={data.file_path}>{data.file_path}</code> ·{" "}
-              {copy.diskUsage
-                .replace("{used}", formatByteSize(data.total_disk_bytes))
-                .replace("{files}", String(data.files_count))}
-              {data.max_disk_bytes > 0 && (
-                <> ({copy.diskCap.replace("{max}", formatByteSize(data.max_disk_bytes))})</>
-              )}
-            </small>
+          <div class="audit-path-wrap">
+            <code class="truncate" title={data.file_path}>
+              {data.file_path}
+            </code>
+            <CopyButton value={data.file_path} messages={messages} compact />
           </div>
-          <button type="button" class="text-button" onClick={onConfigureLogging}>
-            {data.enabled ? copy.policyLink : copy.configureButton}
-            <Icon name="arrow" />
-          </button>
+          <div class="audit-storage-stats">
+            <span>{diskSummary}</span>
+            {data.max_disk_bytes > 0 && (
+              <span>· {copy.diskCap.replace("{max}", formatByteSize(data.max_disk_bytes))}</span>
+            )}
+            {lastLoadedAt && (
+              <span>· {copy.lastLoadedLabel.replace("{time}", formatClockTime(lastLoadedAt))}</span>
+            )}
+          </div>
         </div>
       )}
 
       {errorText && (
         <div class="notice err audit-inline-notice" role="alert">
           {errorText}
+        </div>
+      )}
+      {data?.incomplete && (
+        <div class="notice warn audit-inline-notice" role="alert">
+          {copy.incompleteNotice}
+        </div>
+      )}
+      {exportTruncatedCount !== null && (
+        <div class="notice warn audit-inline-notice" role="status">
+          {copy.exportTruncatedNotice.replace("{count}", String(exportTruncatedCount))}
         </div>
       )}
       {data?.truncated && (
@@ -403,7 +497,7 @@ export function AuditLogsPanel({
           {copy.empty}
         </div>
       ) : (
-        <div class="event-list audit-list">
+        <div class={`event-list audit-list ${loading ? "is-refreshing" : ""}`}>
           <div class="event-grid column-names audit-grid">
             <span>{labels.colTime}</span>
             <span>{copy.colStatus}</span>
@@ -414,7 +508,7 @@ export function AuditLogsPanel({
             <span />
           </div>
           {items.map((row: AuditLogRow, index: number) => {
-            const rowKey = `${row.ts}-${row.request_id || row.id || index}-${row.path || ""}`;
+            const rowKey = rowKeys[index] ?? `${row.kind}-${index}`;
             const open = expandedKey === rowKey;
             const tone = statusBadgeTone(row.status, row.action);
             const actionLabel = labels.actions[row.action] || row.action;

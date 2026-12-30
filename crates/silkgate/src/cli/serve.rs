@@ -38,12 +38,9 @@ impl RunningGateway {
     pub(super) fn reload_from_disk(&self) {
         match self.store.reload_from_disk_preserving_startup_and_commit(
             |candidate| self.runtime.tls_listener.prepare_update(candidate),
-            |_, prepared_tls| {
+            |fresh, prepared_tls| {
                 self.runtime.tls_listener.commit_update(prepared_tls);
                 self.runtime.upstream.notify_config_reloaded();
-            },
-        ) {
-            Ok((fresh, deferred)) => {
                 self.runtime.geoip.reload_if_changed(&fresh.geoip);
                 self.runtime
                     .bot_feeds
@@ -52,8 +49,14 @@ impl RunningGateway {
                     .metrics
                     .gearbox
                     .sync_config(fresh.gearbox.enabled, fresh.gearbox.sensitivity);
+                self.runtime
+                    .metrics
+                    .reconcile_site_trends(&fresh.configured_site_trend_keys());
                 self.runtime.admin_creds.reload_from_disk();
                 self.runtime.event_log.reopen();
+            },
+        ) {
+            Ok((fresh, deferred)) => {
                 if !deferred.is_empty() {
                     eprintln!(
                         "note: startup listener/credential path changes ({}) require `restart` to rebind; all site, TLS, and policy updates were hot-reloaded",
@@ -80,7 +83,7 @@ impl RunningGateway {
         for handle in self.join_handles {
             let _ = handle.await;
         }
-        self.runtime.event_log.flush();
+        self.runtime.event_log.flush_with_metrics(&self.metrics);
         let _ = self.telemetry_store.flush_if_dirty(&self.metrics);
     }
 }
@@ -182,6 +185,7 @@ pub(super) async fn start_gateway_listeners(
     let metrics = Arc::new(GatewayMetrics::new());
     let telemetry_store =
         TelemetrySnapshotStore::open_and_restore(initial_config.admin_telemetry_file(), &metrics);
+    metrics.reconcile_site_trends(&initial_config.configured_site_trend_keys());
     let (runtime, admin_bootstrap) = match build_proxy_runtime(
         &store,
         &initial_config,

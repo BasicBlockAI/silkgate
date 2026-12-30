@@ -499,7 +499,7 @@ async fn admin_subpath_https_context_enforces_login_and_password_change_rate_lim
 {
     use bytes::Bytes;
     use http::{Method, Request, StatusCode, header};
-    use http_body_util::{BodyExt, Full};
+    use http_body_util::Full;
     use hyper_util::client::legacy::Client;
     use hyper_util::client::legacy::connect::HttpConnector;
     use hyper_util::rt::TokioExecutor;
@@ -614,19 +614,6 @@ async fn admin_subpath_https_context_enforces_login_and_password_change_rate_lim
         .await?;
     assert_eq!(pw_429.status(), StatusCode::TOO_MANY_REQUESTS);
 
-    // Embedded `assets/*` immutable caching, `VerifiedCredentialRecord` redacted `Debug`, and `persist_record_atomic_0600` I/O errors:
-    let index_res = super::ui_assets::serve_embedded_ui_asset("/");
-    let index_bytes = index_res.into_body().collect().await?.to_bytes();
-    let index_html = String::from_utf8_lossy(&index_bytes);
-    if let Some(asset_idx) = index_html.find("assets/")
-        && let Some(tail) = index_html.get(asset_idx..)
-        && let Some(end_quote) = tail.find(['"', '\''])
-        && let Some(asset_rel) = tail.get(..end_quote)
-    {
-        let asset_res = super::ui_assets::serve_embedded_ui_asset(asset_rel);
-        assert_eq!(asset_res.status(), StatusCode::OK);
-    }
-
     let rec = build_hashed_record(
         String::from("/k9m2p4x8q1w5n3r64t"),
         String::from("sgadmin"),
@@ -642,5 +629,63 @@ async fn admin_subpath_https_context_enforces_login_and_password_change_rate_lim
     fs::write(&parent_blocker, b"x")?;
     assert!(persist_record_atomic_0600(&parent_blocker.join("admin.cred"), &rec).is_err());
     let _ = fs::remove_dir_all(&err_dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn embedded_ui_assets_negotiate_precompressed_gzip_and_identity_fallback() -> TestResult {
+    use http::{HeaderMap, HeaderValue, StatusCode, header};
+    use http_body_util::BodyExt;
+
+    let index_res = super::ui_assets::serve_embedded_ui_asset("/");
+    let index_bytes = index_res.into_body().collect().await?.to_bytes();
+    let index_html = String::from_utf8_lossy(&index_bytes);
+    if let Some(asset_idx) = index_html.find("assets/")
+        && let Some(tail) = index_html.get(asset_idx..)
+        && let Some(end_quote) = tail.find(['"', '\''])
+        && let Some(asset_rel) = tail.get(..end_quote)
+    {
+        let plain_res = super::ui_assets::serve_embedded_ui_asset(asset_rel);
+        assert_eq!(plain_res.status(), StatusCode::OK);
+        assert!(plain_res.headers().get(header::CONTENT_ENCODING).is_none());
+        let plain_len = plain_res.into_body().collect().await?.to_bytes().len();
+
+        let mut multi_hdrs = HeaderMap::new();
+        multi_hdrs.append(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+        multi_hdrs.append(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip;q=0.9"),
+        );
+        let gz_res = super::ui_assets::serve_embedded_ui_asset_for_headers(asset_rel, &multi_hdrs);
+        assert_eq!(gz_res.status(), StatusCode::OK);
+        assert_eq!(
+            gz_res
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok()),
+            Some("gzip")
+        );
+        let gz_len = gz_res.into_body().collect().await?.to_bytes().len();
+        assert!(gz_len > 0 && gz_len < plain_len);
+
+        let mut no_gz_hdrs = HeaderMap::new();
+        no_gz_hdrs.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip;q=0, identity;q=1"),
+        );
+        assert_eq!(
+            super::ui_assets::negotiate_asset_encoding(&no_gz_hdrs),
+            super::ui_assets::EncodingPreference::Identity
+        );
+
+        let mut reject_all = HeaderMap::new();
+        reject_all.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("br;q=1, *;q=0"),
+        );
+        let not_acceptable =
+            super::ui_assets::serve_embedded_ui_asset_for_headers(asset_rel, &reject_all);
+        assert_eq!(not_acceptable.status(), StatusCode::NOT_ACCEPTABLE);
+    }
     Ok(())
 }

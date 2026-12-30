@@ -417,6 +417,82 @@ level = \"silent\"
 }
 
 #[test]
+fn serialized_commit_callbacks_keep_site_trend_admission_ordered_under_concurrent_mutations()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+    use std::sync::mpsc::sync_channel;
+
+    use crate::core::metrics::{GatewayMetrics, TrendTrafficKind};
+
+    let store = Arc::new(ConfigStore::in_memory(SilkGateConfig::default_local())?);
+    let metrics = Arc::new(GatewayMetrics::new());
+    metrics.reconcile_site_trends(&store.load().configured_site_trend_keys());
+
+    // Thread A commits `[alpha.example.com]` first, then pauses AFTER releasing `write_gate`.
+    // While Thread A is paused post-commit, Thread B commits `[alpha.example.com, beta.example.com]`.
+    // Because site trend reconciliation runs INSIDE the `write_gate`-serialized commit closure,
+    // Thread A's resumption can never overwrite Thread B's admission of `beta.example.com`!
+    let (a_committed_tx, a_committed_rx) = sync_channel::<()>(1);
+    let (a_resume_tx, a_resume_rx) = sync_channel::<()>(1);
+
+    let store_a = Arc::clone(&store);
+    let metrics_a = Arc::clone(&metrics);
+    let handle_a = std::thread::spawn(move || -> Result<(), ConfigError> {
+        let patch_a = AdminConfigPatch {
+            sites: Some(vec![SiteConfig::new(
+                "alpha.example.com",
+                "http://127.0.0.1:4001",
+            )]),
+            ..AdminConfigPatch::default()
+        };
+        let _updated_a = store_a.apply_admin_patch_and_commit(
+            &patch_a,
+            |_| Ok(()),
+            |committed, ()| {
+                metrics_a.reconcile_site_trends(&committed.configured_site_trend_keys());
+            },
+        )?;
+        let _ = a_committed_tx.send(());
+        let _ = a_resume_rx.recv();
+        Ok(())
+    });
+
+    assert!(
+        a_committed_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .is_ok()
+    );
+
+    let patch_b = AdminConfigPatch {
+        sites: Some(vec![
+            SiteConfig::new("alpha.example.com", "http://127.0.0.1:4001"),
+            SiteConfig::new("beta.example.com", "http://127.0.0.1:4002"),
+        ]),
+        ..AdminConfigPatch::default()
+    };
+    let _updated_b = store.apply_admin_patch_and_commit(
+        &patch_b,
+        |_| Ok(()),
+        |committed, ()| {
+            metrics.reconcile_site_trends(&committed.configured_site_trend_keys());
+        },
+    )?;
+
+    let _ = a_resume_tx.send(());
+    if let Ok(res) = handle_a.join() {
+        res?;
+    }
+
+    metrics.record_site_trend_at(1_780_000_060, "beta.example.com", TrendTrafficKind::Passed);
+    let snap = metrics.trends_snapshot_at(1_780_000_060);
+    assert!(
+        snap.sites.contains_key("beta.example.com"),
+        "latest committed site beta.example.com must remain admitted and track traffic"
+    );
+    Ok(())
+}
+
+#[test]
 fn canonicalizes_ipv6_sites_preserves_toml_comments_and_defers_startup_binds_on_reload()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = unique_temp_dir("ipv6-comments-sighup");

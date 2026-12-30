@@ -3,7 +3,7 @@
  * Overview `24h` (`1m`) and `7d` (`1h`) traffic trend chart.
  */
 
-import type { SiteView, TrendBucketPoint, TrendsSnapshot } from "../api/types";
+import type { AuditLogRow, RouteRule, SiteView, TrendBucketPoint, TrendsSnapshot } from "../api/types";
 
 export type TrendRangeKey = "1h" | "6h" | "24h" | "7d";
 
@@ -46,16 +46,22 @@ const RANGE_SPECS: Readonly<Record<TrendRangeKey, RangeSpec>> = {
 };
 
 /**
- * Collects sorted selectable site domains from active trend rings and configured `[[sites]]`.
+ * Collects sorted selectable site domains from active trend rings, configured `[[sites]]`,
+ * and host-scoped `[[routes]]`.
  */
 export function collectTrendDomains(
   trends: TrendsSnapshot | undefined,
   configuredSites: readonly SiteView[] | undefined,
   selectedDomain = "",
+  configuredRoutes: readonly RouteRule[] | undefined = undefined,
 ): string[] {
   const seen = new Set<string>();
   for (const site of configuredSites ?? []) {
     const clean = site.host.trim().toLowerCase();
+    if (clean) seen.add(clean);
+  }
+  for (const route of configuredRoutes ?? []) {
+    const clean = route.host?.trim().toLowerCase() ?? "";
     if (clean) seen.add(clean);
   }
   if (trends?.sites) {
@@ -178,6 +184,23 @@ export function buildTrendSeries(
     upstreamErrorsTotal,
     totalRequests: passedTotal + challengedTotal + blockedTotal,
   };
+}
+
+/**
+ * Builds stable, pairwise-distinct Preact/expansion row identities for an audit log list.
+ *
+ * Includes `kind`, `id`, `request_id`, `action`, and `status` alongside an occurrence ordinal
+ * so companion Observe-mode `intercept` + `access` rows (or same-second requests when
+ * `propagate_request_id` is disabled) never collide or expand together.
+ */
+export function buildAuditRowKeys(items: readonly AuditLogRow[]): string[] {
+  const seenCounts = new Map<string, number>();
+  return items.map((row) => {
+    const base = `${row.kind}-${row.ts}-${row.id ?? ""}-${row.request_id ?? ""}-${row.action}-${row.status ?? ""}-${row.method ?? ""}-${row.host ?? ""}-${row.path ?? ""}`;
+    const count = seenCounts.get(base) ?? 0;
+    seenCounts.set(base, count + 1);
+    return `${base}#${count}`;
+  });
 }
 
 /**

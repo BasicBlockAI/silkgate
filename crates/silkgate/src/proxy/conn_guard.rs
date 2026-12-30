@@ -13,9 +13,11 @@ use bytes::Bytes;
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
 use hyper::body::{Body, Frame, Incoming, SizeHint};
-use hyper_util::rt::TokioExecutor;
 use hyper_util::server::conn::auto::Builder as AutoConnBuilder;
+use parking_lot::Mutex;
 use tokio::net::TcpStream;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 use super::reverse_proxy::ProxyBody;
 
@@ -43,6 +45,9 @@ const DEFAULT_IDLE_REAPER_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Hard drain deadline after `graceful_shutdown()` (`GOAWAY`) when zero streams remain active.
 const DEFAULT_GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Maximum wall-clock drain window on listener shutdown before aborting unending streams and joining their destructors.
+const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Interval between Hyper HTTP/2 `PING` keepalive frames.
 const DEFAULT_HTTP2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
 
@@ -64,6 +69,8 @@ pub(crate) struct ListenerPolicy {
     pub(crate) reaper_poll_interval: Duration,
     /// Post-`GOAWAY` socket drain timeout when `0` streams are active.
     pub(crate) graceful_drain_timeout: Duration,
+    /// Listener shutdown connection & stream drain deadline before forced abort + join.
+    pub(crate) shutdown_drain_timeout: Duration,
     /// Hyper HTTP/2 `PING` probe interval.
     pub(crate) http2_keep_alive_interval: Duration,
     /// Hyper HTTP/2 `PING ACK` deadline.
@@ -79,6 +86,7 @@ impl Default for ListenerPolicy {
             idle_keepalive_timeout: DEFAULT_IDLE_KEEPALIVE_TIMEOUT,
             reaper_poll_interval: DEFAULT_IDLE_REAPER_POLL_INTERVAL,
             graceful_drain_timeout: DEFAULT_GRACEFUL_DRAIN_TIMEOUT,
+            shutdown_drain_timeout: DEFAULT_SHUTDOWN_DRAIN_TIMEOUT,
             http2_keep_alive_interval: DEFAULT_HTTP2_KEEP_ALIVE_INTERVAL,
             http2_keep_alive_timeout: DEFAULT_HTTP2_KEEP_ALIVE_TIMEOUT,
         }
@@ -298,13 +306,124 @@ impl Body for TrackedResponseBody {
     }
 }
 
-/// Drives a `Hyper` HTTP/1.1 or HTTP/2 connection while closing sockets that remain idle with zero active streams.
+type ConnectionStreamBucket = Arc<Mutex<Vec<JoinHandle<()>>>>;
+
+/// Listener-scoped registry of per-connection HTTP/2 stream task buckets.
+///
+/// Isolates per-connection stream cancellation (closing Connection A never aborts Connection B's
+/// streams) while giving listener shutdown a strict completion barrier (`abort_and_join_all`) that
+/// awaits every spawned stream `JoinHandle` and its `Drop` audit guards before final log flush.
+#[derive(Clone, Default)]
+pub(super) struct ListenerStreamTracker {
+    buckets: Arc<Mutex<Vec<ConnectionStreamBucket>>>,
+}
+
+impl ListenerStreamTracker {
+    #[must_use]
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Allocates an isolated [`ScopedStreamExecutor`] for a newly accepted connection while
+    /// pruning any previously closed connection buckets whose stream tasks have all finished.
+    #[must_use]
+    pub(super) fn executor_for_connection(&self) -> ScopedStreamExecutor {
+        let conn_handles = Arc::new(Mutex::new(Vec::new()));
+        let mut buckets = self.buckets.lock();
+        buckets.retain(|bucket| {
+            if Arc::strong_count(bucket) > 1 {
+                return true;
+            }
+            let mut handles = bucket.lock();
+            handles.retain(|existing| !existing.is_finished());
+            !handles.is_empty()
+        });
+        buckets.push(Arc::clone(&conn_handles));
+        ScopedStreamExecutor {
+            handles: conn_handles,
+        }
+    }
+
+    /// Aborts any remaining spawned HTTP/2 stream tasks across all connections on this listener
+    /// and awaits every `JoinHandle` to completion so all stream `Drop` audit guards finish first.
+    pub(super) async fn abort_and_join_all(&self) {
+        loop {
+            let mut batch: Vec<JoinHandle<()>> = Vec::new();
+            {
+                let mut buckets = self.buckets.lock();
+                for bucket in buckets.iter() {
+                    let mut list = bucket.lock();
+                    batch.append(&mut *list);
+                }
+                buckets.retain(|bucket| Arc::strong_count(bucket) > 1);
+            }
+            if batch.is_empty() {
+                break;
+            }
+            for handle in &batch {
+                handle.abort();
+            }
+            for handle in batch {
+                let _ = handle.await;
+            }
+        }
+    }
+}
+
+/// Per-connection Hyper stream executor tracking HTTP/2 stream `JoinHandle`s spawned on one socket.
+#[derive(Clone, Default)]
+pub(super) struct ScopedStreamExecutor {
+    handles: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+impl ScopedStreamExecutor {
+    fn abort_connection_streams(&self) {
+        let mut list = self.handles.lock();
+        list.retain(|existing| !existing.is_finished());
+        for handle in list.iter() {
+            handle.abort();
+        }
+    }
+}
+
+impl<Fut> hyper::rt::Executor<Fut> for ScopedStreamExecutor
+where
+    Fut: Future + Send + 'static,
+    Fut::Output: Send + 'static,
+{
+    fn execute(&self, fut: Fut) {
+        let join_handle = tokio::spawn(async move {
+            let _ = fut.await;
+        });
+        let mut list = self.handles.lock();
+        list.retain(|existing| !existing.is_finished());
+        list.push(join_handle);
+    }
+}
+
+struct StreamTasksAbortGuard {
+    executor: ScopedStreamExecutor,
+}
+
+impl Drop for StreamTasksAbortGuard {
+    fn drop(&mut self) {
+        // Trigger cancellation for THIS connection's unfinished streams immediately on socket exit;
+        // their `JoinHandle`s remain inside `self.executor.handles` (registered in
+        // `ListenerStreamTracker`) so shutdown `abort_and_join_all().await` joins their destructors.
+        self.executor.abort_connection_streams();
+    }
+}
+
+/// Drives a `Hyper` HTTP/1.1 or HTTP/2 connection while closing sockets that remain idle with zero active streams
+/// or initiating Hyper graceful shutdown (`GOAWAY` / keep-alive close) on daemon shutdown.
 pub(super) async fn drive_connection_with_idle_reaper<I, S>(
-    builder: &AutoConnBuilder<TokioExecutor>,
+    builder: &AutoConnBuilder<ScopedStreamExecutor>,
+    executor: ScopedStreamExecutor,
     io: I,
     service: S,
     activity: Arc<ConnectionActivity>,
     policy: ListenerPolicy,
+    mut shutdown_rx: watch::Receiver<bool>,
 ) where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
     S: hyper::service::Service<
@@ -316,6 +435,7 @@ pub(super) async fn drive_connection_with_idle_reaper<I, S>(
         + 'static,
     S::Future: Send + 'static,
 {
+    let _abort_guard = StreamTasksAbortGuard { executor };
     let conn = builder.serve_connection_with_upgrades(io, service);
     tokio::pin!(conn);
 
@@ -325,11 +445,21 @@ pub(super) async fn drive_connection_with_idle_reaper<I, S>(
     check_interval.tick().await;
 
     let mut shutdown_started_at: Option<Instant> = None;
+    if *shutdown_rx.borrow() {
+        conn.as_mut().graceful_shutdown();
+        shutdown_started_at = Some(Instant::now());
+    }
 
     loop {
         tokio::select! {
             _ = conn.as_mut() => {
                 return;
+            }
+            changed = shutdown_rx.changed(), if shutdown_started_at.is_none() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    conn.as_mut().graceful_shutdown();
+                    shutdown_started_at = Some(Instant::now());
+                }
             }
             _ = check_interval.tick() => {
                 let now = Instant::now();

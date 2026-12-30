@@ -49,6 +49,7 @@ export function Gateway(props: GatewayProps) {
   const [active, setActive] = useState<Workspace>("overview");
   const [logsMode, setLogsMode] = useState<LogsViewMode>("live");
   const [auditWindow, setAuditWindow] = useState<TrendWindowSelection | null>(null);
+  const [manualRefreshNonce, setManualRefreshNonce] = useState(0);
   const [leaving, setLeaving] = useState(false);
   const [crawlerJump, setCrawlerJump] = useState(0);
   const [tomlJump, setTomlJump] = useState(0);
@@ -248,7 +249,15 @@ export function Gateway(props: GatewayProps) {
                   <Icon name={paused ? "play" : "pause"} size={14} />
                   {paused ? ui.resume : ui.pause}
                 </button>
-                <button class="btn" title={header.refresh} aria-label={header.refresh} onClick={refresh}>
+                <button
+                  class="btn"
+                  title={header.refresh}
+                  aria-label={header.refresh}
+                  onClick={() => {
+                    refresh();
+                    setManualRefreshNonce((value) => value + 1);
+                  }}
+                >
                   <Icon name="refresh" />
                 </button>
               </div>
@@ -316,53 +325,58 @@ export function Gateway(props: GatewayProps) {
               )}
               {active === "intercepts" && (
                 <div class="stack">
-                  <div class="between logs-mode-bar">
-                    <div class="seg-group" role="group" aria-label={nav.liveIntercepts}>
-                      <button
-                        type="button"
-                        class="seg-btn"
-                        aria-pressed={logsMode === "live"}
-                        onClick={() => setLogsMode("live")}
-                      >
-                        <Icon name="pulse" size={15} />
-                        {messages.auditLogs.tabLive}
-                      </button>
-                      <button
-                        type="button"
-                        class="seg-btn"
-                        aria-pressed={logsMode === "audit"}
-                        onClick={() => setLogsMode("audit")}
-                      >
-                        <Icon name="file" size={15} />
-                        {messages.auditLogs.tabAudit}
-                      </button>
-                    </div>
-                  </div>
-                  {logsMode === "live" ? (
-                    <InterceptsPanel
-                      {...{ messages, config, busy }}
-                      items={telemetry.events}
-                      onAllowlist={(path, host) =>
-                        quickChange(() => adminApi.allowlistPath(token, path, host), "pathAllowlisted")
-                      }
-                      onSetIpRule={(ip, mode) =>
-                        quickChange(() => adminApi.setIpRule(token, ip, mode), "ipRuleUpdated")
-                      }
-                    />
-                  ) : (
-                    <AuditLogsPanel
-                      token={token}
-                      config={config}
-                      messages={messages}
-                      initialWindow={auditWindow}
-                      onClearWindow={() => setAuditWindow(null)}
-                      onConfigureLogging={() => {
-                        setLoggingJump((value) => value + 1);
-                        open("policies");
-                      }}
-                      expired={expired}
-                    />
-                  )}
+                  {(() => {
+                    const logsModeSwitcher = (
+                      <div class="seg-group logs-mode-switch" role="group" aria-label={nav.liveIntercepts}>
+                        <button
+                          type="button"
+                          class="seg-btn"
+                          aria-pressed={logsMode === "live"}
+                          onClick={() => setLogsMode("live")}
+                        >
+                          <Icon name="pulse" size={15} />
+                          {messages.auditLogs.tabLive}
+                        </button>
+                        <button
+                          type="button"
+                          class="seg-btn"
+                          aria-pressed={logsMode === "audit"}
+                          onClick={() => setLogsMode("audit")}
+                        >
+                          <Icon name="file" size={15} />
+                          {messages.auditLogs.tabAudit}
+                        </button>
+                      </div>
+                    );
+                    return logsMode === "live" ? (
+                      <InterceptsPanel
+                        {...{ messages, config, busy }}
+                        modeSwitcher={logsModeSwitcher}
+                        items={telemetry.events}
+                        onAllowlist={(path, host) =>
+                          quickChange(() => adminApi.allowlistPath(token, path, host), "pathAllowlisted")
+                        }
+                        onSetIpRule={(ip, mode) =>
+                          quickChange(() => adminApi.setIpRule(token, ip, mode), "ipRuleUpdated")
+                        }
+                      />
+                    ) : (
+                      <AuditLogsPanel
+                        token={token}
+                        config={config}
+                        messages={messages}
+                        modeSwitcher={logsModeSwitcher}
+                        refreshNonce={manualRefreshNonce}
+                        initialWindow={auditWindow}
+                        onClearWindow={() => setAuditWindow(null)}
+                        onConfigureLogging={() => {
+                          setLoggingJump((value) => value + 1);
+                          open("policies");
+                        }}
+                        expired={expired}
+                      />
+                    );
+                  })()}
                 </div>
               )}
               <div hidden={active !== "policies"}>

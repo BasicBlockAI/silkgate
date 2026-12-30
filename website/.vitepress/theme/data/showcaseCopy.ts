@@ -17,10 +17,28 @@ export function buildSampleShowcasePayload(): {
   intercepts: PublicInterceptItem[];
 } {
   const base = SAMPLE_SHOWCASE_BASE_UNIX;
+  const sampleMinutes = Array.from({ length: 48 }, (_, index) => {
+    const ts = base - (47 - index) * 1800;
+    const wave = Math.sin(index * 0.34) * 0.42 + 1;
+    const spike = index === 36 || index === 37 ? 3.2 : 1;
+    return {
+      ts,
+      passed: Math.round(980 * wave),
+      challenged: Math.round(74 * wave * (spike > 1 ? 1.8 : 1)),
+      blocked: Math.round(135 * wave * spike),
+      upstream_errors: 0,
+    };
+  });
   return {
     metrics: {
       recent_60s_passed: 1482,
       recent_60s_intercepted: 94,
+      trends: {
+        now_unix: base,
+        minutes_24h: sampleMinutes,
+        hours_7d: [],
+        sites: {},
+      },
       human_passed_total: 48920,
       exempt_passed_total: 112400,
       silent_challenges_issued: 9410,
@@ -182,6 +200,7 @@ const en = {
   updatedNow: "Just updated", updatedSecsAgo: "{s}s ago", stale: "Refresh failed", checking: "Connecting…",
   noEvent: "No matching request in the log yet.", unavailable: "Live data unavailable. Showing sample data.",
   latestInterceptsTab: "Recent requests", topAsnsTab: "Top networks", viewAllLink: "View log →",
+  trendsTitle: "24-hour traffic trends", trendsPersisted: "Saved across restarts",
   copyBtn: "Copy", copiedBtn: "Copied", copyFailed: "Select and copy manually", traffic: "Data source",
   highlight: "Test request", forensics: "Why this happened",
   signals: {
@@ -241,6 +260,7 @@ export const SHOWCASE_COPY: Record<SiteLocale, ShowcaseLocaleCopy> = {
     updatedNow: "刚刚更新", updatedSecsAgo: "{s} 秒前更新", stale: "刷新失败", checking: "正在连接…",
     noEvent: "日志里暂时没有对应的请求。", unavailable: "暂时无法获取实时流量，当前显示样例数据。",
     latestInterceptsTab: "最近请求", topAsnsTab: "主要来源网络", viewAllLink: "查看日志 →",
+    trendsTitle: "24 小时分时流量趋势", trendsPersisted: "重启保留",
     copyBtn: "复制", copiedBtn: "已复制", copyFailed: "请选中文本后手动复制", traffic: "数据来源",
     highlight: "测试请求", forensics: "处理原因",
     signals: {

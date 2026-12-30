@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
 import type { AdminConfigResponse, InterceptRecord, IpRuleMode } from "../api/client";
 import type { AdminLocaleMessages } from "../i18n/types";
@@ -13,6 +14,7 @@ import {
 import {
   canQuickAllowlistIntercept,
   hasMultiDomainPolicy,
+  hostPatternMatches,
   isIpInDenyList,
   isLoopbackIp,
   isPathExemptByFirstMatch,
@@ -25,11 +27,20 @@ interface InterceptsProps {
   config: AdminConfigResponse;
   messages: AdminLocaleMessages;
   busy: boolean;
+  modeSwitcher?: ComponentChildren;
   onAllowlist: (path: string, host?: string) => Promise<boolean>;
   onSetIpRule: (ip: string, mode: IpRuleMode) => Promise<boolean>;
 }
 
-export function InterceptsPanel({ items, config, messages, busy, onAllowlist, onSetIpRule }: InterceptsProps) {
+export function InterceptsPanel({
+  items,
+  config,
+  messages,
+  busy,
+  modeSwitcher,
+  onAllowlist,
+  onSetIpRule,
+}: InterceptsProps) {
   const [filter, setFilter] = useState<InterceptFilterKind>("all");
   const [domainFilter, setDomainFilter] = useState("");
   const [{ query, exactIp }, setSearch] = useState({ query: "", exactIp: false });
@@ -38,12 +49,17 @@ export function InterceptsPanel({ items, config, messages, busy, onAllowlist, on
   const search = useRef<HTMLInputElement>(null);
   const { intercepts: copy, ui } = messages;
   const multiDomainActive = hasMultiDomainPolicy(config.sites, config.routes);
-  const domainOptions = collectInterceptDomains(items, config.sites, domainFilter);
+  const domainOptions = collectInterceptDomains(items, config.sites, domainFilter, config.routes);
   const showDomainFilter = multiDomainActive || domainOptions.length > 1 || Boolean(domainFilter);
   const searching = query.trim().length > 0;
   const records = searching || inspecting ? snapshot : items;
   const domainScopedRecords = domainFilter
-    ? records.filter((row) => (row.host?.toLowerCase() ?? "") === domainFilter)
+    ? records.filter((row) => {
+        const lowerHost = row.host?.toLowerCase() ?? "";
+        return domainFilter.startsWith("*.")
+          ? hostPatternMatches(domainFilter, lowerHost)
+          : lowerHost === domainFilter;
+      })
     : records;
   const counts = countInterceptFilterGroups(domainScopedRecords);
   const nowUnix = Math.floor(Date.now() / 1000);
@@ -120,6 +136,7 @@ export function InterceptsPanel({ items, config, messages, busy, onAllowlist, on
 
   return (
     <section class="panel inspector">
+      {modeSwitcher && <div class="panel-head inspector-head">{modeSwitcher}</div>}
       <div class="stream-toolbar">
         <div class="seg-group" role="group" aria-label={copy.sectionTitle}>
           {(Object.keys(filters) as InterceptFilterKind[]).map((id) => (

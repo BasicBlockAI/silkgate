@@ -65,7 +65,7 @@ describe("Visual policy changes", () => {
       assert.deepEqual(editAdvanced(local, { logging: edited }), { logging: edited });
     }
     assert.deepEqual(
-      editAdvanced(local, { loggingExcludePathsInput: " /healthz, /internal/* , /healthz " }),
+      editAdvanced(local, { loggingExcludePathsInput: " /healthz\n/internal/*\n/healthz " }),
       { logging: { ...logging, exclude_paths: ["/healthz", "/internal/*"] } },
     );
     for (const max_file_size_mb of [-1, 1025, 1.5, NaN]) {
@@ -74,9 +74,38 @@ describe("Visual policy changes", () => {
     for (const max_files of [0, 31, 2.5, NaN]) {
       assert.equal(editAdvanced(local, { logging: { ...logging, max_files } }), null);
     }
-    for (const loggingExcludePathsInput of ["relative/path", "/*/middle"]) {
+    const over1024Utf8BytesUnicode = `/${"日".repeat(401)}`; // 402 chars, 1204 UTF-8 bytes (> 1024 B)
+    for (const loggingExcludePathsInput of [
+      "relative/path",
+      "/*/middle",
+      "/has space",
+      over1024Utf8BytesUnicode,
+    ]) {
       assert.equal(editAdvanced(local, { loggingExcludePathsInput }), null);
     }
+
+    // Comma+slash paths (`/reports/a,/b`) and >256-char paths round-trip AND survive editing losslessly:
+    const longPath = `/${"segment/".repeat(45)}end`;
+    const commaCfg = {
+      ...local,
+      logging: { ...logging, exclude_paths: ["/reports/a,/b", longPath] },
+    };
+    const commaDraft = createDraft(commaCfg);
+    assert.deepEqual(changedPolicy(commaCfg, commaDraft), {});
+    assert.deepEqual(changedPolicy(commaCfg, { ...commaDraft, mode: "observe" }), {
+      protection_mode: "observe",
+    });
+    assert.deepEqual(
+      editAdvanced(commaCfg, {
+        loggingExcludePathsInput: `${commaDraft.advanced.loggingExcludePathsInput}\n/new-entry`,
+      }),
+      {
+        logging: {
+          ...logging,
+          exclude_paths: ["/reports/a,/b", longPath, "/new-entry"],
+        },
+      },
+    );
   });
 
   it("submits only edited fields, ignoring equivalent list and route formatting", () => {

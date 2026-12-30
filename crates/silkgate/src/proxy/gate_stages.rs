@@ -6,7 +6,8 @@ use silkgate_proto::{BotAction, GateLevel};
 use super::fcrdns::FcrDnsOutcome;
 use super::gate_eval::{ForwardDecision, GateDecision, GateEvalInput};
 use super::handlers::{
-    MAX_SAME_NAME_COOKIE_CANDIDATES, ProxyRuntime, extract_named_cookies, header_str,
+    InterceptHttpContext, MAX_SAME_NAME_COOKIE_CANDIDATES, ProxyRuntime, extract_named_cookies,
+    header_str,
 };
 use crate::config::{ResolvedRoutePolicy, SilkGateConfig};
 use crate::core::api_shield::{SessionRateVerdict, VerifyApiSigInput};
@@ -17,7 +18,7 @@ use crate::core::bots::{
 use crate::core::cookie::{
     CookieRejectReason, CookieVerdict, CookieVerifyParams, ProtocolProfileHash, verify_pass_cookie,
 };
-use crate::core::metrics::InterceptEvent;
+use crate::core::metrics::{InterceptEvent, TrendTrafficKind};
 
 pub(super) fn conclude_deny_or_observe(
     is_observe: bool,
@@ -91,7 +92,7 @@ pub(super) fn evaluate_cookie_stage(
     network_identity: &IpNetworkIdentity,
     now_unix: u64,
     is_observe: bool,
-) -> Result<GateDecision, &'static str> {
+) -> Result<(GateDecision, Option<TrendTrafficKind>), &'static str> {
     let cookie_verdict = select_best_pass_cookie_verdict(runtime, config, input, now_unix);
 
     let can_renew_cookie = input.is_navigation
@@ -143,10 +144,10 @@ pub(super) fn evaluate_cookie_stage(
             is_observe,
         },
     ) {
-        return Ok(shield_block);
+        return Ok((shield_block, Some(TrendTrafficKind::Blocked)));
     }
 
-    runtime.metrics.inc_human_passed();
+    runtime.metrics.inc_human_passed_at(now_unix);
     if config.gearbox.enabled {
         runtime.metrics.gearbox.record_existing_human_hit(now_unix);
     }
@@ -155,13 +156,16 @@ pub(super) fn evaluate_cookie_stage(
             .metrics
             .record_asn_traffic(network_identity, AsnTrafficOutcome::Allowed);
     }
-    Ok(GateDecision::Forward(ForwardDecision {
-        renew_cookie,
-        traffic_class: "human",
-        human_session_id: Some(session_id),
-        network: Some(network_identity.clone()),
-        unverified_static_guess: false,
-    }))
+    Ok((
+        GateDecision::Forward(ForwardDecision {
+            renew_cookie,
+            traffic_class: "human",
+            human_session_id: Some(session_id),
+            network: Some(network_identity.clone()),
+            unverified_static_guess: false,
+        }),
+        Some(TrendTrafficKind::Passed),
+    ))
 }
 
 fn is_renewable_spa_subrequest(headers: &http::HeaderMap, allow_same_site: bool) -> bool {
@@ -284,11 +288,11 @@ fn evaluate_api_shield_controls(
         let reason_str = sig_reject.as_reason_str();
         let ip_text = input.client_ip.to_string();
         let user_agent = header_str(input.headers, header::USER_AGENT.as_str()).unwrap_or("");
-        runtime.metrics.inc_dynamic_sig_blocked();
+        runtime.metrics.inc_dynamic_sig_blocked_at(now_unix);
         runtime
             .metrics
             .record_asn_traffic(network_identity, AsnTrafficOutcome::Denied);
-        runtime.record_intercept_with_http_context(
+        let _ = runtime.record_intercept_with_http_context(
             config,
             InterceptEvent {
                 timestamp_unix: now_unix,
@@ -306,12 +310,20 @@ fn evaluate_api_shield_controls(
                 },
                 network: Some(network_identity),
             },
-            Some(if is_observe { 200 } else { 403 }),
-            Some(input.headers),
-            input.query,
-            input.proto,
-            input.tls_tier,
-            Some(session_id),
+            InterceptHttpContext {
+                status: if is_observe {
+                    input.statuses.observe
+                } else {
+                    Some(input.statuses.sig_reject)
+                },
+                request_id: input.request_id,
+                headers: Some(input.headers),
+                query: input.query,
+                proto: input.proto,
+                tls_tier: input.tls_tier,
+                session_id: Some(session_id),
+                site_trend_key: input.site_trend_key,
+            },
         );
         return Some(if is_observe {
             GateDecision::Forward(ForwardDecision {
@@ -333,11 +345,11 @@ fn evaluate_api_shield_controls(
     {
         let ip_text = input.client_ip.to_string();
         let user_agent = header_str(input.headers, header::USER_AGENT.as_str()).unwrap_or("");
-        runtime.metrics.inc_session_rate_limited();
+        runtime.metrics.inc_session_rate_limited_at(now_unix);
         runtime
             .metrics
             .record_asn_traffic(network_identity, AsnTrafficOutcome::Denied);
-        runtime.record_intercept_with_http_context(
+        let _ = runtime.record_intercept_with_http_context(
             config,
             InterceptEvent {
                 timestamp_unix: now_unix,
@@ -355,12 +367,20 @@ fn evaluate_api_shield_controls(
                 },
                 network: Some(network_identity),
             },
-            Some(if is_observe { 200 } else { 429 }),
-            Some(input.headers),
-            input.query,
-            input.proto,
-            input.tls_tier,
-            Some(session_id),
+            InterceptHttpContext {
+                status: if is_observe {
+                    input.statuses.observe
+                } else {
+                    Some(input.statuses.rate_limit)
+                },
+                request_id: input.request_id,
+                headers: Some(input.headers),
+                query: input.query,
+                proto: input.proto,
+                tls_tier: input.tls_tier,
+                session_id: Some(session_id),
+                site_trend_key: input.site_trend_key,
+            },
         );
         return Some(if is_observe {
             GateDecision::Forward(ForwardDecision {
@@ -386,7 +406,7 @@ pub(super) async fn evaluate_crawler_stage(
     network_identity: &IpNetworkIdentity,
     now_unix: u64,
     is_observe: bool,
-) -> Result<GateDecision, Option<&'static str>> {
+) -> Result<(GateDecision, Option<TrendTrafficKind>), Option<&'static str>> {
     let bot_check = classify_user_agent(
         user_agent,
         &config.bots,
@@ -417,19 +437,22 @@ pub(super) async fn evaluate_crawler_stage(
             let verified = outcome == FcrDnsOutcome::Verified;
             let (kind, action) =
                 resolve_verified_crawler_disposition(identity, verified, &config.bots);
-            runtime.metrics.record_crawler(kind, action);
+            runtime.metrics.record_crawler_at(now_unix, kind, action);
             match action {
                 BotAction::Allow => {
                     runtime
                         .metrics
                         .record_asn_traffic(network_identity, AsnTrafficOutcome::Allowed);
-                    Ok(GateDecision::Forward(ForwardDecision {
-                        renew_cookie: None,
-                        traffic_class: kind.as_str(),
-                        human_session_id: None,
-                        network: Some(network_identity.clone()),
-                        unverified_static_guess: false,
-                    }))
+                    Ok((
+                        GateDecision::Forward(ForwardDecision {
+                            renew_cookie: None,
+                            traffic_class: kind.as_str(),
+                            human_session_id: None,
+                            network: Some(network_identity.clone()),
+                            unverified_static_guess: false,
+                        }),
+                        Some(TrendTrafficKind::Passed),
+                    ))
                 }
                 BotAction::Deny => {
                     record_crawler_denial(
@@ -447,9 +470,9 @@ pub(super) async fn evaluate_crawler_stage(
                             "fcrdns_or_cidr_failed"
                         },
                     );
-                    Ok(conclude_deny_or_observe(
-                        is_observe,
-                        network_identity.clone(),
+                    Ok((
+                        conclude_deny_or_observe(is_observe, network_identity.clone()),
+                        Some(TrendTrafficKind::Blocked),
                     ))
                 }
                 BotAction::Challenge => Err(Some(if verified {
@@ -460,19 +483,22 @@ pub(super) async fn evaluate_crawler_stage(
             }
         }
         InitialBotClassification::Immediate { kind, action, .. } => {
-            runtime.metrics.record_crawler(kind, action);
+            runtime.metrics.record_crawler_at(now_unix, kind, action);
             match action {
                 BotAction::Allow => {
                     runtime
                         .metrics
                         .record_asn_traffic(network_identity, AsnTrafficOutcome::Allowed);
-                    Ok(GateDecision::Forward(ForwardDecision {
-                        renew_cookie: None,
-                        traffic_class: kind.as_str(),
-                        human_session_id: None,
-                        network: Some(network_identity.clone()),
-                        unverified_static_guess: false,
-                    }))
+                    Ok((
+                        GateDecision::Forward(ForwardDecision {
+                            renew_cookie: None,
+                            traffic_class: kind.as_str(),
+                            human_session_id: None,
+                            network: Some(network_identity.clone()),
+                            unverified_static_guess: false,
+                        }),
+                        Some(TrendTrafficKind::Passed),
+                    ))
                 }
                 BotAction::Deny => {
                     record_crawler_denial(
@@ -486,9 +512,9 @@ pub(super) async fn evaluate_crawler_stage(
                         kind.as_str(),
                         "bot_category_policy",
                     );
-                    Ok(conclude_deny_or_observe(
-                        is_observe,
-                        network_identity.clone(),
+                    Ok((
+                        conclude_deny_or_observe(is_observe, network_identity.clone()),
+                        Some(TrendTrafficKind::Blocked),
                     ))
                 }
                 BotAction::Challenge => Err(Some("bot_category_challenge")),
@@ -517,7 +543,7 @@ fn record_crawler_denial(
     runtime
         .metrics
         .record_asn_traffic(network_identity, AsnTrafficOutcome::Denied);
-    runtime.record_intercept_with_http_context(
+    let _ = runtime.record_intercept_with_http_context(
         config,
         InterceptEvent {
             timestamp_unix: now_unix,
@@ -535,11 +561,19 @@ fn record_crawler_denial(
             },
             network: Some(network_identity),
         },
-        Some(if is_observe { 200 } else { 403 }),
-        Some(input.headers),
-        input.query,
-        input.proto,
-        input.tls_tier,
-        None,
+        InterceptHttpContext {
+            status: if is_observe {
+                input.statuses.observe
+            } else {
+                Some(403)
+            },
+            request_id: input.request_id,
+            headers: Some(input.headers),
+            query: input.query,
+            proto: input.proto,
+            tls_tier: input.tls_tier,
+            session_id: None,
+            site_trend_key: input.site_trend_key,
+        },
     );
 }

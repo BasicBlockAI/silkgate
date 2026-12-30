@@ -101,18 +101,21 @@ pub(super) async fn handle_put_raw_toml(
     match state.config.apply_raw_toml_and_commit(
         &payload.toml,
         |candidate| state.tls_listener.prepare_update(candidate),
-        |_, prepared_tls| {
+        |updated, prepared_tls| {
             state.tls_listener.commit_update(prepared_tls);
             state.upstream.notify_config_reloaded();
-        },
-    ) {
-        Ok(updated) => {
             state.geoip.reload_if_changed(&updated.geoip);
             state
                 .metrics
                 .gearbox
                 .sync_config(updated.gearbox.enabled, updated.gearbox.sensitivity);
+            state
+                .metrics
+                .reconcile_site_trends(&updated.configured_site_trend_keys());
             state.bot_feeds.reconcile_configured_specs(&updated.bots);
+        },
+    ) {
+        Ok(updated) => {
             let feeds_mgr = Arc::clone(&state.bot_feeds);
             if !updated.bots.auto_sync_official_feeds && updated.bots.remote_feeds.is_empty() {
                 let _ = feeds_mgr.sync_now().await;

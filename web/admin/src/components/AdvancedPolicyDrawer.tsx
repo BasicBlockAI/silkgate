@@ -279,7 +279,8 @@ export function AdvancedPolicyDrawer(props: AdvancedProps) {
               : ui.badPattern
           }
         >
-          <input
+          <textarea
+            rows={3}
             placeholder={copy.loggingExcludePathsPlaceholder}
             disabled={logging.event_log === "off"}
             value={draft.loggingExcludePathsInput ?? ""}

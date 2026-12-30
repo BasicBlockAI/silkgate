@@ -46,6 +46,13 @@ const SENSITIVE_QUERY_KEYS: &[&str] = &[
     "auth",
     "authorization",
     "ticket",
+    "session",
+    "session_id",
+    "sess",
+    "cookie",
+    "credential",
+    "private_key",
+    "otp",
 ];
 
 /// Process-wide lock-free monotonic request trace ID generator (`~3 ns`, zero per-request syscalls).
@@ -126,6 +133,7 @@ pub(crate) struct AuditRecordInput<'a> {
     pub(crate) client_ip_addr: Option<IpAddr>,
     pub(crate) network: Option<&'a IpNetworkIdentity>,
     pub(crate) host: &'a str,
+    pub(crate) site: &'a str,
     pub(crate) method: &'a str,
     pub(crate) path: &'a str,
     pub(crate) query: Option<&'a str>,
@@ -167,7 +175,7 @@ pub(crate) fn write_audit_jsonl_line(
     );
     write_audit_outcome_and_metrics(out, record, include_standard);
     if include_forensic {
-        write_audit_forensic_tail(out, record);
+        write_audit_forensic_tail(out, record, redact_sensitive_query);
     }
     out.extend_from_slice(b"}\n");
 }
@@ -186,7 +194,7 @@ fn write_audit_identity_and_target(
         write_key_u64(out, b",\"id\":", id);
     }
     if include_forensic && !record.request_id.is_empty() {
-        write_key_escaped_str(out, b",\"request_id\":", record.request_id, 48);
+        write_key_escaped_str(out, b",\"request_id\":", record.request_id, 64);
     }
 
     if let Some(addr) = record.client_ip_addr {
@@ -214,6 +222,9 @@ fn write_audit_identity_and_target(
 
     if !record.host.is_empty() {
         write_key_escaped_str(out, b",\"host\":", record.host, MAX_LOG_HOST_BYTES);
+    }
+    if !record.site.is_empty() {
+        write_key_escaped_str(out, b",\"site\":", record.site, MAX_LOG_HOST_BYTES);
     }
     if !record.method.is_empty() {
         write_key_escaped_str(out, b",\"method\":", record.method, 16);
@@ -269,10 +280,10 @@ fn write_audit_outcome_and_metrics(
         if let Some(up_ms) = record.upstream_ms {
             write_key_u64(out, b",\"upstream_ms\":", up_ms);
         }
-        if let Some(b_in) = record.bytes_in.filter(|&b| b > 0) {
+        if let Some(b_in) = record.bytes_in {
             write_key_u64(out, b",\"bytes_in\":", b_in);
         }
-        if let Some(b_out) = record.bytes_out.filter(|&b| b > 0) {
+        if let Some(b_out) = record.bytes_out {
             write_key_u64(out, b",\"bytes_out\":", b_out);
         }
         if !record.user_agent.is_empty() {
@@ -281,9 +292,15 @@ fn write_audit_outcome_and_metrics(
     }
 }
 
-fn write_audit_forensic_tail(out: &mut Vec<u8>, record: &AuditRecordInput<'_>) {
+fn write_audit_forensic_tail(
+    out: &mut Vec<u8>,
+    record: &AuditRecordInput<'_>,
+    redact_sensitive_query: bool,
+) {
     if !record.referer.is_empty() {
-        write_key_escaped_str(out, b",\"referer\":", record.referer, MAX_LOG_HEADER_BYTES);
+        out.extend_from_slice(b",\"referer\":\"");
+        write_sanitized_referer(out, record.referer, redact_sensitive_query);
+        out.push(b'"');
     }
     if !record.proto.is_empty() {
         write_key_escaped_str(out, b",\"proto\":", record.proto, 16);
@@ -365,46 +382,162 @@ fn write_json_escaped_truncated(out: &mut Vec<u8>, raw: &str, max_bytes: usize) 
     }
 }
 
-/// Redacts sensitive URL query parameter values (`?token=abc&page=2` -> `token=[REDACTED]&page=2`)
+/// Redacts sensitive URL query parameter values (`?token=abc&page=2;api%5Fkey=xyz` -> `token=[REDACTED]&page=2;api%5Fkey=[REDACTED]`)
 /// directly into the JSON string output buffer with zero intermediate `Vec` allocations.
 pub(crate) fn write_sanitized_query(out: &mut Vec<u8>, raw_query: &str, redact_sensitive: bool) {
-    let bounded = truncate_utf8_prefix(raw_query, MAX_LOG_QUERY_BYTES);
+    write_sanitized_params_bounded(out, raw_query, MAX_LOG_QUERY_BYTES, redact_sensitive);
+}
+
+fn write_sanitized_referer(out: &mut Vec<u8>, raw_referer: &str, redact_sensitive: bool) {
+    let bounded = truncate_utf8_prefix(raw_referer, MAX_LOG_HEADER_BYTES);
     if !redact_sensitive {
-        write_json_escaped_truncated(out, bounded, MAX_LOG_QUERY_BYTES);
+        write_json_escaped_truncated(out, bounded, MAX_LOG_HEADER_BYTES);
         return;
     }
-    for (idx, segment) in bounded.split('&').enumerate() {
-        if idx > 0 {
-            out.push(b'&');
+    let (before_frag, frag_opt) = match bounded.split_once('#') {
+        Some((head, frag)) => (head, Some(frag)),
+        None => (bounded, None),
+    };
+    match before_frag.split_once('?') {
+        Some((base, query)) => {
+            write_json_escaped_truncated(out, base, MAX_LOG_HEADER_BYTES);
+            out.push(b'?');
+            write_sanitized_params_bounded(out, query, MAX_LOG_HEADER_BYTES, true);
         }
-        match segment.split_once('=') {
-            Some((key, val)) => {
-                write_json_escaped_truncated(out, key, MAX_LOG_QUERY_BYTES);
-                out.push(b'=');
-                if is_sensitive_query_key(key) && !val.is_empty() {
-                    out.extend_from_slice(b"[REDACTED]");
-                } else {
-                    write_json_escaped_truncated(out, val, MAX_LOG_QUERY_BYTES);
-                }
-            }
-            None => write_json_escaped_truncated(out, segment, MAX_LOG_QUERY_BYTES),
+        None => write_json_escaped_truncated(out, before_frag, MAX_LOG_HEADER_BYTES),
+    }
+    if let Some(frag) = frag_opt {
+        out.push(b'#');
+        if frag.contains('=') {
+            write_sanitized_params_bounded(out, frag, MAX_LOG_HEADER_BYTES, true);
+        } else {
+            write_json_escaped_truncated(out, frag, MAX_LOG_HEADER_BYTES);
         }
     }
 }
 
+fn write_sanitized_params_bounded(
+    out: &mut Vec<u8>,
+    raw_params: &str,
+    max_bytes: usize,
+    redact_sensitive: bool,
+) {
+    let bounded = truncate_utf8_prefix(raw_params, max_bytes);
+    if !redact_sensitive {
+        write_json_escaped_truncated(out, bounded, max_bytes);
+        return;
+    }
+    let bytes = bounded.as_bytes();
+    let mut start = 0_usize;
+    while start <= bytes.len() {
+        let mut end = start;
+        while end < bytes.len() && bytes.get(end) != Some(&b'&') && bytes.get(end) != Some(&b';') {
+            end += 1;
+        }
+        let segment = bounded.get(start..end).unwrap_or("");
+        match segment.split_once('=') {
+            Some((key, val)) => {
+                write_json_escaped_truncated(out, key, max_bytes);
+                out.push(b'=');
+                if is_sensitive_query_key(key) && !val.is_empty() {
+                    out.extend_from_slice(b"[REDACTED]");
+                } else {
+                    write_json_escaped_truncated(out, val, max_bytes);
+                }
+            }
+            None => write_json_escaped_truncated(out, segment, max_bytes),
+        }
+        if end < bytes.len() {
+            if let Some(&sep) = bytes.get(end) {
+                out.push(sep);
+            }
+            start = end + 1;
+        } else {
+            break;
+        }
+    }
+}
+
+const fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn is_sensitive_query_key(raw_key: &str) -> bool {
-    let clean = raw_key
-        .trim()
-        .strip_suffix("[]")
-        .or_else(|| raw_key.trim().strip_suffix("%5B%5D"))
-        .or_else(|| raw_key.trim().strip_suffix("%5b%5d"))
-        .unwrap_or_else(|| raw_key.trim());
-    if clean.is_empty() || clean.len() > 48 {
+    let trimmed = raw_key.trim();
+    if trimmed.is_empty() || trimmed.len() > 144 {
         return false;
     }
-    SENSITIVE_QUERY_KEYS
+    // Percent-decode ASCII escapes into a stack buffer (`0` heap allocations) so `%74oken` or
+    // `api%5Fkey` or mixed-case `token%5b%5D` cannot bypass sensitive-key classification.
+    let src = trimmed.as_bytes();
+    let mut decoded = [0_u8; 64];
+    let mut d_len = 0_usize;
+    let mut idx = 0_usize;
+    while idx < src.len() {
+        if d_len >= decoded.len() {
+            return false;
+        }
+        let ch = src.get(idx).copied().unwrap_or(0);
+        let decoded_byte = if ch == b'+' {
+            idx += 1;
+            b' '
+        } else if ch == b'%'
+            && let (Some(&hi), Some(&lo)) = (src.get(idx + 1), src.get(idx + 2))
+            && let (Some(h), Some(l)) = (decode_hex_nibble(hi), decode_hex_nibble(lo))
+        {
+            idx += 3;
+            (h << 4) | l
+        } else {
+            idx += 1;
+            ch
+        };
+        if let Some(slot) = decoded.get_mut(d_len) {
+            *slot = decoded_byte;
+        }
+        d_len += 1;
+    }
+    let Some(mut slice) = decoded.get(..d_len) else {
+        return false;
+    };
+    while let Some((&first, rest)) = slice.split_first() {
+        if first.is_ascii_whitespace() {
+            slice = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&last, rest)) = slice.split_last() {
+        if last.is_ascii_whitespace() {
+            slice = rest;
+        } else {
+            break;
+        }
+    }
+    let Ok(clean_str) = std::str::from_utf8(slice) else {
+        return false;
+    };
+    if clean_str.is_empty() || clean_str.len() > 64 {
+        return false;
+    }
+    if SENSITIVE_QUERY_KEYS
         .iter()
-        .any(|&candidate| clean.eq_ignore_ascii_case(candidate))
+        .any(|&candidate| clean_str.eq_ignore_ascii_case(candidate))
+    {
+        return true;
+    }
+    clean_str
+        .split(['[', ']', '.'])
+        .filter(|segment| !segment.is_empty())
+        .any(|segment| {
+            SENSITIVE_QUERY_KEYS
+                .iter()
+                .any(|&candidate| segment.eq_ignore_ascii_case(candidate))
+        })
 }
 
 #[cfg(test)]
@@ -440,6 +573,7 @@ mod tests {
             client_ip_addr: None,
             network: Some(&net),
             host: "api.example.com",
+            site: "api.example.com",
             method: "POST",
             path: "/v1/chat/completions",
             query: Some("model=pro&api_key=sk_live_secret123&page=2&Password=abc"),
@@ -494,6 +628,67 @@ mod tests {
                 .get("upstream_ms")
                 .and_then(serde_json::Value::as_u64),
             Some(41)
+        );
+    }
+
+    #[test]
+    fn redacts_percent_encoded_keys_semicolons_nested_brackets_and_referer_urls() {
+        let input = AuditRecordInput {
+            timestamp_unix: 1_780_000_999,
+            kind: "access",
+            intercept_id: None,
+            request_id: "ext-edge-trace-id-0123456789abcdef0123456789abcdef0123456789",
+            client_ip: "203.0.113.9",
+            client_ip_addr: None,
+            network: None,
+            host: "auth.example.com",
+            site: "*.example.com",
+            method: "GET",
+            path: "/oauth/callback",
+            query: Some(
+                "%74oken=leak_alpha&api%5Fkey=leak_beta&token%5b%5D=leak_gamma&user[password]=leak_delta;session=leak_epsilon;page=2&auth.client_secret=leak_zeta&%ZZbad=keep",
+            ),
+            proto: "HTTP/2.0",
+            tls_tier: "tier1",
+            status: Some(200),
+            upstream_status: Some(200),
+            upstream_target: "http://127.0.0.1:9000",
+            action: "pass_human",
+            category: "human",
+            reason: "",
+            verify_detail: None,
+            duration_ms: Some(7),
+            upstream_ms: Some(5),
+            bytes_in: None,
+            bytes_out: Some(0),
+            user_agent: "Mozilla/5.0",
+            referer: "https://idp.example.com/authorize?code=leak_eta&ok=1#access_token=leak_theta&view=done",
+            session_tag: None,
+        };
+
+        let mut buf = Vec::new();
+        write_audit_jsonl_line(&mut buf, &input, LogDetail::Forensic, true);
+        let raw_text = String::from_utf8_lossy(&buf);
+        assert!(
+            !raw_text.contains("leak_"),
+            "expected zero secret leaks in formatted JSONL, got: {raw_text}"
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&buf).unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            parsed.get("request_id").and_then(serde_json::Value::as_str),
+            Some("ext-edge-trace-id-0123456789abcdef0123456789abcdef0123456789")
+        );
+        assert_eq!(
+            parsed.get("bytes_out").and_then(serde_json::Value::as_u64),
+            Some(0)
+        );
+        assert!(parsed.get("bytes_in").is_none());
+        assert_eq!(
+            parsed.get("referer").and_then(serde_json::Value::as_str),
+            Some(
+                "https://idp.example.com/authorize?code=[REDACTED]&ok=1#access_token=[REDACTED]&view=done"
+            )
         );
     }
 }

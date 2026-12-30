@@ -185,6 +185,7 @@ async fn idle_http2_connections_are_reaped_while_quiet_sse_streams_survive_unbro
         idle_keepalive_timeout: Duration::from_millis(160),
         reaper_poll_interval: Duration::from_millis(25),
         graceful_drain_timeout: Duration::from_millis(60),
+        shutdown_drain_timeout: Duration::from_millis(80),
         http2_keep_alive_interval: Duration::from_millis(80),
         http2_keep_alive_timeout: Duration::from_millis(60),
     };

@@ -27,8 +27,8 @@ const MAX_CHALLENGE_GZIP_BYTES: usize = 4 * 1024;
 /// Maximum gzipped dynamic API SDK (`sdk.js`) payload budget (`2 KiB`).
 const MAX_SDK_GZIP_BYTES: usize = 2 * 1024;
 
-/// Maximum total gzipped embedded Web Admin UI bundle budget (`150 KiB`).
-const MAX_ADMIN_UI_GZIP_BYTES: usize = 150 * 1024;
+/// Maximum total gzipped embedded Web Admin UI bundle budget (`100 KiB`).
+const MAX_ADMIN_UI_GZIP_BYTES: usize = 100 * 1024;
 
 fn workspace_root() -> Result<PathBuf, Box<dyn Error>> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -146,7 +146,12 @@ fn check_frontend_asset_budgets(root: &Path) -> Result<(), Box<dyn Error>> {
 
     let mut total_admin_gzip = 0_usize;
     for file in &dist_files {
-        total_admin_gzip = total_admin_gzip.saturating_add(gzip_len_of_file(file)?);
+        let item_gzip = if file.extension().and_then(|e| e.to_str()) == Some("gz") {
+            usize::try_from(fs::metadata(file)?.len())?
+        } else {
+            gzip_len_of_file(file)?
+        };
+        total_admin_gzip = total_admin_gzip.saturating_add(item_gzip);
     }
     println!(
         "==> [xtask] Web Admin UI total gzipped size: {total_admin_gzip} bytes (budget <= {MAX_ADMIN_UI_GZIP_BYTES} bytes)"

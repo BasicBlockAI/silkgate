@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { overviewCards, crawlerTraffic } from "../../../../web/admin/src/utils/overview";
 import { formatInterceptNetworkTag } from "../../../../web/admin/src/utils/policy-helpers";
+import { buildTrendSeries } from "../../../../web/admin/src/utils/trend-helpers";
 import type { PublicMetricsView, PublicInterceptItem, ShowcaseLocaleCopy } from "../data/showcaseCopy";
 import type { SiteLocale } from "../data/landingCopy";
 import PublicActivity from "./PublicActivity.vue";
@@ -36,6 +37,8 @@ const cards = computed(() => overviewCards(props.metrics, props.t.overview).map(
   return { ...card, counts, palette, barColors: card.kind === "human" ? palettes.traffic : palette };
 }));
 const crawlers = computed(() => crawlerTraffic(props.metrics, props.t.botCategories));
+const trendSummary = computed(() => buildTrendSeries(props.metrics.trends, "24h", "", props.nowUnix));
+const trendMax = computed(() => Math.max(4, trendSummary.value.maxBarTotal));
 const keys = ["allowed", "challenged", "denied"] as const;
 </script>
 
@@ -56,6 +59,50 @@ const keys = ["allowed", "challenged", "denied"] as const;
       </dl>
     </section>
   </div>
+  <section v-if="trendSummary.totalRequests > 0" class="card sg-trends-preview">
+    <div class="card-head-row">
+      <div class="sg-row">
+        <h3>{{ t.trendsTitle }}</h3>
+        <span class="badge">{{ t.trendsPersisted }}</span>
+      </div>
+      <div class="sg-row">
+        <span v-for="(name, index) in t.labels" :key="name">
+          <i :style="{ background: colors[index] }" />{{ name }}
+        </span>
+      </div>
+    </div>
+    <svg class="sg-trends-svg" viewBox="0 0 960 96" role="img" :aria-label="t.trendsTitle">
+      <g v-for="(bar, idx) in trendSummary.bars" :key="bar.fromUnix">
+        <rect
+          v-if="bar.passed > 0"
+          :x="idx * 10 + 2"
+          :y="90 - (bar.passed / trendMax) * 82"
+          width="6.5"
+          :height="Math.max(1.5, (bar.passed / trendMax) * 82)"
+          rx="1.2"
+          :fill="pass"
+        />
+        <rect
+          v-if="bar.challenged > 0"
+          :x="idx * 10 + 2"
+          :y="90 - ((bar.passed + bar.challenged) / trendMax) * 82"
+          width="6.5"
+          :height="Math.max(1.5, (bar.challenged / trendMax) * 82)"
+          rx="1.2"
+          :fill="check"
+        />
+        <rect
+          v-if="bar.blocked > 0"
+          :x="idx * 10 + 2"
+          :y="90 - (bar.total / trendMax) * 82"
+          width="6.5"
+          :height="Math.max(1.5, (bar.blocked / trendMax) * 82)"
+          rx="1.2"
+          :fill="block"
+        />
+      </g>
+    </svg>
+  </section>
   <div class="sg-intel">
     <section class="card sg-crawlers">
       <div class="card-head-row">
@@ -103,3 +150,8 @@ const keys = ["allowed", "challenged", "denied"] as const;
     </section>
   </div>
 </template>
+
+<style scoped>
+.sg-trends-preview { margin-bottom: 14px; }
+.sg-trends-svg { width: 100%; height: auto; max-height: 108px; display: block; margin-top: 8px; }
+</style>

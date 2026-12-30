@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,3 +76,14 @@ writeFileSync(outSdkJsPath, sdkJs, "utf8");
 console.log(
   `[sdk] Built web/challenge/sdk.js: ${sdkGzipLen} bytes gzipped / ${sdkRawLen} bytes raw (budget <= 2048 bytes gzipped)`,
 );
+
+const adminAssetsDir = resolve(here, "../dist/assets");
+if (existsSync(adminAssetsDir)) {
+  for (const name of readdirSync(adminAssetsDir)) {
+    if (!name.endsWith(".js") && !name.endsWith(".css")) continue;
+    const rawPath = resolve(adminAssetsDir, name);
+    const compressed = gzipSync(readFileSync(rawPath), { level: 9 });
+    writeFileSync(`${rawPath}.gz`, compressed);
+    unlinkSync(rawPath);
+  }
+}

@@ -247,6 +247,7 @@ export interface AuditLogQueryParams {
   readonly from?: number;
   readonly to?: number;
   readonly host?: string;
+  readonly site?: string;
   readonly action?: AuditLogActionFilter;
   readonly status?: string;
   readonly q?: string;
@@ -264,6 +265,7 @@ export interface AuditLogRow {
   readonly as_org?: string;
   readonly datacenter?: boolean;
   readonly host?: string;
+  readonly site?: string;
   readonly method?: string;
   readonly path?: string;
   readonly query?: string;
@@ -295,6 +297,7 @@ export interface AuditLogQueryResponse {
   readonly total_disk_bytes: number;
   readonly max_disk_bytes: number;
   readonly truncated: boolean;
+  readonly incomplete?: boolean;
   readonly items: readonly AuditLogRow[];
 }
 

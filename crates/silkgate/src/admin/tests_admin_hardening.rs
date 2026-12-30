@@ -496,3 +496,48 @@ async fn sighup_reload_preserves_revoked_sessions_and_cancelled_login_records_fa
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn quick_allowlist_for_new_exact_host_reconciles_site_trend_admission() -> TestResult {
+    use crate::config::{RouteGateLevel, RouteRule};
+    use crate::core::metrics::TrendTrafficKind;
+
+    let bearer = "sg_allowlist_reconcile_token_0123456789abcdef";
+    let mut cfg = SilkGateConfig::default_local();
+    cfg.admin.auth_token = Some(String::from(bearer));
+    let mut wild = RouteRule::new("/*", RouteGateLevel::Silent);
+    wild.host = Some(String::from("*.example.com"));
+    cfg.routes = vec![wild];
+    let metrics = Arc::new(GatewayMetrics::new());
+    metrics.reconcile_site_trends(&cfg.configured_site_trend_keys());
+    let state = Arc::new(AdminState::new(
+        Arc::new(ConfigStore::in_memory(cfg)?),
+        Arc::clone(&metrics),
+        Arc::new(BotFeedManager::empty()),
+    ));
+    let (addr, shutdown_tx) = spawn_mounted_admin_harness(state).await?;
+    let client = Client::builder(TokioExecutor::new()).build(HttpConnector::new());
+    let allow_res = client
+        .request(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("http://{addr}/api/routes/allowlist"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .header("x-silkgate-admin", "1")
+                .body(Full::new(Bytes::from_static(
+                    br#"{"host":"blog.example.com","pattern":"/webhook/stripe"}"#,
+                )))?,
+        )
+        .await?;
+    assert_eq!(allow_res.status(), StatusCode::OK);
+    metrics.record_site_trend("blog.example.com", TrendTrafficKind::Passed);
+    assert!(
+        metrics
+            .snapshot()
+            .trends
+            .sites
+            .contains_key("blog.example.com")
+    );
+    let _ = shutdown_tx.send(true);
+    Ok(())
+}

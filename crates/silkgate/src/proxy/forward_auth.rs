@@ -15,15 +15,18 @@ use super::forward_auth_authority::{
     normalize_forward_auth_target, resolve_authoritative_forward_auth_host,
     resolve_authoritative_forward_auth_target,
 };
-use super::forward_origin::{emit_forward_auth_access_if_enabled, resolve_http_proto_label};
-use super::gate_eval::{GateDecision, GateEvalInput, evaluate_gate_policy};
+use super::forward_origin::{
+    emit_forward_auth_access_if_enabled, emit_internal_healthz_access_if_enabled,
+    resolve_http_proto_label,
+};
+use super::gate_eval::{GateDecision, GateEvalInput, GateEvalStatusProfile, evaluate_gate_policy};
 use super::gate_stages::select_best_pass_cookie_verdict_from_headers;
 use super::handlers::{
-    PassCookieAttachContext, ProxyRuntime, RequestSecurityContext,
-    api_verification_required_response, attach_pass_cookie, dynamic_sig_required_response,
-    dynamic_sig_subrequest_response, header_str, is_browser_html_navigation, json_response,
-    resolve_effective_request_host, sanitize_return_to, session_rate_limited_response, unix_now_ms,
-    unix_now_secs,
+    IngressTrace, InterceptHttpContext, PassCookieAttachContext, ProxyRuntime,
+    RequestSecurityContext, api_verification_required_response, attach_pass_cookie,
+    dynamic_sig_required_response, dynamic_sig_subrequest_response, header_str,
+    is_browser_html_navigation, json_response, resolve_effective_request_host, sanitize_return_to,
+    session_rate_limited_response, unix_now_ms, unix_now_secs,
 };
 use super::reverse_proxy::{ProxyBody, full_body};
 use super::rfc9110::stamp_upstream_identity_headers;
@@ -33,6 +36,7 @@ use crate::core::api_shield::DynamicApiShield;
 use crate::core::asn::{AsnDisposition, evaluate_asn_policy};
 use crate::core::cookie::CookieVerdict;
 use crate::core::gearbox::GearboxGear;
+use crate::core::metrics::{InterceptEvent, TrendTrafficKind};
 
 /// Opt-in same-origin per-request `X-Silkgate-Sig` dynamic API signing SDK (`web/challenge/sdk.js`).
 const EMBEDDED_DYNAMIC_API_SDK_JS: &str = include_str!("../../../../web/challenge/sdk.js");
@@ -42,10 +46,12 @@ pub(crate) async fn handle_internal_endpoint(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
     security: RequestSecurityContext,
+    trace: &IngressTrace,
     req: Request<Incoming>,
 ) -> Response<ProxyBody> {
     match (req.method(), req.uri().path()) {
         (&Method::GET | &Method::HEAD, "/__silkgate/healthz") => {
+            emit_internal_healthz_access_if_enabled(runtime, config, security, trace, &req);
             json_response(StatusCode::OK, r#"{"status":"ok"}"#)
         }
         (&Method::GET | &Method::HEAD, "/__silkgate/probe.wasm") => Response::builder()
@@ -69,13 +75,13 @@ pub(crate) async fn handle_internal_endpoint(
             handle_sdk_init_get(runtime, config, security, req.headers())
         }
         (&Method::GET | &Method::HEAD, "/__silkgate/auth") => {
-            handle_forward_auth(runtime, config, security, req.headers(), req.uri()).await
+            handle_forward_auth(runtime, config, security, trace, req.headers(), req.uri()).await
         }
         (&Method::GET | &Method::HEAD, "/__silkgate/challenge") => {
-            handle_challenge_get(runtime, config, security, req.headers(), req.uri())
+            handle_challenge_get(runtime, config, security, trace, req.headers(), req.uri())
         }
         (&Method::POST, "/__silkgate/verify") => {
-            handle_verify_post(runtime, config, security, req).await
+            handle_verify_post(runtime, config, security, trace, req).await
         }
         _ => json_response(StatusCode::NOT_FOUND, r#"{"error":"not_found"}"#),
     }
@@ -85,12 +91,14 @@ fn handle_challenge_get(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
     security: RequestSecurityContext,
+    trace: &IngressTrace,
     headers: &HeaderMap,
     uri: &http::Uri,
 ) -> Response<ProxyBody> {
     let raw_query = uri.query();
     let raw_host = resolve_effective_request_host(headers, uri, security.via_trusted_proxy, config);
     let normalized_host = raw_host.and_then(crate::core::route_policy::normalize_request_host);
+    let site_trend_key = config.resolve_site_trend_key(normalized_host.as_deref());
     let return_to = extract_challenge_return_to(raw_query, sanitize_return_to);
     let return_to_path = return_to.split('?').next().unwrap_or("/");
     let route_level = config.resolve_route_level_for_host(raw_host, return_to_path);
@@ -98,7 +106,7 @@ fn handle_challenge_get(
         GateLevel::Checkbox => GateLevel::Checkbox,
         GateLevel::Exempt | GateLevel::Silent => GateLevel::Silent,
     };
-    let now_unix = unix_now_secs();
+    let now_unix = trace.started_unix;
     let network_identity = runtime
         .geoip
         .lookup(security.client_ip, &config.geoip, now_unix);
@@ -110,6 +118,12 @@ fn handle_challenge_get(
         &config.geoip.deny_asns,
     );
     if asn_disposition == AsnDisposition::Deny403 {
+        runtime.metrics.inc_policy_denied_at(now_unix);
+        if let Some(site_key) = site_trend_key {
+            runtime
+                .metrics
+                .record_site_trend_at(now_unix, site_key, TrendTrafficKind::Blocked);
+        }
         return forbidden_response("silkgate_denied", &config.challenge);
     }
     let active_gear = runtime.metrics.gearbox.effective_gear(
@@ -124,22 +138,31 @@ fn handle_challenge_get(
     } else {
         base_level
     };
-    runtime.metrics.inc_challenge_issued(challenge_level);
-    if config.gearbox.enabled {
-        runtime.metrics.gearbox.record_new_visitor_event(now_unix);
-    }
     let challenge = runtime.challenge_engine.issue_challenge(
         &runtime.master_secret,
         unix_now_ms(),
         challenge_level,
         security.proto_hash,
     );
-    runtime.metrics.bind_recent_pending_challenge_nonce(
+    let matched_pending = runtime.metrics.bind_recent_pending_challenge_nonce(
         &security.client_ip.to_string(),
         normalized_host.as_deref().unwrap_or(""),
         return_to_path,
         challenge.nonce,
     );
+    if !matched_pending {
+        runtime
+            .metrics
+            .inc_challenge_issued_at(now_unix, challenge_level);
+        if let Some(site_key) = site_trend_key {
+            runtime
+                .metrics
+                .record_site_trend_at(now_unix, site_key, TrendTrafficKind::Challenged);
+        }
+        if config.gearbox.enabled {
+            runtime.metrics.gearbox.record_new_visitor_event(now_unix);
+        }
+    }
     let accept_language = extract_challenge_lang_override(raw_query)
         .or_else(|| header_str(headers, header::ACCEPT_LANGUAGE.as_str()));
     render_challenge_html_response(
@@ -171,32 +194,85 @@ fn extract_challenge_lang_override(raw_query: Option<&str>) -> Option<&str> {
     None
 }
 
+fn reject_invalid_forward_auth_metadata(
+    runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
+    security: RequestSecurityContext,
+    trace: &IngressTrace,
+    headers: &HeaderMap,
+    uri: &http::Uri,
+) -> Response<ProxyBody> {
+    runtime.metrics.inc_policy_denied_at(trace.started_unix);
+    let fallback_host =
+        resolve_effective_request_host(headers, uri, security.via_trusted_proxy, config)
+            .and_then(crate::core::route_policy::normalize_request_host);
+    let site_trend_key = config.resolve_site_trend_key(fallback_host.as_deref());
+    if let Some(site_key) = site_trend_key {
+        runtime.metrics.record_site_trend_at(
+            trace.started_unix,
+            site_key,
+            TrendTrafficKind::Blocked,
+        );
+    }
+    let ip_text = security.client_ip.to_string();
+    let user_agent = header_str(headers, header::USER_AGENT.as_str()).unwrap_or("");
+    let proto_label =
+        resolve_http_proto_label(headers, http::Version::HTTP_11, security.via_trusted_proxy);
+    let _ = runtime.record_intercept_with_http_context(
+        config,
+        InterceptEvent {
+            timestamp_unix: trace.started_unix,
+            client_ip: &ip_text,
+            host: fallback_host.as_deref().unwrap_or(""),
+            method: "GET",
+            path: "/__silkgate/auth",
+            user_agent,
+            category: "forward_auth",
+            reason: "invalid_forward_auth_metadata",
+            action: "deny_403",
+            network: None,
+        },
+        InterceptHttpContext {
+            status: Some(StatusCode::FORBIDDEN.as_u16()),
+            request_id: &trace.request_id,
+            headers: Some(headers),
+            query: uri.query(),
+            proto: proto_label,
+            tls_tier: "",
+            session_id: None,
+            site_trend_key,
+        },
+    );
+    json_response(
+        StatusCode::FORBIDDEN,
+        r#"{"error":"silkgate_invalid_forward_auth_metadata"}"#,
+    )
+}
+
 /// Evaluates `Nginx auth_request`, `Caddy forward_auth`, and `Traefik ForwardAuth` subrequests.
 async fn handle_forward_auth(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
     security: RequestSecurityContext,
+    trace: &IngressTrace,
     headers: &HeaderMap,
     uri: &http::Uri,
 ) -> Response<ProxyBody> {
     let Ok(dialect) = detect_forward_auth_dialect(uri.query()) else {
-        return json_response(
-            StatusCode::FORBIDDEN,
-            r#"{"error":"silkgate_invalid_forward_auth_metadata"}"#,
+        return reject_invalid_forward_auth_metadata(
+            runtime, config, security, trace, headers, uri,
         );
     };
     let Ok((raw_original_uri, original_method)) =
         resolve_authoritative_forward_auth_target(headers, dialect)
     else {
-        return json_response(
-            StatusCode::FORBIDDEN,
-            r#"{"error":"silkgate_invalid_forward_auth_metadata"}"#,
+        return reject_invalid_forward_auth_metadata(
+            runtime, config, security, trace, headers, uri,
         );
     };
     let Ok(original_uri) = normalize_forward_auth_target(raw_original_uri) else {
-        return json_response(
-            StatusCode::FORBIDDEN,
-            r#"{"error":"silkgate_invalid_forward_auth_metadata"}"#,
+        return reject_invalid_forward_auth_metadata(
+            runtime, config, security, trace, headers, uri,
         );
     };
     let (original_path, original_query) = match original_uri.split_once('?') {
@@ -212,9 +288,8 @@ async fn handle_forward_auth(
         security.via_trusted_proxy,
         config,
     ) else {
-        return json_response(
-            StatusCode::FORBIDDEN,
-            r#"{"error":"silkgate_invalid_forward_auth_metadata"}"#,
+        return reject_invalid_forward_auth_metadata(
+            runtime, config, security, trace, headers, uri,
         );
     };
 
@@ -226,11 +301,19 @@ async fn handle_forward_auth(
         } else {
             "tier3"
         };
+    let site_trend_key = config.resolve_site_trend_key(auth_host.normalized.as_deref());
+    let statuses = match dialect {
+        ForwardAuthDialect::SubrequestStatus => GateEvalStatusProfile::FORWARD_AUTH_SUBREQUEST,
+        ForwardAuthDialect::DirectProxyCopy => GateEvalStatusProfile::FORWARD_AUTH_REDIRECT,
+    };
 
     let decision = evaluate_gate_policy(
         runtime,
         config,
         GateEvalInput {
+            started_unix: trace.started_unix,
+            request_id: &trace.request_id,
+            site_trend_key,
             client_ip: security.client_ip,
             subnet: security.subnet,
             proto_hash: security.proto_hash,
@@ -242,6 +325,8 @@ async fn handle_forward_auth(
             proto: proto_label,
             tls_tier: tls_tier_label,
             is_navigation,
+            defer_static_accounting: false,
+            statuses,
         },
     )
     .await;
@@ -252,7 +337,9 @@ async fn handle_forward_auth(
                 runtime,
                 config,
                 security,
+                trace,
                 auth_host.normalized.as_deref(),
+                site_trend_key,
                 original_method.as_str(),
                 original_path,
                 original_query,

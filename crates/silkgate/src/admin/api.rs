@@ -18,7 +18,7 @@ use super::auth_api::{
 pub(super) use super::config_view::{AdminConfigView, build_config_view};
 use super::credentials::AdminCredentialManager;
 use super::telemetry_store::TelemetrySnapshotStore;
-use super::ui_assets::{serve_embedded_ui_asset, stamp_admin_privacy_headers};
+use super::ui_assets::{serve_embedded_ui_asset_for_headers, stamp_admin_privacy_headers};
 use crate::config::{
     AdminConfigPatch, AsnRuleMode, ConfigError, ConfigStore, GeoIpConfig, IpRuleMode, MasterSecret,
     SilkGateConfig,
@@ -74,6 +74,8 @@ impl AdminState {
     ) -> Self {
         let (credentials, _report) = AdminCredentialManager::in_memory_ephemeral();
         bot_feeds.reconcile_configured_specs(&config.load().bots);
+        let event_log = new_shared_event_log_sink();
+        event_log.bind_metrics(&metrics);
         Self {
             config,
             metrics,
@@ -84,7 +86,7 @@ impl AdminState {
             telemetry_store: TelemetrySnapshotStore::in_memory(),
             tls_listener: ListenerTlsReloadHandle::Unbound,
             upstream: UpstreamClient::new(),
-            event_log: new_shared_event_log_sink(),
+            event_log,
         }
     }
 
@@ -100,6 +102,8 @@ impl AdminState {
         master_secret: Arc<MasterSecret>,
         telemetry_store: Arc<TelemetrySnapshotStore>,
     ) -> Self {
+        let event_log = new_shared_event_log_sink();
+        event_log.bind_metrics(&metrics);
         Self {
             config,
             metrics,
@@ -110,7 +114,7 @@ impl AdminState {
             telemetry_store,
             tls_listener: ListenerTlsReloadHandle::Unbound,
             upstream: UpstreamClient::new(),
-            event_log: new_shared_event_log_sink(),
+            event_log,
         }
     }
 
@@ -157,6 +161,7 @@ impl AdminState {
     /// Attaches the data-plane [`EventLogSink`] so log queries flush active shards and reloads reopen handles.
     #[must_use]
     pub fn with_event_log(mut self, event_log: Arc<EventLogSink>) -> Self {
+        event_log.bind_metrics(&self.metrics);
         self.event_log = event_log;
         self
     }
@@ -272,6 +277,7 @@ async fn dispatch_authorized_admin_route(
             handle_post_change_password(state, &config, context, request).await
         }
         (&Method::GET | &Method::HEAD, "/metrics") => {
+            state.event_log.drain_pending_drops(&state.metrics);
             let prometheus_text = state.metrics.render_prometheus();
             Response::builder()
                 .status(StatusCode::OK)
@@ -284,6 +290,7 @@ async fn dispatch_authorized_admin_route(
                 .unwrap_or_else(|_| Response::new(full_admin_body(Bytes::new())))
         }
         (&Method::GET, "/api/metrics") => {
+            state.event_log.drain_pending_drops(&state.metrics);
             let snapshot = state.metrics.snapshot();
             let body = serde_json::to_string(&snapshot).unwrap_or_else(|_| String::from("{}"));
             admin_json(StatusCode::OK, &body)
@@ -303,20 +310,11 @@ async fn dispatch_authorized_admin_route(
             admin_json(StatusCode::OK, &body)
         }
         (&Method::GET, "/api/logs") => {
-            let logging_cfg = config.logging.clone();
-            drop(config);
-            super::audit_log_api::handle_get_audit_logs(state, logging_cfg, request.uri().query())
-                .await
+            super::audit_log_api::handle_get_audit_logs(state, config, request.uri().query()).await
         }
         (&Method::GET, "/api/logs/export") => {
-            let logging_cfg = config.logging.clone();
-            drop(config);
-            super::audit_log_api::handle_export_audit_logs(
-                state,
-                logging_cfg,
-                request.uri().query(),
-            )
-            .await
+            super::audit_log_api::handle_export_audit_logs(state, config, request.uri().query())
+                .await
         }
         (&Method::GET, "/api/config") => config_view_response(&config, state),
         (&Method::PUT, "/api/config") => {
@@ -371,7 +369,7 @@ async fn dispatch_authorized_admin_route(
             handle_post_reload_config(state)
         }
         (&Method::GET | &Method::HEAD, asset_path) if !asset_path.starts_with("/api/") => {
-            serve_embedded_ui_asset(asset_path)
+            serve_embedded_ui_asset_for_headers(asset_path, request.headers())
         }
         _ => admin_json(StatusCode::NOT_FOUND, r#"{"error":"not_found"}"#),
     }
@@ -420,21 +418,22 @@ async fn read_bounded_json<T: DeserializeOwned>(
 fn handle_post_reload_config(state: &AdminState) -> Response<AdminBody> {
     match state.config.reload_from_disk_preserving_startup_and_commit(
         |candidate| state.tls_listener.prepare_update(candidate),
-        |_, prepared_tls| {
+        |fresh, prepared_tls| {
             state.tls_listener.commit_update(prepared_tls);
             state.upstream.notify_config_reloaded();
-        },
-    ) {
-        Ok((fresh, _deferred)) => {
             state.geoip.reload_if_changed(&fresh.geoip);
             state.bot_feeds.reconcile_configured_specs(&fresh.bots);
             state
                 .metrics
                 .gearbox
                 .sync_config(fresh.gearbox.enabled, fresh.gearbox.sensitivity);
+            state
+                .metrics
+                .reconcile_site_trends(&fresh.configured_site_trend_keys());
             state.event_log.reopen();
-            config_view_response(&fresh, state)
-        }
+        },
+    ) {
+        Ok((fresh, _deferred)) => config_view_response(&fresh, state),
         Err(err) => admin_error_json(StatusCode::BAD_REQUEST, &err.to_string()),
     }
 }
@@ -445,22 +444,28 @@ async fn handle_put_config(state: &AdminState, request: Request<Incoming>) -> Re
             Ok(parsed) => parsed,
             Err(error_response) => return error_response,
         };
+    let has_bots_patch = patch.bots.is_some();
 
     match state.config.apply_admin_patch_and_commit(
         &patch,
         |candidate| state.tls_listener.prepare_update(candidate),
-        |_, prepared_tls| {
+        |updated, prepared_tls| {
             state.tls_listener.commit_update(prepared_tls);
             state.upstream.notify_config_reloaded();
-        },
-    ) {
-        Ok(updated) => {
             state
                 .metrics
                 .gearbox
                 .sync_config(updated.gearbox.enabled, updated.gearbox.sensitivity);
-            if patch.bots.is_some() {
+            state
+                .metrics
+                .reconcile_site_trends(&updated.configured_site_trend_keys());
+            if has_bots_patch {
                 state.bot_feeds.reconcile_configured_specs(&updated.bots);
+            }
+        },
+    ) {
+        Ok(updated) => {
+            if has_bots_patch {
                 let feed_manager = Arc::clone(&state.bot_feeds);
                 if !updated.bots.auto_sync_official_feeds && updated.bots.remote_feeds.is_empty() {
                     let _ = feed_manager.sync_now().await;
@@ -486,9 +491,15 @@ async fn handle_post_allowlist(
             Err(error_response) => return error_response,
         };
     config_mutation_response(
-        state
-            .config
-            .prepend_exempt_route_for_host(payload.host.as_deref(), &payload.pattern),
+        state.config.prepend_exempt_route_for_host_and_commit(
+            payload.host.as_deref(),
+            &payload.pattern,
+            |updated| {
+                state
+                    .metrics
+                    .reconcile_site_trends(&updated.configured_site_trend_keys());
+            },
+        ),
         state,
     )
 }

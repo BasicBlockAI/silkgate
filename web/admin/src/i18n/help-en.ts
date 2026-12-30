@@ -55,7 +55,7 @@ export const help = {
     loggingExcludeStatic: "In All requests mode, skips normal 200 passes on static subresources (.js, .css, images, fonts) so logs focus on pages and APIs.",
     loggingRedactQuery: "Replaces sensitive query values (token, key, secret, password, code, jwt, sig, auth) with [REDACTED] before writing to disk.",
     loggingPropagateReqId: "Forwards incoming trusted X-Request-Id headers (or mints a fresh trace ID) to your origin server and response headers so gateway and backend logs match 1:1.",
-    loggingExcludePaths: "Comma-separated path patterns (such as /healthz, /metrics, /internal/*) skipped on normal pass logs.",
+    loggingExcludePaths: "One path pattern per line (such as /healthz, /metrics or /internal/*) skipped on normal pass logs.",
     escalateDatacenter: "Cloud networks also host company VPNs. A single click on silent routes lets people through without a blanket 403.",
     escalateAsns: "Enter an ASN such as 24940 from Source networks to require a click for visitors from that network.",
     denyAsns: "Blocks the entire network with 403. Use only for scanners with no legitimate traffic.",

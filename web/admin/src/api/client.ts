@@ -61,6 +61,7 @@ export function buildAuditLogQueryString(params: AuditLogQueryParams, format?: "
   const search = new URLSearchParams();
   if (params.from && params.from > 0) search.set("from", String(Math.floor(params.from)));
   if (params.to && params.to > 0) search.set("to", String(Math.floor(params.to)));
+  if (params.site?.trim()) search.set("site", params.site.trim());
   if (params.host?.trim()) search.set("host", params.host.trim());
   if (params.action && params.action !== "all") search.set("action", params.action);
   if (params.status && params.status !== "all") search.set("status", params.status);
@@ -71,7 +72,13 @@ export function buildAuditLogQueryString(params: AuditLogQueryParams, format?: "
   return encoded ? `?${encoded}` : "";
 }
 
-async function apiTextFetch(path: string, token: string): Promise<string> {
+export interface AuditLogExportResult {
+  readonly content: string;
+  readonly truncated: boolean;
+  readonly count: number;
+}
+
+async function apiExportFetch(path: string, token: string): Promise<AuditLogExportResult> {
   const headers = new Headers();
   headers.set("x-silkgate-admin", "1");
   if (token) {
@@ -87,7 +94,10 @@ async function apiTextFetch(path: string, token: string): Promise<string> {
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
-  return res.text();
+  const truncated = (res.headers.get("x-silkgate-truncated") || "").toLowerCase() === "true";
+  const count = Number.parseInt(res.headers.get("x-silkgate-count") || "0", 10) || 0;
+  const content = await res.text();
+  return { content, truncated, count };
 }
 
 async function apiFetch<T>(path: string, token: string, init?: RequestInit): Promise<T> {
@@ -165,7 +175,7 @@ export const adminApi = {
   fetchAuditLogs: (token: string, params: AuditLogQueryParams = {}) =>
     apiFetch<AuditLogQueryResponse>(`api/logs${buildAuditLogQueryString(params)}`, token),
   exportAuditLogs: (token: string, format: "csv" | "jsonl", params: AuditLogQueryParams = {}) =>
-    apiTextFetch(`api/logs/export${buildAuditLogQueryString(params, format)}`, token),
+    apiExportFetch(`api/logs/export${buildAuditLogQueryString(params, format)}`, token),
   updateConfig: (token: string, patch: AdminConfigPatch) =>
     apiFetch<AdminConfigResponse>("api/config", token, {
       method: "PUT",

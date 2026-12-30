@@ -7,15 +7,19 @@ use std::time::Instant;
 use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, Version, header};
 use hyper::body::Incoming;
 
-use super::audit_body::{PendingAccessAudit, wrap_proxy_body_with_audit};
-use super::audit_format::{AuditRecordInput, RequestIdGenerator, compute_session_tag};
+use super::audit_body::{
+    CapturedAuditRequestMeta, InFlightOriginAuditGuard, PendingAccessAudit,
+    prepare_measured_audit_request, wrap_proxy_body_with_audit,
+};
+use super::audit_format::{AuditRecordInput, compute_session_tag};
 use super::event_log::CompletedAccessEvent;
 use super::fingerprint::NativeTlsProfile;
 use super::gate_eval::{
-    ForwardDecision, UnverifiedStaticMimeGuard, evaluate_unverified_static_mime_leak,
+    ForwardDecision, StaticMimeCheckOutcome, UnverifiedStaticMimeGuard,
+    evaluate_unverified_static_mime_leak,
 };
 use super::handlers::{
-    PassCookieAttachContext, ProxyRuntime, RequestSecurityContext,
+    IngressTrace, PassCookieAttachContext, ProxyRuntime, RequestSecurityContext,
     api_verification_required_response, attach_pass_cookie, header_str,
     resolve_effective_request_host, unix_now_secs,
 };
@@ -74,51 +78,25 @@ pub(crate) fn resolve_tls_tier_label(
     }
 }
 
-fn is_safe_incoming_request_id(raw: &str) -> bool {
-    let len = raw.len();
-    (4..=64).contains(&len)
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
-}
-
-/// Selects an existing trusted `X-Request-Id` or mints a fresh 26-char trace ID when needed.
-#[must_use]
-pub(crate) fn resolve_or_mint_request_id(
-    headers: &HeaderMap,
-    via_trusted_proxy: bool,
-    needed: bool,
-) -> String {
-    if !needed {
-        return String::new();
-    }
-    if via_trusted_proxy
-        && let Some(incoming) = header_str(headers, "x-request-id").map(str::trim)
-        && is_safe_incoming_request_id(incoming)
-    {
-        return incoming.to_owned();
-    }
-    let generated = RequestIdGenerator::next_id();
-    std::str::from_utf8(&generated).unwrap_or("").to_owned()
-}
-
-fn parse_content_length(headers: &HeaderMap) -> u64 {
-    header_str(headers, header::CONTENT_LENGTH.as_str())
-        .and_then(|val| val.trim().parse::<u64>().ok())
-        .unwrap_or(0)
+pub(crate) fn is_health_check_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/__silkgate/healthz" | "/healthz" | "/health" | "/livez" | "/readyz"
+    )
 }
 
 fn should_skip_passed_access_log(
     logging: &LoggingConfig,
     traffic_class: &str,
+    observed_intercept_logged: bool,
     unverified_static_guess: bool,
     request_path: &str,
 ) -> bool {
-    if traffic_class == "observed" {
-        // Dry-run observed requests already emitted an `"intercept"` log entry in `evaluate_gate_policy`.
+    if traffic_class == "observed" || observed_intercept_logged {
+        // Dry-run observed requests already emitted an `"intercept"` log entry.
         return true;
     }
-    if logging.exclude_health_checks && traffic_class == "bypass_token" {
+    if logging.exclude_health_checks && is_health_check_path(request_path) {
         return true;
     }
     if logging.exclude_static_assets
@@ -161,129 +139,110 @@ fn is_streaming_origin_response(response: &Response<ProxyBody>) -> bool {
         .is_some_and(|mime| mime.to_ascii_lowercase().contains("text/event-stream"))
 }
 
-struct CapturedAuditRequestMeta {
-    method: String,
-    query: Option<String>,
-    user_agent: String,
-    referer: String,
-    bytes_in: u64,
-}
-
-fn capture_audit_request_meta(
-    logging: &LoggingConfig,
-    request: &Request<Incoming>,
-) -> Option<CapturedAuditRequestMeta> {
-    if logging.event_log == EventLogMode::Off {
-        return None;
-    }
-    let include_standard = matches!(logging.detail, LogDetail::Standard | LogDetail::Forensic);
-    let include_forensic = logging.detail == LogDetail::Forensic;
-    Some(CapturedAuditRequestMeta {
-        method: request.method().as_str().to_owned(),
-        query: include_forensic
-            .then(|| request.uri().query().map(str::to_owned))
-            .flatten(),
-        user_agent: if include_standard {
-            header_str(request.headers(), header::USER_AGENT.as_str())
-                .unwrap_or("")
-                .to_owned()
-        } else {
-            String::new()
-        },
-        referer: if include_forensic {
-            header_str(request.headers(), header::REFERER.as_str())
-                .unwrap_or("")
-                .to_owned()
-        } else {
-            String::new()
-        },
-        bytes_in: if include_standard {
-            parse_content_length(request.headers())
-        } else {
-            0
-        },
-    })
-}
-
-struct OriginAuditFinalizeContext<'a> {
-    meta: CapturedAuditRequestMeta,
-    started: Instant,
-    elapsed_us: u64,
-    is_error: bool,
-    request_id: String,
-    client_ip: std::net::IpAddr,
-    host: String,
-    request_path: String,
-    origin_target: &'a str,
-    transport: ForwardTransportMeta,
-    forward: &'a ForwardDecision,
-}
-
-fn attach_origin_audit_if_needed(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal pre-await audit builder assembling owned PendingAccessAudit once when logging is active"
+)]
+fn build_pending_origin_audit(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
-    response: Response<ProxyBody>,
-    ctx: OriginAuditFinalizeContext<'_>,
-) -> Response<ProxyBody> {
-    let should_log = ctx.is_error
-        || (config.logging.scope == LogScope::All
-            && !should_skip_passed_access_log(
-                &config.logging,
-                ctx.forward.traffic_class,
-                ctx.forward.unverified_static_guess,
-                &ctx.request_path,
-            ));
-    if !should_log {
-        return response;
-    }
-    let network = match &ctx.forward.network {
+    meta: CapturedAuditRequestMeta,
+    trace: &IngressTrace,
+    client_ip: std::net::IpAddr,
+    host: String,
+    site: String,
+    request_path: String,
+    origin_target: &str,
+    transport: ForwardTransportMeta,
+    forward: &ForwardDecision,
+) -> PendingAccessAudit {
+    let network = match &forward.network {
         Some(existing) => Some(existing.clone()),
         None if config.logging.detail != LogDetail::Minimal => Some(runtime.geoip.lookup(
-            ctx.client_ip,
+            client_ip,
             &config.geoip,
-            unix_now_secs(),
+            trace.started_unix,
         )),
         None => None,
     };
     let session_tag = (config.logging.detail == LogDetail::Forensic)
-        .then_some(ctx.forward.human_session_id)
+        .then_some(forward.human_session_id)
         .flatten()
         .map(|sid| {
             let raw = compute_session_tag(&runtime.master_secret, sid);
             std::str::from_utf8(&raw).unwrap_or("").to_owned()
         });
-    let status_u16 = response.status().as_u16();
-    let pending = PendingAccessAudit {
+    PendingAccessAudit {
         event_log: Arc::clone(&runtime.event_log),
         metrics: Arc::clone(&runtime.metrics),
         logging: config.logging.clone(),
-        started: ctx.started,
-        upstream_ms: ctx.elapsed_us / 1_000,
-        request_id: ctx.request_id,
-        client_ip: ctx.client_ip,
+        started: trace.started,
+        started_unix: trace.started_unix,
+        upstream_ms: 0,
+        request_id: trace.request_id.clone(),
+        client_ip,
         network,
-        host: ctx.host,
-        method: ctx.meta.method,
-        path: ctx.request_path,
-        query: ctx.meta.query,
-        proto: ctx.transport.proto_label,
-        tls_tier: ctx.transport.tls_tier_label,
-        status: status_u16,
-        upstream_status: status_u16,
-        upstream_target: ctx.origin_target.to_owned(),
-        action: if ctx.is_error {
-            "upstream_5xx"
-        } else {
-            pass_action_for_traffic_class(ctx.forward.traffic_class)
-        },
-        category: ctx.forward.traffic_class,
-        bytes_in: ctx.meta.bytes_in,
-        user_agent: ctx.meta.user_agent,
-        referer: ctx.meta.referer,
+        host,
+        site,
+        method: meta.method,
+        path: request_path,
+        query: meta.query,
+        proto: transport.proto_label,
+        tls_tier: transport.tls_tier_label,
+        status: 499,
+        upstream_status: None,
+        upstream_target: origin_target.to_owned(),
+        action: pass_action_for_traffic_class(forward.traffic_class),
+        category: forward.traffic_class,
+        bytes_in_counter: meta.bytes_in_counter,
+        user_agent: meta.user_agent,
+        referer: meta.referer,
         session_tag,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OriginAuditOutcome {
+    elapsed_us: u64,
+    is_error: bool,
+    observed_intercept_logged: bool,
+    effective_traffic_class: &'static str,
+    unverified_static_guess: bool,
+}
+
+fn finalize_origin_audit_response(
+    logging: &LoggingConfig,
+    response: Response<ProxyBody>,
+    maybe_pending: Option<PendingAccessAudit>,
+    outcome: OriginAuditOutcome,
+) -> Response<ProxyBody> {
+    let Some(mut pending) = maybe_pending else {
+        return response;
     };
-    if is_streaming_origin_response(&response) {
-        pending.emit_now(0);
+    let should_log = outcome.is_error
+        || (logging.scope == LogScope::All
+            && !should_skip_passed_access_log(
+                logging,
+                outcome.effective_traffic_class,
+                outcome.observed_intercept_logged,
+                outcome.unverified_static_guess,
+                &pending.path,
+            ));
+    if !should_log {
+        return response;
+    }
+    let status_u16 = response.status().as_u16();
+    pending.upstream_ms = outcome.elapsed_us / 1_000;
+    pending.status = status_u16;
+    pending.upstream_status = Some(status_u16);
+    pending.category = outcome.effective_traffic_class;
+    pending.action = if outcome.is_error {
+        "upstream_5xx"
+    } else {
+        pass_action_for_traffic_class(outcome.effective_traffic_class)
+    };
+    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        pending.emit_with_outcome(None, "protocol_upgraded");
         response
     } else {
         response.map(|body| wrap_proxy_body_with_audit(body, pending))
@@ -297,6 +256,7 @@ pub(crate) async fn forward_verified_request(
     config: &SilkGateConfig,
     client: ResolvedClient,
     transport: ForwardTransportMeta,
+    trace: &IngressTrace,
     forward: &ForwardDecision,
     mut request: Request<Incoming>,
 ) -> Response<ProxyBody> {
@@ -316,45 +276,71 @@ pub(crate) async fn forward_verified_request(
         _ => request_path.clone(),
     };
 
-    let need_request_id = config.logging.propagate_request_id
-        || (config.logging.event_log != EventLogMode::Off
-            && config.logging.detail == LogDetail::Forensic);
-    let request_id =
-        resolve_or_mint_request_id(request.headers(), client.via_trusted_proxy, need_request_id);
     if config.logging.propagate_request_id
-        && !request_id.is_empty()
-        && let Ok(hv) = HeaderValue::from_str(&request_id)
+        && !trace.request_id.is_empty()
+        && let Ok(hv) = HeaderValue::from_str(&trace.request_id)
     {
         request.headers_mut().insert("x-request-id", hv);
     }
 
-    let captured_meta = capture_audit_request_meta(&config.logging, &request);
     let static_mime_guard = forward.unverified_static_guess.then(|| {
         UnverifiedStaticMimeGuard::capture(
+            config,
             client.client_ip,
             transport.proto_hash,
             request.method(),
+            request.uri().query(),
             request.headers(),
         )
     });
+    let (measured_request, captured_meta) =
+        prepare_measured_audit_request(&config.logging, request);
     let origin = config.resolve_upstream_for_host(raw_request_host.as_deref());
+    let site_trend_key = config.resolve_site_trend_key(normalized_host.as_deref());
     let identity_headers = config
         .server
         .expose_identity_headers
         .then(|| forward.as_identity_headers());
-    let started = Instant::now();
+    let origin_started = Instant::now();
+    let pre_await_pending = captured_meta.map(|meta| {
+        build_pending_origin_audit(
+            runtime,
+            config,
+            meta,
+            trace,
+            client.client_ip,
+            normalized_host.as_deref().unwrap_or("").to_owned(),
+            site_trend_key.unwrap_or("").to_owned(),
+            request_path.clone(),
+            origin.target,
+            transport,
+            forward,
+        )
+    });
+    let emit_on_cancel = config.logging.scope == LogScope::All
+        && !should_skip_passed_access_log(
+            &config.logging,
+            forward.traffic_class,
+            false,
+            forward.unverified_static_guess,
+            &request_path,
+        );
+    let mut cancel_guard =
+        InFlightOriginAuditGuard::new(origin_started, emit_on_cancel, pre_await_pending);
     let mut response = runtime
         .upstream
-        .forward_to_origin(request, origin, client, identity_headers)
+        .forward_measured_to_origin(measured_request, origin, client, identity_headers)
         .await;
-    let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let recovered_pending = cancel_guard.disarm();
+    let elapsed_us = u64::try_from(origin_started.elapsed().as_micros()).unwrap_or(u64::MAX);
     runtime.metrics.record_route_latency(&route_key, elapsed_us);
     let is_error = response.status().is_server_error();
-    let site_trend_key = config.resolve_site_trend_key(normalized_host.as_deref());
     if is_error {
-        runtime.metrics.inc_upstream_error();
+        runtime.metrics.inc_upstream_error_at(trace.started_unix);
         if let Some(site_key) = site_trend_key {
-            runtime.metrics.record_site_upstream_error(site_key);
+            runtime
+                .metrics
+                .record_site_upstream_error_at(trace.started_unix, site_key);
         }
     }
     if config.gearbox.enabled && !is_streaming_origin_response(&response) {
@@ -363,31 +349,28 @@ pub(crate) async fn forward_verified_request(
             .gearbox
             .record_origin_sample(unix_now_secs(), elapsed_us, is_error);
     }
-    if let Some(guard) = &static_mime_guard {
-        let content_type = header_str(response.headers(), header::CONTENT_TYPE.as_str());
-        if is_dynamic_mime_for_static_asset(response.status().is_success(), content_type)
-            && evaluate_unverified_static_mime_leak(
-                runtime,
-                config,
-                guard,
-                normalized_host.as_deref(),
-                &request_path,
-            )
-        {
-            if let Some(site_key) = site_trend_key {
-                runtime
-                    .metrics
-                    .record_site_trend(site_key, TrendTrafficKind::Challenged);
-            }
-            drop(response);
-            return api_verification_required_response(true);
-        }
-    }
+    let Some((effective_traffic_class, observed_intercept_logged)) =
+        finalize_static_mime_accounting(
+            runtime,
+            config,
+            static_mime_guard.as_ref(),
+            &response,
+            trace,
+            site_trend_key,
+            normalized_host.as_deref(),
+            &request_path,
+            transport,
+            forward.traffic_class,
+        )
+    else {
+        drop(response);
+        return api_verification_required_response(true);
+    };
     apply_post_origin_headers(
         &mut response,
         runtime,
         config,
-        &request_id,
+        &trace.request_id,
         forward.renew_cookie,
         PassCookieAttachContext {
             session_id: 0,
@@ -398,26 +381,77 @@ pub(crate) async fn forward_verified_request(
         },
     );
 
-    match captured_meta {
-        Some(meta) => attach_origin_audit_if_needed(
+    finalize_origin_audit_response(
+        &config.logging,
+        response,
+        recovered_pending,
+        OriginAuditOutcome {
+            elapsed_us,
+            is_error,
+            observed_intercept_logged,
+            effective_traffic_class,
+            unverified_static_guess: forward.unverified_static_guess,
+        },
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal post-origin static-extension disposition helper avoiding an extra allocation struct"
+)]
+fn finalize_static_mime_accounting(
+    runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
+    static_mime_guard: Option<&UnverifiedStaticMimeGuard>,
+    response: &Response<ProxyBody>,
+    trace: &IngressTrace,
+    site_trend_key: Option<&str>,
+    normalized_host: Option<&str>,
+    request_path: &str,
+    transport: ForwardTransportMeta,
+    initial_traffic_class: &'static str,
+) -> Option<(&'static str, bool)> {
+    let Some(guard) = static_mime_guard else {
+        return Some((initial_traffic_class, false));
+    };
+    let content_type = header_str(response.headers(), header::CONTENT_TYPE.as_str());
+    if is_dynamic_mime_for_static_asset(response.status().is_success(), content_type) {
+        match evaluate_unverified_static_mime_leak(
             runtime,
             config,
-            response,
-            OriginAuditFinalizeContext {
-                meta,
-                started,
-                elapsed_us,
-                is_error,
-                request_id,
-                client_ip: client.client_ip,
-                host: normalized_host.map_or_else(String::new, std::borrow::Cow::into_owned),
-                request_path,
-                origin_target: origin.target,
-                transport,
-                forward,
-            },
-        ),
-        None => response,
+            guard,
+            trace,
+            site_trend_key,
+            normalized_host,
+            request_path,
+            transport.proto_label,
+            transport.tls_tier_label,
+            response.status().as_u16(),
+        ) {
+            StaticMimeCheckOutcome::AuthorizedByCookie => {
+                runtime.metrics.inc_human_passed_at(trace.started_unix);
+                if let Some(site_key) = site_trend_key {
+                    runtime.metrics.record_site_trend_at(
+                        trace.started_unix,
+                        site_key,
+                        TrendTrafficKind::Passed,
+                    );
+                }
+                Some(("human", false))
+            }
+            StaticMimeCheckOutcome::Block403 => None,
+            StaticMimeCheckOutcome::ObservedIntercept => Some((initial_traffic_class, true)),
+        }
+    } else {
+        runtime.metrics.inc_exempt_passed_at(trace.started_unix);
+        if let Some(site_key) = site_trend_key {
+            runtime.metrics.record_site_trend_at(
+                trace.started_unix,
+                site_key,
+                TrendTrafficKind::Passed,
+            );
+        }
+        Some((initial_traffic_class, false))
     }
 }
 
@@ -464,7 +498,9 @@ pub(crate) fn emit_forward_auth_access_if_enabled(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
     security: RequestSecurityContext,
+    trace: &IngressTrace,
     request_host: Option<&str>,
+    site_trend_key: Option<&str>,
     method: &str,
     path: &str,
     query: Option<&str>,
@@ -477,17 +513,13 @@ pub(crate) fn emit_forward_auth_access_if_enabled(
     if should_skip_passed_access_log(
         &config.logging,
         forward.traffic_class,
+        false,
         forward.unverified_static_guess,
         path,
     ) {
         return;
     }
     let detail = config.logging.detail;
-    let req_id = resolve_or_mint_request_id(
-        headers,
-        security.via_trusted_proxy,
-        detail == LogDetail::Forensic,
-    );
     let session_tag_buf;
     let session_tag = if detail == LogDetail::Forensic
         && let Some(sid) = forward.human_session_id
@@ -501,9 +533,10 @@ pub(crate) fn emit_forward_auth_access_if_enabled(
     let net_ref = match &forward.network {
         Some(existing) => Some(existing),
         None if detail != LogDetail::Minimal => {
-            resolved_net = runtime
-                .geoip
-                .lookup(security.client_ip, &config.geoip, unix_now_secs());
+            resolved_net =
+                runtime
+                    .geoip
+                    .lookup(security.client_ip, &config.geoip, trace.started_unix);
             Some(&resolved_net)
         }
         None => None,
@@ -514,18 +547,20 @@ pub(crate) fn emit_forward_auth_access_if_enabled(
     } else {
         "tier3"
     };
+    let duration_ms = u64::try_from(trace.started.elapsed().as_millis()).unwrap_or(u64::MAX);
     runtime.event_log.emit_access(
         &config.logging,
         &CompletedAccessEvent {
             record: AuditRecordInput {
-                timestamp_unix: unix_now_secs(),
+                timestamp_unix: trace.started_unix,
                 kind: "access",
                 intercept_id: None,
-                request_id: &req_id,
+                request_id: &trace.request_id,
                 client_ip: "",
                 client_ip_addr: Some(security.client_ip),
                 network: net_ref,
                 host: request_host.unwrap_or(""),
+                site: site_trend_key.unwrap_or(""),
                 method,
                 path,
                 query,
@@ -538,13 +573,82 @@ pub(crate) fn emit_forward_auth_access_if_enabled(
                 category: forward.traffic_class,
                 reason: "",
                 verify_detail: None,
-                duration_ms: Some(0),
+                duration_ms: Some(duration_ms),
                 upstream_ms: None,
                 bytes_in: None,
                 bytes_out: None,
                 user_agent: header_str(headers, header::USER_AGENT.as_str()).unwrap_or(""),
                 referer: header_str(headers, header::REFERER.as_str()).unwrap_or(""),
                 session_tag,
+            },
+        },
+        &runtime.metrics,
+    );
+}
+
+/// Logs `GET /__silkgate/healthz` when `scope = "all"` and `exclude_health_checks = false`.
+pub(crate) fn emit_internal_healthz_access_if_enabled(
+    runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
+    security: RequestSecurityContext,
+    trace: &IngressTrace,
+    req: &Request<Incoming>,
+) {
+    if config.logging.event_log == EventLogMode::Off
+        || config.logging.scope != LogScope::All
+        || config.logging.exclude_health_checks
+        || config.logging.is_path_excluded("/__silkgate/healthz")
+    {
+        return;
+    }
+    let raw_host = resolve_effective_request_host(
+        req.headers(),
+        req.uri(),
+        security.via_trusted_proxy,
+        config,
+    );
+    let normalized_host = raw_host.and_then(crate::core::route_policy::normalize_request_host);
+    let site_trend_key = config.resolve_site_trend_key(normalized_host.as_deref());
+    let proto = resolve_http_proto_label(req.headers(), req.version(), security.via_trusted_proxy);
+    let duration_ms = u64::try_from(trace.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let include_standard = config.logging.detail != LogDetail::Minimal;
+    let body_bytes_out = if req.method() == http::Method::HEAD {
+        0
+    } else {
+        15
+    };
+    runtime.event_log.emit_access(
+        &config.logging,
+        &CompletedAccessEvent {
+            record: AuditRecordInput {
+                timestamp_unix: trace.started_unix,
+                kind: "access",
+                intercept_id: None,
+                request_id: &trace.request_id,
+                client_ip: "",
+                client_ip_addr: Some(security.client_ip),
+                network: None,
+                host: normalized_host.as_deref().unwrap_or(""),
+                site: site_trend_key.unwrap_or(""),
+                method: req.method().as_str(),
+                path: "/__silkgate/healthz",
+                query: req.uri().query(),
+                proto,
+                tls_tier: "",
+                status: Some(200),
+                upstream_status: None,
+                upstream_target: "internal",
+                action: "pass_exempt",
+                category: "healthcheck",
+                reason: "",
+                verify_detail: None,
+                duration_ms: Some(duration_ms),
+                upstream_ms: None,
+                bytes_in: include_standard.then_some(0),
+                bytes_out: Some(body_bytes_out),
+                user_agent: header_str(req.headers(), header::USER_AGENT.as_str()).unwrap_or(""),
+                referer: header_str(req.headers(), header::REFERER.as_str()).unwrap_or(""),
+                session_tag: None,
             },
         },
         &runtime.metrics,

@@ -40,14 +40,20 @@ export function isValidLogMaxFiles(count: number): boolean {
   return Number.isInteger(count) && count >= 1 && count <= 30;
 }
 
+const UTF8_ENCODER = new TextEncoder();
+
 export function parseLogExcludePathsInput(raw: string): string[] | null {
   const parts = raw
-    .split(/[\n,]+/)
+    .split(/\r?\n/)
     .map((item) => item.trim())
     .filter((item) => item.length > 0);
+  if (parts.length > 64) {
+    return null;
+  }
   const unique: string[] = [];
   for (const entry of parts) {
-    if (!entry.startsWith("/") || entry.length > 256 || /\s/.test(entry)) {
+    const byteLength = UTF8_ENCODER.encode(entry).length;
+    if (!entry.startsWith("/") || byteLength > 1024 || /\s|\p{Cc}/u.test(entry)) {
       return null;
     }
     const starIndex = entry.indexOf("*");
@@ -129,7 +135,7 @@ export function createAdvancedPolicyDraft(config: AdminConfigResponse): Advanced
     bypassTokenMode: "unchanged",
     bypassTokenInput: "",
     logging: normalizedLogging,
-    loggingExcludePathsInput: normalizedLogging.exclude_paths.join(", "),
+    loggingExcludePathsInput: normalizedLogging.exclude_paths.join("\n"),
     exposeIdentityHeaders: config.expose_identity_headers,
     cookieTtl: config.security.cookie_ttl_secs,
     cookieDomain: config.security.cookie_domain ?? "",
