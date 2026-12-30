@@ -17,6 +17,9 @@ interface BotProps {
   bots: BotsConfig;
   routes: readonly RouteRule[];
   sites?: readonly SiteView[];
+  savedSites?: readonly SiteView[];
+  defaultTarget?: string;
+  savedDefaultTarget?: string;
   multiDomainActive?: boolean;
   feeds: BotFeedsStatusView;
   feedsChanged: boolean;
@@ -33,6 +36,9 @@ export function BotPresetsCard({
   bots,
   routes,
   sites,
+  savedSites,
+  defaultTarget,
+  savedDefaultTarget,
   multiDomainActive = false,
   feeds,
   feedsChanged,
@@ -145,6 +151,9 @@ export function BotPresetsCard({
         bots={bots}
         routes={routes}
         sites={sites}
+        savedSites={savedSites}
+        defaultTarget={defaultTarget}
+        savedDefaultTarget={savedDefaultTarget}
         onChangeBots={onChange}
         onExemptPaths={onExemptPaths}
         expired={expired}

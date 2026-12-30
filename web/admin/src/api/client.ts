@@ -8,6 +8,7 @@ import type {
   IpRuleMode,
   MetricsSnapshot,
   OriginAgentDiscoveryReport,
+  OriginDiscoveryDraftTarget,
   RawTomlApplyResponse,
   RawTomlReadResponse,
   RawTomlValidateResponse,
@@ -154,12 +155,22 @@ export const adminApi = {
     apiFetch<AdminConfigResponse>("api/bots/feeds/sync", token, {
       method: "POST",
     }),
-  discoverOrigin: (token: string, host?: string) =>
-    apiFetch<OriginAgentDiscoveryReport>(
+  discoverOrigin: (token: string, host?: string, draftTarget?: OriginDiscoveryDraftTarget) => {
+    const hasPayload = host !== undefined || draftTarget !== undefined;
+    return apiFetch<OriginAgentDiscoveryReport>(
       "api/bots/discover-origin",
       token,
-      host !== undefined ? { method: "POST", body: JSON.stringify({ host }) } : { method: "POST" },
-    ),
+      hasPayload
+        ? {
+            method: "POST",
+            body: JSON.stringify({
+              ...(host !== undefined ? { host } : {}),
+              ...(draftTarget ?? {}),
+            }),
+          }
+        : { method: "POST" },
+    );
+  },
   fetchRawToml: (token: string) => apiFetch<RawTomlReadResponse>("api/config/toml", token),
   validateRawToml: (token: string, toml: string) =>
     apiFetch<RawTomlValidateResponse>("api/config/validate", token, {

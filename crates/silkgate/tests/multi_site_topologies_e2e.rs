@@ -280,8 +280,8 @@ async fn multi_site_listener_streams_sse_upgrades_websockets_routes_unix_sockets
         assert_eq!(&uds_body[..], b"uds:uds.example.test");
     }
 
-    // 4. Simulate `SIGHUP` `reload_from_disk` with `36` sites (`> MAX_CACHED_UPSTREAM_TRANSPORTS = 32`)
-    //    and verify new domains & bounded transport cache eviction work seamlessly:
+    // 4. Simulate `SIGHUP` `reload_from_disk` with `36` distinct-`target_sni` sites and verify
+    //    `UpstreamClient::notify_config_reloaded()` refreshes transport epochs cleanly:
     let mut reloaded_cfg = (**store.load()).clone();
     for idx in 0..36_u16 {
         reloaded_cfg.sites.push(SiteConfig {
@@ -289,7 +289,7 @@ async fn multi_site_listener_streams_sse_upgrades_websockets_routes_unix_sockets
             target: format!("http://{reloaded_addr}"),
             preserve_host: None,
             target_host: Some(format!("tenant-{idx}.internal")),
-            target_sni: None,
+            target_sni: Some(format!("sni-{idx}.internal")),
             cert_file: None,
             key_file: None,
         });

@@ -41,12 +41,28 @@ type ProbeClient = Client<UpstreamConnector, Full<Bytes>>;
 struct DiscoverOriginPayload {
     #[serde(default)]
     host: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    preserve_host: Option<bool>,
+    #[serde(default)]
+    target_host: Option<String>,
+    #[serde(default)]
+    target_sni: Option<String>,
+}
+
+struct DraftOriginOverride {
+    target: String,
+    preserve_host: Option<bool>,
+    target_host: Option<String>,
+    target_sni: Option<String>,
 }
 
 struct ResolvedDiscoveryScope {
     probe_host: Option<String>,
     scanned_host: Option<String>,
     explicit_global_scope: bool,
+    draft_override: Option<DraftOriginOverride>,
 }
 
 struct ProbeOutcome {
@@ -90,6 +106,39 @@ async fn parse_discovery_scope(
             .map_err(|_| admin_error_json(StatusCode::BAD_REQUEST, "malformed_discovery_json"))?
     };
 
+    let draft_override = match payload
+        .target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw_target) => {
+            if UpstreamTarget::parse(raw_target).is_err() {
+                return Err(admin_error_json(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_discovery_target",
+                ));
+            }
+            Some(DraftOriginOverride {
+                target: raw_target.to_owned(),
+                preserve_host: payload.preserve_host,
+                target_host: payload
+                    .target_host
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                target_sni: payload
+                    .target_sni
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            })
+        }
+        None => None,
+    };
+
     if let Some(explicit_raw) = payload.host {
         let trimmed = explicit_raw.trim();
         if trimmed.is_empty() {
@@ -97,6 +146,7 @@ async fn parse_discovery_scope(
                 probe_host: None,
                 scanned_host: None,
                 explicit_global_scope: true,
+                draft_override,
             });
         }
         let Ok(canonical) = canonicalize_host_pattern(trimmed) else {
@@ -114,6 +164,7 @@ async fn parse_discovery_scope(
             probe_host: Some(probe_host),
             scanned_host: Some(canonical),
             explicit_global_scope: false,
+            draft_override,
         });
     }
 
@@ -131,6 +182,7 @@ async fn parse_discovery_scope(
             probe_host: scanned_host.as_ref().and(public_host),
             scanned_host,
             explicit_global_scope,
+            draft_override,
         });
     }
 
@@ -138,6 +190,7 @@ async fn parse_discovery_scope(
         probe_host: public_host,
         scanned_host: None,
         explicit_global_scope: false,
+        draft_override,
     })
 }
 
@@ -153,7 +206,34 @@ pub(super) async fn handle_post_discover_origin(
         Err(error_response) => return error_response,
     };
 
-    let origin = config.resolve_upstream_for_host(scope.probe_host.as_deref());
+    let origin = if let Some(draft) = &scope.draft_override {
+        crate::config::ResolvedUpstreamOrigin {
+            target: &draft.target,
+            preserve_host: draft.preserve_host.unwrap_or(config.server.preserve_host),
+            target_host: draft.target_host.as_deref(),
+            target_sni: draft.target_sni.as_deref(),
+            target_ca_cert_file: config.server.target_ca_cert_file.as_deref(),
+            target_insecure_skip_verify: config.server.target_insecure_skip_verify,
+        }
+    } else if let Some(exact_pattern_site) = scope.scanned_host.as_deref().and_then(|scanned| {
+        config
+            .sites
+            .iter()
+            .find(|site| canonicalize_host_pattern(&site.host).ok().as_deref() == Some(scanned))
+    }) {
+        crate::config::ResolvedUpstreamOrigin {
+            target: &exact_pattern_site.target,
+            preserve_host: exact_pattern_site
+                .preserve_host
+                .unwrap_or(config.server.preserve_host),
+            target_host: exact_pattern_site.target_host.as_deref(),
+            target_sni: exact_pattern_site.target_sni.as_deref(),
+            target_ca_cert_file: config.server.target_ca_cert_file.as_deref(),
+            target_insecure_skip_verify: config.server.target_insecure_skip_verify,
+        }
+    } else {
+        config.resolve_upstream_for_host(scope.probe_host.as_deref())
+    };
     let Ok(target) = UpstreamTarget::parse(origin.target) else {
         return admin_error_json(StatusCode::BAD_GATEWAY, "invalid_upstream_target");
     };

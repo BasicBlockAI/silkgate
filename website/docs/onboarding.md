@@ -70,6 +70,6 @@ The **Observed** filter shows predictions. Clear it to see actual checks after s
 
 For text edits, open **Policy Studio → silkgate.toml**, click **Validate**, then **Apply & hot-reload**. It edits the same file as the visual builder.
 
-To add or change a domain's backend, open **Policy Studio → Route rules → Domains and backends** and click **Add site**, or edit `[[sites]]` in **Policy Studio → silkgate.toml**. Changes apply immediately. Only listener ports, switching an active listener between HTTP and HTTPS, and startup key paths require restarting SilkGate on the server.
+To add or change a domain's backend, open **Policy Studio → Route rules → Domains and backends** and click **Add site**, or edit `[[sites]]` in **Policy Studio → silkgate.toml**. Changes apply immediately. Only listener ports and startup key paths require restarting SilkGate on the server.
 
 [Browse five route recipes](/docs/configuration).

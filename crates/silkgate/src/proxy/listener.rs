@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
+use arc_swap::ArcSwapOption;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder as AutoConnBuilder;
@@ -28,6 +28,7 @@ use super::conn_guard::{
 };
 use super::fingerprint::NativeTlsProfile;
 use super::handlers::{ProxyRuntime, handle_proxy_request};
+use super::sni_tls::leaf_cert_sha256;
 use super::trusted_ip::PeerTransport;
 
 /// Maximum concurrent active connections accepted by a single listener instance.
@@ -177,20 +178,20 @@ pub async fn serve_tcp_listener(
     runtime: Arc<ProxyRuntime>,
     shutdown_rx: watch::Receiver<bool>,
 ) -> Result<(), ListenerError> {
-    let reloadable_tls = tls_config.map(|cfg| Arc::new(ArcSwap::new(cfg)));
+    let reloadable_tls = tls_config.map(|cfg| Arc::new(ArcSwapOption::from(Some(cfg))));
     serve_reloadable_tcp_listener(listener, reloadable_tls, runtime, shutdown_rx).await
 }
 
 /// Serves an already-bound `TcpListener` whose optional `Rustls` server certificate configuration
-/// can be hot-swapped atomically via [`ArcSwap`] (e.g. on `SIGHUP` after ACME certificate renewal)
-/// without dropping in-flight connections.
+/// can be hot-swapped atomically via [`ArcSwapOption`] (including `0ms` HTTP <-> HTTPS transitions
+/// and ACME SNI certificate renewals) without dropping in-flight connections.
 ///
 /// # Errors
 ///
 /// Returns [`ListenerError::Io`] if accepting an incoming TCP socket fails unrecoverably.
 pub async fn serve_reloadable_tcp_listener(
     listener: TcpListener,
-    tls_config: Option<Arc<ArcSwap<RustlsServerConfig>>>,
+    tls_config: Option<Arc<ArcSwapOption<RustlsServerConfig>>>,
     runtime: Arc<ProxyRuntime>,
     shutdown_rx: watch::Receiver<bool>,
 ) -> Result<(), ListenerError> {
@@ -206,7 +207,7 @@ pub async fn serve_reloadable_tcp_listener(
 
 pub(crate) async fn serve_reloadable_tcp_listener_with_policy(
     listener: TcpListener,
-    tls_config: Option<Arc<ArcSwap<RustlsServerConfig>>>,
+    tls_config: Option<Arc<ArcSwapOption<RustlsServerConfig>>>,
     runtime: Arc<ProxyRuntime>,
     mut shutdown_rx: watch::Receiver<bool>,
     policy: ListenerPolicy,
@@ -260,7 +261,7 @@ pub(crate) async fn serve_reloadable_tcp_listener_with_policy(
                     _peer_guard: peer_guard,
                 };
                 let conn_runtime = Arc::clone(&runtime);
-                let tls_snapshot = tls_config.as_ref().map(|swap| swap.load_full());
+                let tls_snapshot = tls_config.as_ref().and_then(|swap| swap.load_full());
                 tokio::spawn(async move {
                     serve_tcp_connection(
                         permitted_stream,
@@ -289,7 +290,15 @@ async fn serve_tcp_connection(
         let handshake = async {
             let acceptor = LazyConfigAcceptor::new(RustlsAcceptor::default(), stream);
             let start = acceptor.await.ok()?;
-            let profile = Arc::new(NativeTlsProfile::from_client_hello(&start.client_hello()));
+            let cert_sha256 = server_config
+                .cert_resolver
+                .resolve(start.client_hello())
+                .as_deref()
+                .and_then(leaf_cert_sha256);
+            let profile = Arc::new(NativeTlsProfile::from_client_hello_with_cert(
+                &start.client_hello(),
+                cert_sha256,
+            ));
             let tls_stream = start.into_stream(server_config).await.ok()?;
             Some((tls_stream, profile))
         };

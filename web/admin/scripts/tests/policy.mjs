@@ -371,9 +371,20 @@ describe("Web Admin pure policy helpers (policy-helpers.ts)", () => {
     assert.equal(helpers.canQuickAllowlistIntercept("/api/hook", "blog.example.com", true), true);
     assert.equal(helpers.canQuickAllowlistIntercept("/", "blog.example.com", true), false);
 
-    // Wildcard, IPv6, and port normalization coverage:
+    // Wildcard, IPv6 compression, invalid IPv6/port rejection, and localhost simulation coverage:
     assert.equal(helpers.normalizeSimulatedHost("Chat.Example.COM.:8443"), "chat.example.com");
-    assert.equal(helpers.normalizeSimulatedHost("[2001:db8::1]:443"), "2001:db8::1");
+    assert.equal(helpers.normalizeSimulatedHost("[2001:DB8:0:0::1]:443"), "2001:db8::1");
+    assert.equal(helpers.normalizeSimulatedHost("[garbage]"), null);
+    assert.equal(helpers.normalizeSimulatedHost("[::1]:99999"), null);
+    assert.equal(helpers.normalizeSimulatedHost("[::1]:0"), null);
+    assert.equal(helpers.normalizeSimulatedHost("foo:bar:baz"), null);
+    assert.equal(helpers.isValidRouteHostPattern("[2001:DB8:0:0::1]"), true);
+    assert.equal(helpers.isValidRouteHostPattern("[garbage]"), false);
+    assert.equal(helpers.isValidRouteHostPattern("foo:bar:baz"), false);
+    assert.equal(helpers.canonicalizeRouteHostScope("[2001:DB8:0:0::1]"), "2001:db8::1");
+    assert.equal(helpers.hostPatternMatches("[2001:db8:0:0::1]", "2001:db8::1"), true);
+    assert.equal(helpers.applyHostToSimulatorInput("", "localhost"), "localhost/");
+    assert.equal(helpers.applyHostToSimulatorInput("/api/chat", "[2001:DB8:0:0::1]"), "[2001:db8::1]/api/chat");
     assert.equal(helpers.normalizeSimulatedHost("evil@example.com"), null);
     assert.equal(helpers.hostPatternMatches("*.dev.example.com", "pr-42.dev.example.com"), true);
     assert.equal(helpers.hostPatternMatches("*.dev.example.com", "a.b.dev.example.com"), true);

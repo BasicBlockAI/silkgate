@@ -644,9 +644,19 @@ fn init_forward_auth_snippets_strip_bypass_and_sanitize_identity_headers() {
     }
 
     let traefik = render_init_snippet("--traefik").unwrap_or_default();
+    assert!(traefik.contains("silkgate-sanitize-client:"));
+    assert!(traefik.contains("Forwarded: \"\""));
     assert!(traefik.contains("silkgate-strip-internal:"));
     assert!(traefik.contains("X-Silkgate-Bypass: \"\""));
     assert!(traefik.contains("X-Silkgate-Sig: \"\""));
+    let sanitize_pos = traefik
+        .find("- silkgate-sanitize-client")
+        .unwrap_or(usize::MAX);
+    let auth_pos = traefik.find("- silkgate-auth").unwrap_or(0);
+    assert!(
+        sanitize_pos < auth_pos,
+        "Traefik snippet must strip client Forwarded before silkgate-auth:\n{traefik}"
+    );
     assert!(traefik.contains("- silkgate-strip-internal"));
     assert!(render_init_snippet("--unknown").is_none());
 }

@@ -16,6 +16,7 @@ import type { AdminLocaleMessages } from "../i18n/types";
 import { randomAlphanumeric } from "./random";
 import { splitIpCsvInput } from "./field-validators";
 import {
+  canonicalizeIpv6Literal,
   canonicalizeRouteHostScope,
   ruleHostCoversScope,
 } from "./vhost-helpers";
@@ -400,12 +401,16 @@ export function normalizeSimulatedHost(rawHost: string): string | null {
     const closeIdx = trimmed.indexOf("]");
     if (closeIdx < 2) return null;
     const rest = trimmed.slice(closeIdx + 1);
-    if (rest && !/^:[1-9]\d{0,4}$/.test(rest)) return null;
-    return trimmed.slice(1, closeIdx).toLowerCase();
+    if (rest) {
+      if (!/^:\d+$/.test(rest)) return null;
+      const port = Number(rest.slice(1));
+      if (port < 1 || port > 65535) return null;
+    }
+    return canonicalizeIpv6Literal(trimmed.slice(1, closeIdx));
   }
   const colonCount = (trimmed.match(/:/g) ?? []).length;
   if (colonCount >= 2) {
-    return trimmed.toLowerCase();
+    return canonicalizeIpv6Literal(trimmed);
   }
   let hostPart = trimmed;
   if (colonCount === 1) {
@@ -446,10 +451,14 @@ export function isValidRouteHostPattern(rawPattern: string): boolean {
     return false;
   }
   if (trimmed.startsWith("[")) {
-    return trimmed.endsWith("]") && trimmed.length > 2;
+    if (!trimmed.endsWith("]") || trimmed.length <= 2) return false;
+    return canonicalizeIpv6Literal(trimmed.slice(1, -1)) !== null;
   }
   if (trimmed.includes(":")) {
-    return (trimmed.match(/:/g) ?? []).length >= 2;
+    return (
+      (trimmed.match(/:/g) ?? []).length >= 2 &&
+      canonicalizeIpv6Literal(trimmed) !== null
+    );
   }
   const withoutDot = trimmed.endsWith(".") ? trimmed.slice(0, -1) : trimmed;
   if (!withoutDot || withoutDot.length > 253 || withoutDot.endsWith(".")) {
@@ -487,7 +496,15 @@ export function hostPatternMatches(pattern: string, normalizedHost: string): boo
     );
   }
   const unbracketed = clean.startsWith("[") && clean.endsWith("]") ? clean.slice(1, -1) : clean;
-  return normalizedHost === unbracketed;
+  if (normalizedHost === unbracketed) {
+    return true;
+  }
+  if (unbracketed.includes(":") && normalizedHost.includes(":")) {
+    const canonPat = canonicalizeIpv6Literal(unbracketed);
+    const canonHost = canonicalizeIpv6Literal(normalizedHost);
+    return canonPat !== null && canonPat === canonHost;
+  }
+  return false;
 }
 
 export function routeMatchesHost(

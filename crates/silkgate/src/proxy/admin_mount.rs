@@ -68,7 +68,8 @@ pub(super) async fn dispatch_same_port_admin(
                     Arc::clone(&runtime.master_secret),
                     Arc::clone(&runtime.telemetry_store),
                 )
-                .with_tls_listener(runtime.tls_listener.clone()),
+                .with_tls_listener(runtime.tls_listener.clone())
+                .with_upstream(runtime.upstream.clone()),
             );
             let admin_context = AdminRequestContext {
                 mount_prefix: entry_path,

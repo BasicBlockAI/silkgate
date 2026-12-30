@@ -98,7 +98,7 @@ sudo systemctl reload silkgate
 
 可以。打开「**防护策略 → 路由规则 → 域名和后端**」，点「**新增站点**」即可填写域名、转发后端地址以及可选的站点证书和回源 `Host` 设置；也可以在「**防护策略 → silkgate.toml**」中直接编辑 `[[sites]]`，保存后立即生效，无需重启。
 
-只有修改监听端口、将运行中的监听在 HTTP 与 HTTPS 之间切换，或修改启动密钥文件路径时，才需要在服务器上重启 SilkGate。
+只有修改监听端口或启动密钥文件路径时，才需要在服务器上重启 SilkGate。
 
 ### www.example.com 验证过了，为什么 api.example.com 还要验证？
 

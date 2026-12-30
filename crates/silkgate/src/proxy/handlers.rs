@@ -209,7 +209,13 @@ pub async fn handle_proxy_request(
     let strict_subnet = config.security.strict_ip_binding.then_some(subnet);
     let (effective_native_tls, allow_proxy_tls) =
         resolve_tls_fingerprint_inputs(&client, native_tls.as_deref());
-    if is_misdirected_direct_tls_request(&config, effective_native_tls, raw_request_host) {
+    if is_misdirected_direct_tls_request(
+        &config,
+        &runtime.tls_listener,
+        effective_native_tls,
+        raw_request_host,
+        normalized_request_host.as_deref(),
+    ) {
         return Ok(json_response(
             StatusCode::MISDIRECTED_REQUEST,
             r#"{"error":"silkgate_misdirected_request"}"#,
@@ -334,18 +340,29 @@ fn resolve_tls_fingerprint_inputs<'a>(
 
 fn is_misdirected_direct_tls_request(
     config: &SilkGateConfig,
+    tls_listener: &ListenerTlsReloadHandle,
     effective_native_tls: Option<&NativeTlsProfile>,
     raw_request_host: Option<&str>,
+    normalized_request_host: Option<&str>,
 ) -> bool {
     let Some(tls_profile) = effective_native_tls else {
         return false;
     };
     if (tls_profile.sni_server_name.is_some() || config.has_multi_domain_policy())
-        && raw_request_host
-            .and_then(crate::core::route_policy::normalize_request_host)
-            .is_none()
+        && normalized_request_host.is_none()
     {
         return true;
+    }
+    if tls_profile.sni_server_name.is_some()
+        && tls_profile.sni_server_name.as_deref() == normalized_request_host
+    {
+        return false;
+    }
+    if let (Some(handshake_sha), Some(target_sha)) = (
+        tls_profile.handshake_cert_sha256,
+        tls_listener.active_cert_sha256_for_host(raw_request_host),
+    ) {
+        return handshake_sha != target_sha;
     }
     let handshake_cert = config.resolve_tls_files_for_sni(tls_profile.sni_server_name.as_deref());
     let request_cert = config.resolve_tls_files_for_sni(raw_request_host);
@@ -550,7 +567,7 @@ async fn forward_verified_request(
     let normalized_host = raw_request_host
         .as_deref()
         .and_then(crate::core::route_policy::normalize_request_host);
-    let route_key = match (!config.sites.is_empty(), normalized_host.as_deref()) {
+    let route_key = match (config.has_multi_domain_policy(), normalized_host.as_deref()) {
         (true, Some(host_label)) => format!("{host_label}{request_path}"),
         _ => request_path.clone(),
     };

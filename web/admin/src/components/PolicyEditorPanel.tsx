@@ -226,6 +226,9 @@ export function PolicyEditorPanel(props: StudioProps) {
                   bots={draft.bots}
                   routes={draft.routes}
                   sites={draft.sites ?? []}
+                  savedSites={config.sites ?? []}
+                  defaultTarget={draft.upstreamTarget ?? config.upstream_target}
+                  savedDefaultTarget={config.upstream_target}
                   multiDomainActive={multiDomainActive}
                   syncing={syncing}
                   feeds={config.bot_feeds_status}

@@ -436,7 +436,7 @@ async fn https_listener_healthcheck_and_tls_upstream_reverse_proxy_round_trip_en
         Arc::new(crate::core::metrics::GatewayMetrics::new()),
     ));
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let tls_swap = Arc::new(arc_swap::ArcSwap::new(server_tls));
+    let tls_swap = Arc::new(arc_swap::ArcSwapOption::from(Some(server_tls)));
     tokio::spawn(async move {
         let _ = super::listener::serve_reloadable_tcp_listener(
             tls_listener,

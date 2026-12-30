@@ -124,6 +124,10 @@ const TRAEFIK_FORWARDAUTH_SNIPPET: &str = "\
 # (On Traefik v2.x, omit `addAuthCookiesToResponse`; initial `/__silkgate/verify` pass cookies still work.)
 http:
   middlewares:
+    silkgate-sanitize-client:
+      headers:
+        customRequestHeaders:
+          Forwarded: \"\"
     silkgate-auth:
       forwardAuth:
         address: \"http://127.0.0.1:8080/__silkgate/auth?dialect=traefik\"
@@ -149,6 +153,7 @@ http:
     app-protected:
       rule: \"Host(`example.com`)\"
       middlewares:
+        - silkgate-sanitize-client
         - silkgate-auth
         - silkgate-strip-internal
       service: origin-svc";

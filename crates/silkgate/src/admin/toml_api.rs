@@ -98,13 +98,15 @@ pub(super) async fn handle_put_raw_toml(
         Err(err_response) => return err_response,
     };
 
-    match state
-        .config
-        .apply_raw_toml_with(&payload.toml, |candidate| {
-            state.tls_listener.prepare_update(candidate)
-        }) {
-        Ok((updated, prepared_tls)) => {
+    match state.config.apply_raw_toml_and_commit(
+        &payload.toml,
+        |candidate| state.tls_listener.prepare_update(candidate),
+        |_, prepared_tls| {
             state.tls_listener.commit_update(prepared_tls);
+            state.upstream.notify_config_reloaded();
+        },
+    ) {
+        Ok(updated) => {
             state.geoip.reload_if_changed(&updated.geoip);
             state
                 .metrics

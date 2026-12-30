@@ -80,7 +80,7 @@ export const zhCnMessages = {
     contactEmail: "请填写有效邮箱，如 ops@example.com，不能有空格。无需展示时可留空。",
     legalUrl: "请填写 /legal 这样的站内路径，或以 https://、http:// 开头的完整网址，不能有空格。留空则隐藏链接。",
     immutable:
-      "监听端口与启动密钥文件路径请在服务器的 silkgate.toml 中修改，并重启 SilkGate。将运行中的监听端口在 HTTP 与 HTTPS 之间切换同样需要重启。",
+      "监听端口与启动密钥文件路径请在服务器的 silkgate.toml 中修改，并重启 SilkGate。",
     bodyTooLarge: "提交内容过大，请精简配置或缩短列表后重试。",
     csrf: "请求缺少管理端校验头。请刷新控制台，并检查代理是否转发了 X-Silkgate-Admin。",
     csrfOrigin:
@@ -163,7 +163,7 @@ export const zhCnMessages = {
     backingFileLabel: "配置文件路径",
     inMemoryBadge: "纯内存运行模式",
     immutableNotice:
-      "域名与后端、路由规则、爬虫策略以及已开启 HTTPS 下的证书更换均在保存后立即生效。修改监听端口、首次切换 HTTP/HTTPS 或修改密钥与凭证文件路径后，请重启 SilkGate。",
+      "域名与后端、路由规则、爬虫策略以及 HTTPS 证书均在保存后立即生效。只有修改监听端口或密钥与凭证文件路径后，才需重启 SilkGate。",
     validateButton: "语法预检",
     validating: "正在校验…",
     reloadFromActiveButton: "还原修改",

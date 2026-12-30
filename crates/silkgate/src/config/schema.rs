@@ -259,9 +259,23 @@ impl SilkGateConfig {
         Ok(config)
     }
 
-    /// Rebuilds all derived in-memory `O(log N)` lookup indexes after parsing or in-memory mutation.
+    /// Rebuilds all derived in-memory `O(log N)` lookup indexes and canonicalizes host patterns after parsing or mutation.
     pub fn rebuild_compiled_indexes(&mut self) {
         self.security.rebuild_ip_sets();
+        for site in &mut self.sites {
+            if let Ok(canonical) = crate::core::route_policy::canonicalize_host_pattern(&site.host)
+            {
+                site.host = canonical;
+            }
+        }
+        for rule in &mut self.routes {
+            if let Some(raw_host) = &rule.host
+                && let Ok(canonical) =
+                    crate::core::route_policy::canonicalize_host_pattern(raw_host)
+            {
+                rule.host = Some(canonical);
+            }
+        }
     }
 
     /// Reads, parses, and validates a `silkgate.toml` file from disk.

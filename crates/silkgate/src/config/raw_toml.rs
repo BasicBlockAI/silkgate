@@ -122,6 +122,30 @@ impl ConfigStore {
         raw_toml: &str,
         preflight: impl FnOnce(&SilkGateConfig) -> Result<T, ConfigError>,
     ) -> Result<(Arc<SilkGateConfig>, T), ConfigError> {
+        let mut out_slot: Option<T> = None;
+        let validated = self.apply_raw_toml_and_commit(raw_toml, preflight, |_, prepared| {
+            out_slot = Some(prepared);
+        })?;
+        let Some(prepared) = out_slot else {
+            return Err(ConfigError::Validation(String::from(
+                "missing preflight output after atomic raw TOML commit",
+            )));
+        };
+        Ok((validated, prepared))
+    }
+
+    /// Validates, runs `preflight`, atomically persists (preserving comments), and runs `commit`
+    /// together with configuration publication under the single store write lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] and leaves both active state and disk untouched on any error.
+    pub fn apply_raw_toml_and_commit<T>(
+        &self,
+        raw_toml: &str,
+        preflight: impl FnOnce(&SilkGateConfig) -> Result<T, ConfigError>,
+        commit: impl FnOnce(&Arc<SilkGateConfig>, T),
+    ) -> Result<Arc<SilkGateConfig>, ConfigError> {
         let _guard = self
             .write_gate
             .lock()
@@ -135,7 +159,8 @@ impl ConfigStore {
         let validated = Arc::new(candidate);
         self.persist_toml_if_backed(&rendered, contains_secrets)?;
         self.publish_validated(Arc::clone(&validated));
-        Ok((validated, prepared))
+        commit(&validated, prepared);
+        Ok(validated)
     }
 }
 
@@ -242,6 +267,50 @@ fn restore_redacted_bypass_token(document: &mut DocumentMut, current: &SilkGateC
         "bypass_token",
         current.security.bypass_token.as_deref(),
     );
+}
+
+pub(super) fn preserve_bound_startup_fields(
+    current: &SilkGateConfig,
+    candidate: &mut SilkGateConfig,
+) -> Vec<&'static str> {
+    let mut deferred = Vec::new();
+    if candidate.server.bind != current.server.bind {
+        candidate.server.bind.clone_from(&current.server.bind);
+        deferred.push("server.bind");
+    }
+    if candidate.server.unix_socket != current.server.unix_socket {
+        candidate
+            .server
+            .unix_socket
+            .clone_from(&current.server.unix_socket);
+        deferred.push("server.unix_socket");
+    }
+    if candidate.admin.enabled != current.admin.enabled {
+        candidate.admin.enabled = current.admin.enabled;
+        deferred.push("admin.enabled");
+    }
+    if candidate.admin.credentials_file != current.admin.credentials_file {
+        candidate
+            .admin
+            .credentials_file
+            .clone_from(&current.admin.credentials_file);
+        deferred.push("admin.credentials_file");
+    }
+    if candidate.admin.telemetry_file != current.admin.telemetry_file {
+        candidate
+            .admin
+            .telemetry_file
+            .clone_from(&current.admin.telemetry_file);
+        deferred.push("admin.telemetry_file");
+    }
+    if candidate.security.master_secret_file != current.security.master_secret_file {
+        candidate
+            .security
+            .master_secret_file
+            .clone_from(&current.security.master_secret_file);
+        deferred.push("security.master_secret_file");
+    }
+    deferred
 }
 
 pub(super) fn ensure_http_hot_reload_safe(

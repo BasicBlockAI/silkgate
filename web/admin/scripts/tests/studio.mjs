@@ -366,6 +366,35 @@ describe("Advanced setting interactions", () => {
     assert.equal(root.querySelectorAll(".host-filter").length, 0);
   });
 
+  it("scans an unsaved newly added draft site directly without forcing a save first and simulates localhost/", async (context) => {
+    const discover = context.mock.method(adminApi, "discoverOrigin", async (_token, host, draftTarget) => ({
+      scanned_host: host || null,
+      discovered_files: ["/robots.txt", "/llms.txt"],
+      missing_exempt_routes: draftTarget?.target === "http://127.0.0.1:4900" ? ["/llms.txt"] : [],
+      bot_conflicts: [],
+      content_signal_preview: "search=yes, ai-input=yes, ai-train=no",
+    }));
+    const root = mount(context, PolicyEditorPanel, studio);
+
+    await act(() => root.button(messages.policyEditor.addSiteButton).click());
+    await act(() => root.find(".site-host-input").input("localhost"));
+    await act(() => root.find(".site-target-input").input("http://127.0.0.1:4900"));
+
+    // Simulator test button on `localhost` resolves `localhost/` to the new site's backend (`4900`):
+    await act(() => root.find(".test-site").click());
+    assert.equal(root.find("#simulation").value, "localhost/");
+    assert.ok(root.find(".verdict").textContent.includes("http://127.0.0.1:4900"));
+
+    // Clicking "Scan origin" BEFORE saving sends the unsaved draft target (`http://127.0.0.1:4900`):
+    await act(() => root.button(messages.policyEditor.discoveryScanButton).click());
+    await flush();
+    assert.deepEqual(discover.mock.calls[0].arguments, [
+      "",
+      "localhost",
+      { target: "http://127.0.0.1:4900" },
+    ]);
+  });
+
   it("adds, configures, simulates, and hot-saves multi-domain sites and default backend in Visual Builder", async (context) => {
     const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
     const root = mount(context, PolicyEditorPanel, studio);

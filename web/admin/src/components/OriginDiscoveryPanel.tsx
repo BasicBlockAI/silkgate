@@ -1,9 +1,10 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import {
   adminApi,
   UnauthorizedError,
   type BotsConfig,
   type OriginAgentDiscoveryReport,
+  type OriginDiscoveryDraftTarget,
   type RouteRule,
   type SiteView,
 } from "../api/client";
@@ -14,7 +15,9 @@ import {
   collectKnownRouteHosts,
   filterActiveBotConflicts,
   filterUnexemptedDiscoveryPaths,
+  isValidUpstreamTarget,
   normalizeSimulatedHost,
+  normalizeSiteRule,
 } from "../utils/policy-helpers";
 import { Icon } from "./Controls";
 
@@ -24,9 +27,57 @@ interface OriginDiscoveryPanelProps {
   bots: BotsConfig;
   routes: readonly RouteRule[];
   sites?: readonly SiteView[];
+  savedSites?: readonly SiteView[];
+  defaultTarget?: string;
+  savedDefaultTarget?: string;
   onChangeBots: (nextBots: BotsConfig) => void;
   onExemptPaths: (patterns: readonly string[], scannedHost?: string | null) => void;
   expired: () => void;
+}
+
+function resolveUnsavedDraftTarget(
+  selectedHost: string,
+  sites?: readonly SiteView[],
+  savedSites?: readonly SiteView[],
+  defaultTarget?: string,
+  savedDefaultTarget?: string,
+): OriginDiscoveryDraftTarget | undefined {
+  if (selectedHost) {
+    const draftSite = (sites ?? []).find(
+      (site) => canonicalizeRouteHostScope(site.host) === selectedHost,
+    );
+    if (!draftSite || !isValidUpstreamTarget(draftSite.target)) {
+      return undefined;
+    }
+    const savedSite = (savedSites ?? []).find(
+      (site) => canonicalizeRouteHostScope(site.host) === selectedHost,
+    );
+    const sameAsSaved =
+      savedSite &&
+      JSON.stringify(normalizeSiteRule(draftSite)) ===
+        JSON.stringify(normalizeSiteRule(savedSite));
+    if (sameAsSaved) {
+      return undefined;
+    }
+    return {
+      target: draftSite.target.trim(),
+      ...(typeof draftSite.preserve_host === "boolean"
+        ? { preserve_host: draftSite.preserve_host }
+        : {}),
+      ...(draftSite.target_host?.trim() ? { target_host: draftSite.target_host.trim() } : {}),
+      ...(draftSite.target_sni?.trim() ? { target_sni: draftSite.target_sni.trim() } : {}),
+    };
+  }
+  const cleanDefault = defaultTarget?.trim() ?? "";
+  if (
+    cleanDefault &&
+    isValidUpstreamTarget(cleanDefault) &&
+    savedDefaultTarget !== undefined &&
+    cleanDefault !== savedDefaultTarget.trim()
+  ) {
+    return { target: cleanDefault };
+  }
+  return undefined;
 }
 
 export function OriginDiscoveryPanel({
@@ -35,12 +86,16 @@ export function OriginDiscoveryPanel({
   bots,
   routes,
   sites,
+  savedSites,
+  defaultTarget,
+  savedDefaultTarget,
   onChangeBots,
   onExemptPaths,
   expired,
 }: OriginDiscoveryPanelProps) {
   const { policyEditor: copy } = messages;
   const knownHosts = collectKnownRouteHosts(sites, routes);
+  const [userPickedGlobal, setUserPickedGlobal] = useState(false);
   const [selectedHost, setSelectedHost] = useState<string>(() => {
     const browserHost =
       typeof window !== "undefined" && window.location?.host
@@ -51,10 +106,11 @@ export function OriginDiscoveryPanel({
     }
     return canonicalizeRouteHostScope(sites?.[0]?.host) ?? "";
   });
-  const activeSelectedHost =
-    selectedHost === "" || knownHosts.includes(selectedHost)
+  const activeSelectedHost = userPickedGlobal
+    ? ""
+    : selectedHost && knownHosts.includes(selectedHost)
       ? selectedHost
-      : (canonicalizeRouteHostScope(sites?.[0]?.host) ?? "");
+      : (canonicalizeRouteHostScope(sites?.[0]?.host) ?? knownHosts[0] ?? "");
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState(false);
   const [report, setReport] = useState<OriginAgentDiscoveryReport | null>(null);
@@ -72,14 +128,32 @@ export function OriginDiscoveryPanel({
     ? filterActiveBotConflicts(report.bot_conflicts, bots)
     : [];
 
+  const draftTarget = resolveUnsavedDraftTarget(
+    knownHosts.length > 0 ? activeSelectedHost : "",
+    sites,
+    savedSites,
+    defaultTarget,
+    savedDefaultTarget,
+  );
+  const draftTargetSignature = draftTarget ? JSON.stringify(draftTarget) : "";
+
+  useEffect(() => {
+    setReport(null);
+    setScanError(false);
+  }, [draftTargetSignature]);
+
   async function handleScanOrigin() {
     setScanning(true);
     setScanError(false);
     try {
       const result =
         knownHosts.length > 0
-          ? await adminApi.discoverOrigin(token, activeSelectedHost)
-          : await adminApi.discoverOrigin(token);
+          ? draftTarget
+            ? await adminApi.discoverOrigin(token, activeSelectedHost, draftTarget)
+            : await adminApi.discoverOrigin(token, activeSelectedHost)
+          : draftTarget
+            ? await adminApi.discoverOrigin(token, undefined, draftTarget)
+            : await adminApi.discoverOrigin(token);
       setReport(result);
     } catch (err) {
       if (err instanceof UnauthorizedError) {
@@ -107,7 +181,9 @@ export function OriginDiscoveryPanel({
               value={activeSelectedHost}
               disabled={scanning}
               onChange={(event) => {
-                setSelectedHost(event.currentTarget.value);
+                const nextVal = event.currentTarget.value;
+                setUserPickedGlobal(nextVal === "");
+                setSelectedHost(nextVal);
                 setReport(null);
                 setScanError(false);
               }}

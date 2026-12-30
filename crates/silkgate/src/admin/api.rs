@@ -26,6 +26,7 @@ use crate::config::{
 use crate::core::metrics::GatewayMetrics;
 use crate::proxy::bot_feeds::BotFeedManager;
 use crate::proxy::geoip::GeoIpResolver;
+use crate::proxy::reverse_proxy::UpstreamClient;
 use crate::proxy::sni_tls::ListenerTlsReloadHandle;
 
 /// Maximum JSON request body accepted by `PUT /api/config` (`64 KB`).
@@ -56,6 +57,8 @@ pub struct AdminState {
     pub telemetry_store: Arc<TelemetrySnapshotStore>,
     /// Live listener TLS reload handle enabling `0ms` Web Admin SNI certificate hot-swaps.
     pub tls_listener: ListenerTlsReloadHandle,
+    /// Shared upstream reverse-proxy pool notified on configuration reloads to refresh CA trust stores.
+    pub upstream: UpstreamClient,
 }
 
 impl AdminState {
@@ -77,13 +80,14 @@ impl AdminState {
             master_secret: Arc::new(MasterSecret::generate()),
             telemetry_store: TelemetrySnapshotStore::in_memory(),
             tls_listener: ListenerTlsReloadHandle::Unbound,
+            upstream: UpstreamClient::new(),
         }
     }
 
     /// Assembles an [`AdminState`] directly from shared runtime handles with zero `PBKDF2` work
     /// or ephemeral secret allocations.
     #[must_use]
-    pub const fn from_parts(
+    pub fn from_parts(
         config: Arc<ConfigStore>,
         metrics: Arc<GatewayMetrics>,
         bot_feeds: Arc<BotFeedManager>,
@@ -101,6 +105,7 @@ impl AdminState {
             master_secret,
             telemetry_store,
             tls_listener: ListenerTlsReloadHandle::Unbound,
+            upstream: UpstreamClient::new(),
         }
     }
 
@@ -134,6 +139,13 @@ impl AdminState {
     #[must_use]
     pub fn with_tls_listener(mut self, tls_listener: ListenerTlsReloadHandle) -> Self {
         self.tls_listener = tls_listener;
+        self
+    }
+
+    /// Attaches the data-plane [`UpstreamClient`] so configuration reloads refresh cached CA trust stores.
+    #[must_use]
+    pub fn with_upstream(mut self, upstream: UpstreamClient) -> Self {
+        self.upstream = upstream;
         self
     }
 }
@@ -378,12 +390,14 @@ async fn read_bounded_json<T: DeserializeOwned>(
 }
 
 fn handle_post_reload_config(state: &AdminState) -> Response<AdminBody> {
-    match state
-        .config
-        .reload_from_disk_with(|candidate| state.tls_listener.prepare_update(candidate))
-    {
-        Ok((fresh, prepared_tls)) => {
+    match state.config.reload_from_disk_preserving_startup_and_commit(
+        |candidate| state.tls_listener.prepare_update(candidate),
+        |_, prepared_tls| {
             state.tls_listener.commit_update(prepared_tls);
+            state.upstream.notify_config_reloaded();
+        },
+    ) {
+        Ok((fresh, _deferred)) => {
             state.geoip.reload_if_changed(&fresh.geoip);
             state.bot_feeds.reconcile_configured_specs(&fresh.bots);
             state
@@ -403,11 +417,15 @@ async fn handle_put_config(state: &AdminState, request: Request<Incoming>) -> Re
             Err(error_response) => return error_response,
         };
 
-    match state.config.apply_admin_patch_with(&patch, |candidate| {
-        state.tls_listener.prepare_update(candidate)
-    }) {
-        Ok((updated, prepared_tls)) => {
+    match state.config.apply_admin_patch_and_commit(
+        &patch,
+        |candidate| state.tls_listener.prepare_update(candidate),
+        |_, prepared_tls| {
             state.tls_listener.commit_update(prepared_tls);
+            state.upstream.notify_config_reloaded();
+        },
+    ) {
+        Ok(updated) => {
             state
                 .metrics
                 .gearbox

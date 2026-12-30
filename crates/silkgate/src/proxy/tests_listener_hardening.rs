@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use arc_swap::ArcSwap;
+use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt, Empty};
@@ -192,7 +192,7 @@ async fn idle_http2_connections_are_reaped_while_quiet_sse_streams_survive_unbro
     tokio::spawn(async move {
         let _ = serve_reloadable_tcp_listener_with_policy(
             listener,
-            Some(Arc::new(ArcSwap::new(server_tls))),
+            Some(Arc::new(ArcSwapOption::from(Some(server_tls)))),
             runtime,
             gw_shutdown_rx,
             fast_policy,

@@ -189,24 +189,55 @@ impl ConfigStore {
         &self,
         preflight: impl FnOnce(&SilkGateConfig) -> Result<T, ConfigError>,
     ) -> Result<(Arc<SilkGateConfig>, T), ConfigError> {
-        let Some(path) = &self.backing_path else {
-            let current = self.active.load_full();
-            let prepared = preflight(&current)?;
-            return Ok((current, prepared));
+        let mut out_slot: Option<T> = None;
+        let (fresh, _deferred) =
+            self.reload_from_disk_preserving_startup_and_commit(preflight, |_, prepared| {
+                out_slot = Some(prepared);
+            })?;
+        let Some(prepared) = out_slot else {
+            return Err(ConfigError::Validation(String::from(
+                "missing preflight output after disk reload",
+            )));
         };
+        Ok((fresh, prepared))
+    }
+
+    /// Re-reads and validates `silkgate.toml` from disk for an active daemon, preserving already-bound
+    /// startup socket/bootstrap fields (returning any deferred startup field names) while atomically
+    /// publishing all hot-reloadable changes (`[[sites]]`, `[[routes]]`, `[tls]`, `[bots]`, etc.)
+    /// together with `commit` under the store write lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] and leaves active state untouched if disk parsing, schema validation,
+    /// or `preflight` fails.
+    pub fn reload_from_disk_preserving_startup_and_commit<T>(
+        &self,
+        preflight: impl FnOnce(&SilkGateConfig) -> Result<T, ConfigError>,
+        commit: impl FnOnce(&Arc<SilkGateConfig>, T),
+    ) -> Result<(Arc<SilkGateConfig>, Vec<&'static str>), ConfigError> {
         let _guard = self
             .write_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let loaded = if self.honor_env_overrides {
+        let Some(path) = &self.backing_path else {
+            let current = self.active.load_full();
+            let prepared = preflight(&current)?;
+            commit(&current, prepared);
+            return Ok((current, Vec::new()));
+        };
+        let current = self.active.load_full();
+        let mut loaded = if self.honor_env_overrides {
             SilkGateConfig::from_file_with_env(path)?
         } else {
             SilkGateConfig::from_file(path)?
         };
+        let deferred = super::raw_toml::preserve_bound_startup_fields(&current, &mut loaded);
         let prepared = preflight(&loaded)?;
         let fresh = Arc::new(loaded);
         self.publish_validated(Arc::clone(&fresh));
-        Ok((fresh, prepared))
+        commit(&fresh, prepared);
+        Ok((fresh, deferred))
     }
 
     /// Applies a Web Admin configuration patch, preserving manual TOML comments on disk.
@@ -234,7 +265,32 @@ impl ConfigStore {
         patch: &AdminConfigPatch,
         preflight: impl FnOnce(&SilkGateConfig) -> Result<T, ConfigError>,
     ) -> Result<(Arc<SilkGateConfig>, T), ConfigError> {
-        self.try_apply_patch_locked_with(|_| Ok(Some(patch.clone())), preflight)
+        let mut out_slot: Option<T> = None;
+        let updated = self.apply_admin_patch_and_commit(patch, preflight, |_, prepared| {
+            out_slot = Some(prepared);
+        })?;
+        let Some(prepared) = out_slot else {
+            return Err(ConfigError::Validation(String::from(
+                "missing preflight output after admin patch commit",
+            )));
+        };
+        Ok((updated, prepared))
+    }
+
+    /// Applies a Web Admin configuration patch and runs `commit` atomically alongside configuration
+    /// publication under the single store write lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] and leaves both active state and disk untouched if validation,
+    /// `preflight`, or atomic persistence fails.
+    pub fn apply_admin_patch_and_commit<T>(
+        &self,
+        patch: &AdminConfigPatch,
+        preflight: impl FnOnce(&SilkGateConfig) -> Result<T, ConfigError>,
+        commit: impl FnOnce(&Arc<SilkGateConfig>, T),
+    ) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        self.try_apply_patch_locked_and_commit(|_| Ok(Some(patch.clone())), preflight, commit)
     }
 
     fn apply_patch_locked(
@@ -248,15 +304,15 @@ impl ConfigStore {
         &self,
         build_patch: impl FnOnce(&SilkGateConfig) -> Result<Option<AdminConfigPatch>, ConfigError>,
     ) -> Result<Arc<SilkGateConfig>, ConfigError> {
-        self.try_apply_patch_locked_with(build_patch, |_| Ok(()))
-            .map(|(cfg, ())| cfg)
+        self.try_apply_patch_locked_and_commit(build_patch, |_| Ok(()), |_, ()| {})
     }
 
-    fn try_apply_patch_locked_with<T>(
+    fn try_apply_patch_locked_and_commit<T>(
         &self,
         build_patch: impl FnOnce(&SilkGateConfig) -> Result<Option<AdminConfigPatch>, ConfigError>,
         preflight: impl FnOnce(&SilkGateConfig) -> Result<T, ConfigError>,
-    ) -> Result<(Arc<SilkGateConfig>, T), ConfigError> {
+        commit: impl FnOnce(&Arc<SilkGateConfig>, T),
+    ) -> Result<Arc<SilkGateConfig>, ConfigError> {
         let _guard = self
             .write_gate
             .lock()
@@ -265,7 +321,8 @@ impl ConfigStore {
         let current = self.active.load_full();
         let Some(patch) = build_patch(&current)? else {
             let prepared = preflight(&current)?;
-            return Ok((current, prepared));
+            commit(&current, prepared);
+            return Ok(current);
         };
         let base_toml = self.read_current_toml_text()?;
         let mut document: DocumentMut = base_toml.parse()?;
@@ -284,7 +341,8 @@ impl ConfigStore {
         let validated = Arc::new(parsed);
         self.persist_toml_if_backed(&rendered, contains_secrets)?;
         self.publish_validated(Arc::clone(&validated));
-        Ok((validated, prepared))
+        commit(&validated, prepared);
+        Ok(validated)
     }
 
     /// Prepends an `"exempt"` route rule for 1-click false-positive allowlisting from the Admin UI.

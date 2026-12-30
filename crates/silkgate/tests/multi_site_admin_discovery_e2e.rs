@@ -178,8 +178,9 @@ level = \"silent\"
     );
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
+    let gw_shutdown_rx = shutdown_rx.clone();
     tokio::spawn(async move {
-        let _ = serve_tcp_listener(listener, None, runtime, shutdown_rx).await;
+        let _ = serve_tcp_listener(listener, None, runtime, gw_shutdown_rx).await;
     });
 
     let bearer = format!("Bearer {admin_token}");
@@ -295,6 +296,116 @@ level = \"silent\"
         .get("config_revision")
         .and_then(serde_json::Value::as_u64);
     assert_eq!(rev2, Some(2));
+
+    // 5. Wildcard `*.example.test` discovery probes the wildcard site's backend (never colliding with
+    //    an exact `probe.example.test` site), and unsaved draft `target` overrides scan directly:
+    let wildcard_origin = spawn_discovery_origin(
+        "User-agent: *\nAllow: /\n",
+        "# Wildcard\n- [Wildcard Doc](/wildcard-only.md)\n",
+        shutdown_rx.clone(),
+    )
+    .await?;
+    let probe_exact_origin = spawn_discovery_origin(
+        "User-agent: *\nAllow: /\n",
+        "# Exact Probe\n- [Wrong Exact Doc](/wrong-exact.md)\n",
+        shutdown_rx.clone(),
+    )
+    .await?;
+    let unsaved_draft_origin = spawn_discovery_origin(
+        "User-agent: *\nAllow: /\n",
+        "# Draft\n- [Draft Preview](/unsaved-draft.md)\n",
+        shutdown_rx.clone(),
+    )
+    .await?;
+
+    let wildcard_toml = format!(
+        "{initial_toml}\n[[sites]]\nhost = \"probe.example.test\"\ntarget = \"http://{probe_exact_origin}\"\n\n[[sites]]\nhost = \"*.example.test\"\ntarget = \"http://{wildcard_origin}\"\n"
+    );
+    fs::write(&cfg_path, wildcard_toml)?;
+    let _ = store.reload_from_disk()?;
+
+    let (st_wild, _, wild_json_str) = send_http1_request(
+        addr,
+        Method::POST,
+        &format!("{admin_slug}/api/bots/discover-origin"),
+        &[
+            ("host", "127.0.0.1"),
+            ("authorization", &bearer),
+            ("x-silkgate-admin", "1"),
+            ("content-type", "application/json"),
+        ],
+        Bytes::from_static(br#"{"host":"*.example.test"}"#),
+    )
+    .await?;
+    assert_eq!(st_wild, StatusCode::OK);
+    assert!(
+        wild_json_str.contains("/wildcard-only.md") && !wild_json_str.contains("/wrong-exact.md"),
+        "wildcard discovery must probe wildcard backend directly, got: {wild_json_str}"
+    );
+
+    let draft_payload =
+        format!(r#"{{"host":"new-draft.example.test","target":"http://{unsaved_draft_origin}"}}"#);
+    let (st_draft, _, draft_json_str) = send_http1_request(
+        addr,
+        Method::POST,
+        &format!("{admin_slug}/api/bots/discover-origin"),
+        &[
+            ("host", "127.0.0.1"),
+            ("authorization", &bearer),
+            ("x-silkgate-admin", "1"),
+            ("content-type", "application/json"),
+        ],
+        Bytes::from(draft_payload),
+    )
+    .await?;
+    assert_eq!(st_draft, StatusCode::OK);
+    assert!(
+        draft_json_str.contains("/unsaved-draft.md"),
+        "unsaved draft target discovery failed: {draft_json_str}"
+    );
+
+    // 6. Long (> 128 chars) valid DNS hostname is preserved without truncation in Live Inspector & 1-click allowlist:
+    let long_host = format!("{}.{}.example.test", "a".repeat(60), "b".repeat(60));
+    assert!(long_host.len() > 130);
+    let _ = send_http1_request(
+        addr,
+        Method::GET,
+        "/api/long-host-check",
+        &[("host", &long_host), ("user-agent", "curl/8.7")],
+        Bytes::new(),
+    )
+    .await?;
+    let (_, _, long_int_json) = send_http1_request(
+        addr,
+        Method::GET,
+        &format!("{admin_slug}/api/intercepts"),
+        &[
+            ("host", "127.0.0.1"),
+            ("authorization", &bearer),
+            ("x-silkgate-admin", "1"),
+        ],
+        Bytes::new(),
+    )
+    .await?;
+    assert!(
+        long_int_json.contains(&long_host),
+        "expected full >128-char host in intercepts JSON, got: {long_int_json}"
+    );
+    let allow_payload = format!(r#"{{"host":"{long_host}","pattern":"/api/long-host-check"}}"#);
+    let (st_allow, _, _) = send_http1_request(
+        addr,
+        Method::POST,
+        &format!("{admin_slug}/api/routes/allowlist"),
+        &[
+            ("host", "127.0.0.1"),
+            ("authorization", &bearer),
+            ("x-silkgate-admin", "1"),
+            ("content-type", "application/json"),
+        ],
+        Bytes::from(allow_payload),
+    )
+    .await?;
+    assert_eq!(st_allow, StatusCode::OK);
 
     let _ = shutdown_tx.send(true);
     let _ = fs::remove_dir_all(&dir);

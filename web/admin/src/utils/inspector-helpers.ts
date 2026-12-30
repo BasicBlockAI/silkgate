@@ -96,7 +96,12 @@ function parseSimulatedInput(rawInput: string): {
   if (!rawTarget.startsWith("/")) {
     const slashIdx = rawTarget.indexOf("/");
     const firstSegment = slashIdx >= 0 ? rawTarget.slice(0, slashIdx) : rawTarget;
-    if (firstSegment.includes(".") || firstSegment.includes(":") || firstSegment.startsWith("[")) {
+    if (
+      firstSegment.includes(".") ||
+      firstSegment.includes(":") ||
+      firstSegment.startsWith("[") ||
+      (slashIdx >= 0 && firstSegment.toLowerCase() === "localhost")
+    ) {
       const candidateHost = normalizeSimulatedHost(firstSegment);
       if (candidateHost) {
         const remainderPath = slashIdx >= 0 ? rawTarget.slice(slashIdx) : "/";

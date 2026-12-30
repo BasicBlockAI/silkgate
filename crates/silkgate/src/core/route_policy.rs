@@ -372,7 +372,19 @@ pub fn host_pattern_matches(pattern: &str, normalized_host: &str) -> bool {
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
         .unwrap_or(clean_pattern);
-    normalized_host.eq_ignore_ascii_case(unbracketed)
+    if normalized_host.eq_ignore_ascii_case(unbracketed) {
+        return true;
+    }
+    if unbracketed.contains(':')
+        && normalized_host.contains(':')
+        && let (Ok(pat_ip6), Ok(req_ip6)) = (
+            unbracketed.parse::<Ipv6Addr>(),
+            normalized_host.parse::<Ipv6Addr>(),
+        )
+    {
+        return pat_ip6 == req_ip6;
+    }
+    false
 }
 
 /// Evaluates RFC 6125 §6.4.3 X.509 certificate hostname matching where `*.domain.tld` covers

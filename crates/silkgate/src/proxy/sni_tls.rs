@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
+use arc_swap::ArcSwapOption;
+use aws_lc_rs::digest::{SHA256, digest};
 use rustls::ServerConfig as RustlsServerConfig;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -51,6 +52,23 @@ impl SniCertResolver {
         }
         Arc::clone(&self.fallback_cert)
     }
+
+    /// Computes the SHA-256 leaf-certificate fingerprint that this resolver selects for `raw_host`.
+    #[must_use]
+    pub fn resolve_cert_sha256_for_host(&self, raw_host: Option<&str>) -> Option<[u8; 32]> {
+        let certified = self.resolve_server_name(raw_host);
+        leaf_cert_sha256(&certified)
+    }
+}
+
+/// Computes the SHA-256 digest of a [`CertifiedKey`]'s leaf X.509 DER certificate.
+#[must_use]
+pub fn leaf_cert_sha256(certified_key: &CertifiedKey) -> Option<[u8; 32]> {
+    let leaf_der = certified_key.end_entity_cert().ok()?;
+    digest(&SHA256, leaf_der.as_ref())
+        .as_ref()
+        .first_chunk::<32>()
+        .copied()
 }
 
 impl ResolvesServerCert for SniCertResolver {
@@ -95,6 +113,15 @@ pub fn load_certified_key_from_pem(
     Ok(Arc::new(certified))
 }
 
+/// Paired `Rustls` server configuration and SNI certificate resolver ready for atomic publication.
+#[derive(Debug, Clone)]
+pub struct ActiveGatewayTls {
+    /// Compiled `Rustls` server configuration (`h2` + `http/1.1` ALPN).
+    pub server_config: Arc<RustlsServerConfig>,
+    /// Underlying SNI certificate resolver used to inspect leaf-certificate identities.
+    pub resolver: Arc<SniCertResolver>,
+}
+
 /// Builds a multi-certificate SNI-aware [`RustlsServerConfig`] (`X25519MLKEM768` + `h2` / `http/1.1` ALPN)
 /// from `[tls]` and `[[sites]]`, returning `Ok(None)` when neither configures TLS certificates.
 ///
@@ -104,6 +131,17 @@ pub fn load_certified_key_from_pem(
 pub fn load_gateway_rustls_server_config(
     config: &SilkGateConfig,
 ) -> Result<Option<Arc<RustlsServerConfig>>, ListenerError> {
+    Ok(load_gateway_rustls_bundle(config)?.map(|bundle| bundle.server_config))
+}
+
+/// Builds both the [`RustlsServerConfig`] and its [`SniCertResolver`] from `[tls]` and `[[sites]]`.
+///
+/// # Errors
+///
+/// Returns [`ListenerError`] if any configured PEM certificate or private key fails to load or match.
+pub fn load_gateway_rustls_bundle(
+    config: &SilkGateConfig,
+) -> Result<Option<ActiveGatewayTls>, ListenerError> {
     if !config.has_tls_configured() {
         return Ok(None);
     }
@@ -161,65 +199,110 @@ pub fn load_gateway_rustls_server_config(
         wildcard_sites,
         fallback_cert,
     });
+    let dyn_resolver: Arc<dyn ResolvesServerCert> = Arc::<SniCertResolver>::clone(&resolver);
     let mut server_config = RustlsServerConfig::builder()
         .with_no_client_auth()
-        .with_cert_resolver(resolver);
+        .with_cert_resolver(dyn_resolver);
     server_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok(Some(Arc::new(server_config)))
+    Ok(Some(ActiveGatewayTls {
+        server_config: Arc::new(server_config),
+        resolver,
+    }))
 }
 
 /// Live listener TLS reload handle shared with [`crate::proxy::handlers::ProxyRuntime`] and
-/// [`crate::admin::api::AdminState`] so Web Admin updates to `[tls]` or `[[sites]]` certificates
-/// hot-swap active SNI certificates in `0ms`.
+/// [`crate::admin::api::AdminState`] so Web Admin or `SIGHUP` updates to `[tls]` or `[[sites]]`
+/// hot-swap SNI certificates (including `0ms` HTTP <-> HTTPS transitions) without restarting.
 #[derive(Debug, Clone, Default)]
 pub enum ListenerTlsReloadHandle {
     /// Standalone store or test context without an attached daemon listener.
     #[default]
     Unbound,
-    /// Bound plain-HTTP TCP listener (activating TLS requires restarting `silkgate`).
-    PlainHttp,
-    /// Bound HTTPS TCP listener whose [`RustlsServerConfig`] can be swapped atomically.
-    Https(Arc<ArcSwap<RustlsServerConfig>>),
+    /// Bound TCP listener supporting wait-free `0ms` HTTP <-> HTTPS transitions and SNI certificate swaps.
+    Bound {
+        /// Shared optional `Rustls` configuration read by `accept()` on each new TCP connection.
+        listener_tls: Arc<ArcSwapOption<RustlsServerConfig>>,
+        /// Shared optional [`SniCertResolver`] used to compare handshake vs target certificate identities.
+        active_resolver: Arc<ArcSwapOption<SniCertResolver>>,
+    },
 }
 
 impl ListenerTlsReloadHandle {
+    /// Creates a bound reload handle initialized with an optional startup [`ActiveGatewayTls`] bundle.
+    #[must_use]
+    pub fn bound(initial: Option<ActiveGatewayTls>) -> Self {
+        let (srv, res) = match initial {
+            Some(bundle) => (Some(bundle.server_config), Some(bundle.resolver)),
+            None => (None, None),
+        };
+        Self::Bound {
+            listener_tls: Arc::new(ArcSwapOption::from(srv)),
+            active_resolver: Arc::new(ArcSwapOption::from(res)),
+        }
+    }
+
+    /// Borrows the shared [`ArcSwapOption<RustlsServerConfig>`] passed into the TCP accept loop.
+    #[must_use]
+    pub fn listener_swap(&self) -> Option<Arc<ArcSwapOption<RustlsServerConfig>>> {
+        match self {
+            Self::Unbound => None,
+            Self::Bound { listener_tls, .. } => Some(Arc::clone(listener_tls)),
+        }
+    }
+
+    /// Returns `true` when the bound TCP listener currently terminates HTTPS.
+    #[must_use]
+    pub fn is_https_active(&self) -> bool {
+        match self {
+            Self::Unbound => false,
+            Self::Bound { listener_tls, .. } => listener_tls.load().is_some(),
+        }
+    }
+
+    /// Resolves the SHA-256 leaf-certificate fingerprint currently authoritative for `raw_host`.
+    #[must_use]
+    pub fn active_cert_sha256_for_host(&self, raw_host: Option<&str>) -> Option<[u8; 32]> {
+        match self {
+            Self::Unbound => None,
+            Self::Bound {
+                active_resolver, ..
+            } => active_resolver
+                .load_full()
+                .and_then(|resolver| resolver.resolve_cert_sha256_for_host(raw_host)),
+        }
+    }
+
     /// Validates and builds replacement TLS configuration for `candidate` before committing a config update.
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigError`] if switching between plain HTTP and HTTPS on a bound listener or if
-    /// any configured PEM certificate chain or private key fails to parse or match.
+    /// Returns [`ConfigError`] if any configured PEM certificate chain or private key fails to parse or match.
     pub fn prepare_update(
         &self,
         candidate: &SilkGateConfig,
-    ) -> Result<Option<Arc<RustlsServerConfig>>, ConfigError> {
+    ) -> Result<Option<ActiveGatewayTls>, ConfigError> {
         match self {
             Self::Unbound => Ok(None),
-            Self::PlainHttp => {
-                if candidate.has_tls_configured() {
-                    Err(ConfigError::Validation(String::from(
-                        "enabling TLS certificates on an active HTTP listener requires restarting SilkGate",
-                    )))
-                } else {
-                    Ok(None)
-                }
-            }
-            Self::Https(_) => match load_gateway_rustls_server_config(candidate) {
-                Ok(Some(fresh_tls)) => Ok(Some(fresh_tls)),
-                Ok(None) => Err(ConfigError::Validation(String::from(
-                    "cannot disable TLS on an active HTTPS listener without restarting SilkGate",
-                ))),
-                Err(err) => Err(ConfigError::Validation(format!(
-                    "TLS certificate reload failed: {err}"
-                ))),
-            },
+            Self::Bound { .. } => load_gateway_rustls_bundle(candidate).map_err(|err| {
+                ConfigError::Validation(format!("TLS certificate reload failed: {err}"))
+            }),
         }
     }
 
-    /// Atomically publishes a pre-validated [`RustlsServerConfig`] onto an active HTTPS listener.
-    pub fn commit_update(&self, prepared: Option<Arc<RustlsServerConfig>>) {
-        if let (Self::Https(holder), Some(fresh_tls)) = (self, prepared) {
-            holder.store(fresh_tls);
+    /// Atomically publishes a pre-validated [`ActiveGatewayTls`] bundle (or `None` for plain HTTP) onto the listener.
+    pub fn commit_update(&self, prepared: Option<ActiveGatewayTls>) {
+        if let Self::Bound {
+            listener_tls,
+            active_resolver,
+        } = self
+        {
+            if let Some(bundle) = prepared {
+                listener_tls.store(Some(bundle.server_config));
+                active_resolver.store(Some(bundle.resolver));
+            } else {
+                listener_tls.store(None);
+                active_resolver.store(None);
+            }
         }
     }
 }

@@ -98,7 +98,7 @@ For the standalone container use `docker exec silkgate silkgate admin info --con
 
 Yes. Open **Policy Studio → Route rules → Domains and backends** and click **Add site** to set each domain's backend (and optional TLS certificate or `Host` overrides), or edit `[[sites]]` directly in **Policy Studio → silkgate.toml**. Changes apply immediately without restarting.
 
-Only listener ports, switching an active listener between HTTP and HTTPS, and startup credential file paths require restarting SilkGate on the server.
+Only listener ports and startup credential file paths require restarting SilkGate on the server.
 
 ### Why does api.example.com ask me to verify again after I’ve already verified on www.example.com?
 

@@ -1,6 +1,6 @@
 //! Comprehensive unit tests for `[[sites]]` virtual-host configuration validation, exact/wildcard
-//! precedence, per-site upstream override isolation, SNI certificate resolution, HTTP hot-reload
-//! SSRF locks, `SIGHUP` disk reload, and host-scoped 1-click allowlist TOML persistence.
+//! precedence, per-site upstream override isolation, SNI certificate resolution, HTTP hot-reload,
+//! `SIGHUP` disk reload, and host-scoped 1-click allowlist TOML persistence.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -410,6 +410,88 @@ level = \"silent\"
             .resolve_upstream_for_host(Some("chat.example.com"))
             .target,
         "http://127.0.0.1:8000"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn canonicalizes_ipv6_sites_preserves_toml_comments_and_defers_startup_binds_on_reload()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = unique_temp_dir("ipv6-comments-sighup");
+    fs::create_dir_all(&dir)?;
+
+    let commented_toml = "\
+[server]
+bind = \"127.0.0.1:8080\"
+target = \"http://127.0.0.1:3000\"
+
+# Primary blog site comment
+[[sites]]
+host = \"blog.example.com\" # inline host note
+target = \"http://127.0.0.1:3001\" # inline port note
+
+# Uncompressed IPv6 origin site comment
+[[sites]]
+host = \"[2001:DB8:0:0::1]\"
+target = \"http://127.0.0.1:6001\"
+
+[[routes]]
+host = \"[2001:db8:0:0::1]\"
+pattern = \"/secure/*\"
+level = \"checkbox\"
+
+[[routes]]
+pattern = \"/*\"
+level = \"silent\"
+";
+    let commented_path = dir.join("commented.toml");
+    fs::write(&commented_path, commented_toml)?;
+    let commented_store = ConfigStore::from_file(commented_path.clone())?;
+    let loaded_v6 = commented_store.load();
+    assert_eq!(
+        loaded_v6
+            .resolve_upstream_for_host(Some("[2001:db8::1]:443"))
+            .target,
+        "http://127.0.0.1:6001"
+    );
+    assert_eq!(
+        loaded_v6.resolve_route_level_for_host(Some("[2001:db8::1]:443"), "/secure/pay"),
+        GateLevel::Checkbox
+    );
+    drop(loaded_v6);
+
+    // Editing `blog.example.com`'s target via Visual Builder patch MUST preserve all `[[sites]]` comments:
+    commented_store.apply_admin_patch(&AdminConfigPatch {
+        sites: Some(vec![
+            SiteConfig::new("blog.example.com", "http://127.0.0.1:3999"),
+            SiteConfig::new("2001:db8::1", "http://127.0.0.1:6001"),
+        ]),
+        ..AdminConfigPatch::default()
+    })?;
+    let disk_after_site_edit = fs::read_to_string(&commented_path)?;
+    assert!(disk_after_site_edit.contains("# Primary blog site comment"));
+    assert!(disk_after_site_edit.contains("# inline host note"));
+    assert!(disk_after_site_edit.contains("# inline port note"));
+    assert!(disk_after_site_edit.contains("# Uncompressed IPv6 origin site comment"));
+    assert!(disk_after_site_edit.contains("http://127.0.0.1:3999"));
+
+    // Changing `server.bind` + `[[sites]]` on disk and running daemon reload preserves bound `server.bind`
+    // while hot-reloading the new site:
+    let edited_bind_on_disk = disk_after_site_edit
+        .replace("127.0.0.1:8080", "0.0.0.0:9090")
+        .replace("http://127.0.0.1:3999", "http://127.0.0.1:4111");
+    fs::write(&commented_path, edited_bind_on_disk)?;
+    let (daemon_reloaded, deferred) =
+        commented_store.reload_from_disk_preserving_startup_and_commit(|_| Ok(()), |_, ()| {})?;
+    assert_eq!(deferred, vec!["server.bind"]);
+    assert_eq!(daemon_reloaded.server.bind, "127.0.0.1:8080");
+    assert_eq!(
+        daemon_reloaded
+            .resolve_upstream_for_host(Some("blog.example.com"))
+            .target,
+        "http://127.0.0.1:4111"
     );
 
     let _ = fs::remove_dir_all(&dir);

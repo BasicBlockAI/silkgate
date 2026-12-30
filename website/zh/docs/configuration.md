@@ -173,11 +173,11 @@ level = "silent"
 | `target_sni` | 可选。连接 HTTPS 后端时使用的 TLS 服务名。通过 IP 或内网主机名连接，但需要使用另一个服务名时填写。 |
 | `cert_file`、`key_file` | 可选。[由 SilkGate 提供 HTTPS](/zh/docs/#https-multi-site) 时，填写这个站点的 PEM 证书链和私钥路径。两项一起填，或都不填。 |
 
-`[[sites]]` 先匹配完整域名，再匹配通配符。多个通配符都匹配时，选后缀最长的一个。没有匹配项时，转给 `[server].target`。
+`[[sites]]` 先匹配完整域名，再匹配通配符。多个通配符都匹配时，选后缀最长的一个。没有匹配项时，转给 `[server].target`。`[[sites]]` 中的 HTTPS 后端共用 `[server]` 下的 `target_ca_cert_file` 和 `target_insecure_skip_verify` 证书信任设置。
 
-由 SilkGate 直接提供 HTTPS 时，SilkGate 会通过 SNI 选择证书。在已开启 HTTPS 的监听下通过控制台更新证书路径，或在证书续期替换文件后发送 `SIGHUP`，都能在不中断现有连接的情况下重载证书。
+由 SilkGate 直接提供 HTTPS 时，SilkGate 会通过 SNI 选择证书。在控制台添加或更新证书路径，或在续期替换证书文件（含上游 `target_ca_cert_file`）后发送 `SIGHUP`，都能在不中断现有连接的情况下立即生效。
 
-你可以在控制台（「**防护策略 → 路由规则 → 域名和后端**」或「**防护策略 → silkgate.toml**」）直接新增、修改或删除 `[[sites]]` 站点及默认后端 `[server].target`，保存后立即生效。只有修改监听端口（`bind`、`unix_socket`）、将运行中的监听在 HTTP 与 HTTPS 之间切换，或修改启动密钥文件路径时，才需要重启 SilkGate。
+你可以在控制台（「**防护策略 → 路由规则 → 域名和后端**」或「**防护策略 → silkgate.toml**」）直接新增、修改或删除 `[[sites]]` 站点及默认后端 `[server].target`，保存后立即生效。只有修改监听端口（`bind`、`unix_socket`）或启动密钥文件路径时，才需要重启 SilkGate。
 
 ### `[admin]` · Web 控制台
 

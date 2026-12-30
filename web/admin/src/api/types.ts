@@ -301,6 +301,13 @@ export interface BotPolicyConflict {
   readonly source_hint: string;
 }
 
+export interface OriginDiscoveryDraftTarget {
+  readonly target: string;
+  readonly preserve_host?: boolean | null;
+  readonly target_host?: string | null;
+  readonly target_sni?: string | null;
+}
+
 export interface OriginAgentDiscoveryReport {
   readonly scanned_host?: string | null;
   readonly discovered_files: readonly string[];

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
@@ -39,23 +39,31 @@ pub fn full_body(bytes: Bytes) -> ProxyBody {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TransportCacheKey {
+    reload_epoch: u64,
     ca_cert_file: Option<PathBuf>,
     insecure_skip_verify: bool,
     target_sni: Option<String>,
 }
 
-impl From<ResolvedUpstreamOrigin<'_>> for TransportCacheKey {
-    fn from(origin: ResolvedUpstreamOrigin<'_>) -> Self {
+impl TransportCacheKey {
+    fn from_origin(origin: ResolvedUpstreamOrigin<'_>, reload_epoch: u64) -> Self {
         Self {
+            reload_epoch,
             ca_cert_file: origin.target_ca_cert_file.map(PathBuf::from),
             insecure_skip_verify: origin.target_insecure_skip_verify,
             target_sni: origin.target_sni.map(str::to_owned),
         }
     }
+
+    fn shares_trust_store(&self, other: &Self) -> bool {
+        self.reload_epoch == other.reload_epoch
+            && self.ca_cert_file == other.ca_cert_file
+            && self.insecure_skip_verify == other.insecure_skip_verify
+    }
 }
 
 const UPSTREAM_POOL_SHARDS: usize = 8;
-const MAX_CACHED_UPSTREAM_TRANSPORTS: usize = 32;
+const MAX_CACHED_UPSTREAM_TRANSPORTS: usize = 256;
 
 #[derive(Debug)]
 struct CachedTransport {
@@ -94,6 +102,7 @@ impl CachedTransport {
 #[derive(Debug, Clone)]
 pub struct UpstreamClient {
     transports: Arc<ArcSwap<Vec<Arc<CachedTransport>>>>,
+    reload_epoch: Arc<AtomicU64>,
 }
 
 impl Default for UpstreamClient {
@@ -107,6 +116,7 @@ impl UpstreamClient {
     #[must_use]
     pub fn new() -> Self {
         let default_key = TransportCacheKey {
+            reload_epoch: 0,
             ca_cert_file: None,
             insecure_skip_verify: false,
             target_sni: None,
@@ -121,7 +131,14 @@ impl UpstreamClient {
         let initial = Arc::new(CachedTransport::build(default_key, tls_config));
         Self {
             transports: Arc::new(ArcSwap::from_pointee(vec![initial])),
+            reload_epoch: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Invalidates cached upstream TLS trust stores across configuration reloads so same-path CA
+    /// bundle replacements take effect on the very next upstream request (`0` hot-path `stat()` calls).
+    pub fn notify_config_reloaded(&self) {
+        self.reload_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Streams `req` to `server.target` with zero payload mutation, preserving `SSE` flush and `101 WebSocket` tunnels.
@@ -221,34 +238,54 @@ impl UpstreamClient {
         &self,
         origin: ResolvedUpstreamOrigin<'_>,
     ) -> Result<Arc<CachedTransport>, ()> {
+        let epoch = self.reload_epoch.load(Ordering::Acquire);
         let current = self.transports.load();
+        let mut reusable_tls: Option<Arc<RustlsClientConfig>> = None;
         for entry in current.iter() {
-            let matches_entry = entry.key.ca_cert_file.as_deref() == origin.target_ca_cert_file
-                && entry.key.insecure_skip_verify == origin.target_insecure_skip_verify
-                && entry.key.target_sni.as_deref() == origin.target_sni;
-            if matches_entry {
+            if entry.key.reload_epoch != epoch {
+                continue;
+            }
+            let same_trust = entry.key.ca_cert_file.as_deref() == origin.target_ca_cert_file
+                && entry.key.insecure_skip_verify == origin.target_insecure_skip_verify;
+            if same_trust && entry.key.target_sni.as_deref() == origin.target_sni {
                 return Ok(Arc::clone(entry));
+            }
+            if same_trust && reusable_tls.is_none() {
+                reusable_tls = Some(Arc::clone(&entry.tls_config));
             }
         }
         drop(current);
 
-        let desired_key = TransportCacheKey::from(origin);
-        let tls_config = build_upstream_tls_client_config(
-            desired_key.ca_cert_file.as_deref(),
-            desired_key.insecure_skip_verify,
-        )
-        .map_err(|_| ())?;
+        let desired_key = TransportCacheKey::from_origin(origin, epoch);
+        let tls_config = match reusable_tls {
+            Some(existing_tls) => existing_tls,
+            None => build_upstream_tls_client_config(
+                desired_key.ca_cert_file.as_deref(),
+                desired_key.insecure_skip_verify,
+            )
+            .map_err(|_| ())?,
+        };
         let rebuilt = Arc::new(CachedTransport::build(desired_key, tls_config));
 
         let mut next_list: Vec<Arc<CachedTransport>> = self
             .transports
             .load()
             .iter()
-            .filter(|item| item.key != rebuilt.key)
+            .filter(|item| {
+                item.key.reload_epoch == rebuilt.key.reload_epoch && item.key != rebuilt.key
+            })
             .cloned()
             .collect();
         if next_list.len() >= MAX_CACHED_UPSTREAM_TRANSPORTS {
-            next_list.remove(0);
+            let shared_trust_check = rebuilt.key.clone();
+            if let Some(evict_pos) = next_list
+                .iter()
+                .position(|item| item.key.shares_trust_store(&shared_trust_check))
+            {
+                next_list.remove(evict_pos);
+            } else {
+                next_list.remove(0);
+            }
         }
         next_list.push(Arc::clone(&rebuilt));
         self.transports.store(Arc::new(next_list));

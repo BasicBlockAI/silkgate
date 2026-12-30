@@ -8,6 +8,7 @@ import type {
 } from "../api/client";
 import {
   type AdvancedPolicyDraft,
+  canonicalizeRouteHostScope,
   createAdvancedPolicyDraft,
   isValidBypassToken,
   isValidLogSize,
@@ -105,7 +106,7 @@ function toPatch(
     },
     gearbox: advanced.gearbox,
     routes: routes.map((rule) => {
-      const cleanHost = rule.host?.trim().toLowerCase();
+      const cleanHost = canonicalizeRouteHostScope(rule.host) ?? rule.host?.trim().toLowerCase();
       return {
         ...(cleanHost ? { host: cleanHost } : {}),
         pattern: rule.pattern.trim(),

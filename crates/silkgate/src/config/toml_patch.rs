@@ -8,8 +8,11 @@ use super::store::AdminConfigPatch;
 use crate::core::cookie::canonicalize_cookie_domain;
 use crate::core::route_policy::canonicalize_host_pattern;
 
-pub(super) fn set_table_item(table: &mut Table, key: &str, new_item: Item) {
+pub(super) fn set_table_item(table: &mut Table, key: &str, mut new_item: Item) {
     if let Some(existing) = table.get_mut(key) {
+        if let (Some(old_val), Some(new_val)) = (existing.as_value(), new_item.as_value_mut()) {
+            *new_val.decor_mut() = old_val.decor().clone();
+        }
         *existing = new_item;
     } else {
         table.insert(key, new_item);
@@ -162,51 +165,52 @@ fn apply_sites_patch(document: &mut DocumentMut, sites: &[SiteConfig]) {
         document.remove("sites");
         return;
     }
+    let mut existing_tables: Vec<(Option<String>, Table)> = match document.get("sites") {
+        Some(Item::ArrayOfTables(aot)) => aot
+            .iter()
+            .map(|tbl| {
+                let canon = tbl
+                    .get("host")
+                    .and_then(Item::as_str)
+                    .and_then(|raw| canonicalize_host_pattern(raw).ok());
+                (canon, tbl.clone())
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+
     let mut sites_array = ArrayOfTables::new();
     for site in sites {
-        let mut site_table = Table::new();
         let raw_host = site.host.trim();
         let stored_host =
             canonicalize_host_pattern(raw_host).unwrap_or_else(|_| raw_host.to_owned());
-        site_table.insert("host", value(stored_host));
-        site_table.insert("target", value(site.target.trim()));
-        if let Some(preserve) = site.preserve_host {
-            site_table.insert("preserve_host", value(preserve));
+        let matched_idx = existing_tables
+            .iter()
+            .position(|(canon, _)| canon.as_deref() == Some(stored_host.as_str()));
+        let mut site_table = matched_idx
+            .map(|idx| existing_tables.remove(idx).1)
+            .unwrap_or_default();
+
+        set_table_item(&mut site_table, "host", value(stored_host));
+        set_table_item(&mut site_table, "target", value(site.target.trim()));
+        match site.preserve_host {
+            Some(preserve) => set_table_item(&mut site_table, "preserve_host", value(preserve)),
+            None => {
+                site_table.remove("preserve_host");
+            }
         }
-        if let Some(target_host) = site
-            .target_host
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            site_table.insert("target_host", value(target_host));
-        }
-        if let Some(target_sni) = site
-            .target_sni
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            site_table.insert("target_sni", value(target_sni));
-        }
-        if let Some(cert_file) = site
-            .cert_file
-            .as_deref()
-            .and_then(|p| p.to_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            site_table.insert("cert_file", value(cert_file));
-        }
-        if let Some(key_file) = site
-            .key_file
-            .as_deref()
-            .and_then(|p| p.to_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            site_table.insert("key_file", value(key_file));
-        }
+        set_or_remove_optional_str(&mut site_table, "target_host", site.target_host.as_deref());
+        set_or_remove_optional_str(&mut site_table, "target_sni", site.target_sni.as_deref());
+        set_or_remove_optional_str(
+            &mut site_table,
+            "cert_file",
+            site.cert_file.as_deref().and_then(|p| p.to_str()),
+        );
+        set_or_remove_optional_str(
+            &mut site_table,
+            "key_file",
+            site.key_file.as_deref().and_then(|p| p.to_str()),
+        );
         sites_array.push(site_table);
     }
     document.insert("sites", Item::ArrayOfTables(sites_array));

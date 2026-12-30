@@ -26,8 +26,82 @@ export interface SimulatedBackendMatch {
 }
 
 /**
+ * Parses and compresses an IPv6 literal into RFC 5952 lowercase canonical form
+ * (matching Rust `Ipv6Addr::to_string()`), returning `null` if malformed.
+ */
+export function canonicalizeIpv6Literal(raw: string): string | null {
+  const clean = raw.trim();
+  if (!clean || !clean.includes(":") || /[^0-9a-fA-F:.]/.test(clean)) {
+    return null;
+  }
+  const doubleColonParts = clean.split("::");
+  if (doubleColonParts.length > 2) {
+    return null;
+  }
+  const parseSide = (side: string, allowIpv4Tail: boolean): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(":");
+    const groups: number[] = [];
+    for (let idx = 0; idx < tokens.length; idx += 1) {
+      const tok = tokens[idx] ?? "";
+      if (!tok) return null;
+      if (allowIpv4Tail && idx === tokens.length - 1 && tok.includes(".")) {
+        const octets = tok.split(".");
+        if (
+          octets.length !== 4 ||
+          !octets.every((o) => /^(?:0|[1-9]\d{0,2})$/.test(o) && Number(o) <= 255)
+        ) {
+          return null;
+        }
+        groups.push((Number(octets[0]) << 8) | Number(octets[1]));
+        groups.push((Number(octets[2]) << 8) | Number(octets[3]));
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(tok)) return null;
+        groups.push(Number.parseInt(tok, 16));
+      }
+    }
+    return groups;
+  };
+  let hextets: number[];
+  if (doubleColonParts.length === 2) {
+    const left = parseSide(doubleColonParts[0] ?? "", false);
+    const right = parseSide(doubleColonParts[1] ?? "", true);
+    if (!left || !right || left.length + right.length >= 8) return null;
+    const zeros = Array.from({ length: 8 - left.length - right.length }, () => 0);
+    hextets = [...left, ...zeros, ...right];
+  } else {
+    const full = parseSide(clean, true);
+    if (!full || full.length !== 8) return null;
+    hextets = full;
+  }
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i += 1) {
+    if (hextets[i] === 0) {
+      if (curStart < 0) curStart = i;
+      curLen += 1;
+      if (curLen >= 2 && curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  if (bestStart < 0) {
+    return hextets.map((h) => h.toString(16)).join(":");
+  }
+  const head = hextets.slice(0, bestStart).map((h) => h.toString(16)).join(":");
+  const tail = hextets.slice(bestStart + bestLen).map((h) => h.toString(16)).join(":");
+  return `${head}::${tail}`;
+}
+
+/**
  * Normalizes an optional route or site `host` pattern (`"Blog.Example.com."` -> `"blog.example.com"`,
- * `"*.Example.com"` -> `"*.example.com"`). Returns `null` when blank or invalid.
+ * `"*.Example.com"` -> `"*.example.com"`, `"[2001:DB8:0:0::1]"` -> `"2001:db8::1"`).
  */
 export function canonicalizeRouteHostScope(rawHost?: string | null): string | null {
   if (!rawHost) {
@@ -38,7 +112,10 @@ export function canonicalizeRouteHostScope(rawHost?: string | null): string | nu
     return null;
   }
   if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-    return trimmed.slice(1, -1).toLowerCase();
+    return canonicalizeIpv6Literal(trimmed.slice(1, -1));
+  }
+  if (trimmed.includes(":")) {
+    return canonicalizeIpv6Literal(trimmed);
   }
   const withoutTrailingDot = trimmed.endsWith(".") ? trimmed.slice(0, -1) : trimmed;
   return withoutTrailingDot.toLowerCase();
@@ -275,7 +352,8 @@ export function resolveSimulatedBackend(
  */
 export function applyHostToSimulatorInput(currentInput: string, siteHostPattern: string): string {
   const cleanPattern = canonicalizeRouteHostScope(siteHostPattern) ?? siteHostPattern.trim().toLowerCase();
-  const sampleHost = cleanPattern.startsWith("*.") ? `app.${cleanPattern.slice(2)}` : cleanPattern;
+  const rawSample = cleanPattern.startsWith("*.") ? `app.${cleanPattern.slice(2)}` : cleanPattern;
+  const sampleHost = rawSample.includes(":") && !rawSample.startsWith("[") ? `[${rawSample}]` : rawSample;
   const trimmed = currentInput.trim();
   if (!trimmed) {
     return `${sampleHost}/`;

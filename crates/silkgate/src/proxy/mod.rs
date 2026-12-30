@@ -141,6 +141,7 @@ mod tests {
             has_legacy_openssl_cipher: false,
             offers_h2_alpn: true,
             sni_server_name: None,
+            handshake_cert_sha256: None,
         };
         let ws_http11_chrome_tls = NativeTlsProfile {
             offers_h2_alpn: false,
@@ -155,6 +156,7 @@ mod tests {
             has_legacy_openssl_cipher: true,
             offers_h2_alpn: false,
             sni_server_name: None,
+            handshake_cert_sha256: None,
         };
 
         let fp_nav =
@@ -375,6 +377,7 @@ mod tests {
                 has_legacy_openssl_cipher: true,
                 offers_h2_alpn: false,
                 sni_server_name: None,
+                handshake_cert_sha256: None,
             };
             assert!(
                 extract_protocol_fingerprint(Some(&legacy_tls), false, &spoof_headers, None)

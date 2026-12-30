@@ -31,12 +31,23 @@ pub struct NativeTlsProfile {
     pub offers_h2_alpn: bool,
     /// Normalized lowercase TLS `ClientHello` SNI server name, if advertised (used for RFC 9110 `421` coalescing checks).
     pub sni_server_name: Option<String>,
+    /// SHA-256 digest of the leaf X.509 certificate actually presented during this connection's TLS handshake.
+    pub handshake_cert_sha256: Option<[u8; 32]>,
 }
 
 impl NativeTlsProfile {
     /// Extracts a reconnect-stable profile from a `Rustls` [`ClientHello`], normalizing random GREASE slots.
     #[must_use]
     pub fn from_client_hello(hello: &ClientHello<'_>) -> Self {
+        Self::from_client_hello_with_cert(hello, None)
+    }
+
+    /// Extracts a [`NativeTlsProfile`] together with the SHA-256 digest of the certificate selected for the handshake.
+    #[must_use]
+    pub fn from_client_hello_with_cert(
+        hello: &ClientHello<'_>,
+        handshake_cert_sha256: Option<[u8; 32]>,
+    ) -> Self {
         let mut canonical_ciphers = Vec::with_capacity(hello.cipher_suites().len() * 2);
         let mut has_grease = false;
         let mut has_tls13_aes128_gcm = false;
@@ -102,6 +113,7 @@ impl NativeTlsProfile {
             has_legacy_openssl_cipher,
             offers_h2_alpn,
             sni_server_name,
+            handshake_cert_sha256,
         }
     }
 }

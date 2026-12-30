@@ -234,7 +234,7 @@ impl GatewayMetrics {
 
     /// Passively records upstream origin latency for `path` within a strictly bounded `256`-route table.
     pub fn record_route_latency(&self, path: &str, latency_us: u64) {
-        let key = truncate_str(path, 96);
+        let key = truncate_str(path, 256);
         if let Some(existing) = self.routes.get(key.as_str()) {
             existing.hits.fetch_add(1, Ordering::Relaxed);
             existing
@@ -276,7 +276,7 @@ impl GatewayMetrics {
             as_org,
             country,
             is_datacenter,
-            host: truncate_str(event.host, 128),
+            host: truncate_str(event.host, 255),
             method: truncate_str(event.method, 12),
             path: truncate_str(event.path, 160),
             user_agent: truncate_str(event.user_agent, 160),

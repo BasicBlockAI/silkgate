@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use arc_swap::ArcSwap;
+use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Full};
@@ -26,7 +26,7 @@ use silkgate::proxy::fcrdns::FcrDnsVerifier;
 use silkgate::proxy::handlers::ProxyRuntime;
 use silkgate::proxy::healthcheck::check_gateway_health;
 use silkgate::proxy::listener::serve_reloadable_tcp_listener;
-use silkgate::proxy::sni_tls::load_gateway_rustls_server_config;
+use silkgate::proxy::sni_tls::{ListenerTlsReloadHandle, load_gateway_rustls_bundle};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio_rustls::TlsConnector;
@@ -241,15 +241,20 @@ async fn standalone_rustls_sni_serves_per_site_certs_blocks_h2_coalescing_421_an
     ];
     cfg.routes = vec![RouteRule::new("/*", RouteGateLevel::Exempt)];
 
-    let server_tls = load_gateway_rustls_server_config(&cfg)?.ok_or("missing TLS config")?;
-    let tls_swap = Arc::new(ArcSwap::new(server_tls));
+    let server_tls_bundle = load_gateway_rustls_bundle(&cfg)?.ok_or("missing TLS config")?;
+    let tls_handle = ListenerTlsReloadHandle::bound(Some(server_tls_bundle));
+    let tls_swap: Arc<ArcSwapOption<rustls::ServerConfig>> =
+        tls_handle.listener_swap().ok_or("missing listener swap")?;
     let store = Arc::new(ConfigStore::in_memory(cfg.clone())?);
-    let runtime = Arc::new(ProxyRuntime::new(
-        Arc::clone(&store),
-        MasterSecret::generate(),
-        Arc::new(FcrDnsVerifier::new_system_or_fallback()),
-        Arc::new(GatewayMetrics::new()),
-    ));
+    let runtime = Arc::new(
+        ProxyRuntime::new(
+            Arc::clone(&store),
+            MasterSecret::generate(),
+            Arc::new(FcrDnsVerifier::new_system_or_fallback()),
+            Arc::new(GatewayMetrics::new()),
+        )
+        .with_tls_listener(tls_handle.clone()),
+    );
     let tls_for_listener = Arc::clone(&tls_swap);
     let listener_shutdown = shutdown_rx.clone();
     tokio::spawn(async move {
@@ -408,26 +413,121 @@ async fn standalone_rustls_sni_serves_per_site_certs_blocks_h2_coalescing_421_an
         );
     }
 
-    // 3. Hot-reload `SITE_A` certificate on disk (`rotated-a.example.test` SAN added) and swap `ArcSwap`:
+    // 3. Hot-reload `SITE_A` certificate (`rotated-a.example.test` SAN added) while keeping an ALREADY-OPEN
+    //    HTTP/2 connection to `site-a.example.test` alive: verify zero false `421` on in-flight `site-a.example.test`
+    //    streams AND verify new handshakes serve the rotated certificate:
+    let tcp_inflight = TcpStream::connect(tls_addr).await?;
+    let tls_inflight = connector
+        .connect(ServerName::try_from("site-a.example.test")?, tcp_inflight)
+        .await?;
+    let (mut h2_inflight, h2_inflight_conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls_inflight))
+            .await?;
+    tokio::spawn(async move {
+        let _ = h2_inflight_conn.await;
+    });
+
     fs::write(&a_cert, SITE_A_ROTATED_CERT_PEM)?;
     fs::write(&a_key, SITE_A_ROTATED_KEY_PEM)?;
-    cfg.sites.push(SiteConfig {
+    let mut next_sites = cfg.sites.clone();
+    next_sites.push(SiteConfig {
         host: String::from("rotated-a.example.test"),
         target: format!("http://{origin_a}"),
         preserve_host: None,
         target_host: None,
         target_sni: None,
-        cert_file: Some(a_cert),
-        key_file: Some(a_key),
+        cert_file: Some(a_cert.clone()),
+        key_file: Some(a_key.clone()),
     });
-    let reloaded_tls = load_gateway_rustls_server_config(&cfg)?.ok_or("missing reloaded TLS")?;
-    tls_swap.store(reloaded_tls);
+    store.apply_admin_patch_and_commit(
+        &silkgate::config::AdminConfigPatch {
+            sites: Some(next_sites),
+            ..silkgate::config::AdminConfigPatch::default()
+        },
+        |candidate| tls_handle.prepare_update(candidate),
+        |_, prepared| tls_handle.commit_update(prepared),
+    )?;
+    let _ = tls_swap;
+
+    let res_inflight_after_rot = h2_inflight
+        .send_request(
+            Request::builder()
+                .method(Method::GET)
+                .uri("https://site-a.example.test/still-open")
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(
+        res_inflight_after_rot.status(),
+        StatusCode::OK,
+        "in-flight H2 connection to site-a.example.test must NOT receive 421 after cert renewal"
+    );
+
     let tcp_rot = TcpStream::connect(tls_addr).await?;
     assert!(
         connector
             .connect(ServerName::try_from("rotated-a.example.test")?, tcp_rot)
             .await
             .is_ok()
+    );
+
+    // 4. Plain-HTTP startup -> `0ms` hot-activation of HTTPS via `ListenerTlsReloadHandle` + `check_gateway_health`:
+    let http_first_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let http_first_addr = http_first_listener.local_addr()?;
+    let mut http_cfg = SilkGateConfig::default_local();
+    http_cfg.server.bind = http_first_addr.to_string();
+    http_cfg.server.target = format!("http://{origin_a}");
+    http_cfg.routes = vec![RouteRule::new("/*", RouteGateLevel::Exempt)];
+
+    let http_tls_handle = ListenerTlsReloadHandle::bound(None);
+    let http_tls_swap = http_tls_handle.listener_swap();
+    let http_store = Arc::new(ConfigStore::in_memory(http_cfg.clone())?);
+    let http_runtime = Arc::new(
+        ProxyRuntime::new(
+            Arc::clone(&http_store),
+            MasterSecret::generate(),
+            Arc::new(FcrDnsVerifier::new_system_or_fallback()),
+            Arc::new(GatewayMetrics::new()),
+        )
+        .with_tls_listener(http_tls_handle.clone()),
+    );
+    let http_shutdown = shutdown_rx.clone();
+    tokio::spawn(async move {
+        let _ = serve_reloadable_tcp_listener(
+            http_first_listener,
+            http_tls_swap,
+            http_runtime,
+            http_shutdown,
+        )
+        .await;
+    });
+
+    assert!(
+        check_gateway_health(&http_cfg)
+            .await?
+            .starts_with("http://127.0.0.1:")
+    );
+
+    let updated_https_cfg = http_store.apply_admin_patch_and_commit(
+        &silkgate::config::AdminConfigPatch {
+            sites: Some(vec![SiteConfig {
+                host: String::from("site-a.example.test"),
+                target: format!("http://{origin_a}"),
+                preserve_host: None,
+                target_host: None,
+                target_sni: None,
+                cert_file: Some(a_cert),
+                key_file: Some(a_key),
+            }]),
+            ..silkgate::config::AdminConfigPatch::default()
+        },
+        |candidate| http_tls_handle.prepare_update(candidate),
+        |_, prepared| http_tls_handle.commit_update(prepared),
+    )?;
+    assert!(
+        check_gateway_health(&updated_https_cfg)
+            .await?
+            .starts_with("https://127.0.0.1:")
     );
 
     let _ = shutdown_tx.send(true);

@@ -173,11 +173,11 @@ When SilkGate chooses the backend, add a `[[sites]]` block for each domain you w
 | `target_sni` | Optional TLS server name for an HTTPS backend. Set this if you connect by IP address or internal hostname and the backend expects a different TLS server name. |
 | `cert_file`, `key_file` | Optional paths to this site's PEM certificate chain and private key for [direct HTTPS](/docs/#https-multi-site). Set both or leave both out. |
 
-For `[[sites]]`, exact domains take priority over wildcards. If several wildcards match, the longest suffix wins. Domains with no matching entry use `[server].target`.
+For `[[sites]]`, exact domains take priority over wildcards. If several wildcards match, the longest suffix wins. Domains with no matching entry use `[server].target`. HTTPS backends in `[[sites]]` share `[server]`'s `target_ca_cert_file` and `target_insecure_skip_verify` settings.
 
-For direct HTTPS, SilkGate uses SNI to choose the site's certificate. Updating certificate paths in the Web Console (on an active HTTPS listener) or replacing renewed certificate files and sending `SIGHUP` reloads certificates without dropping connections.
+For direct HTTPS, SilkGate uses SNI to choose the site's certificate. Adding or updating certificate paths in the Web Console or replacing renewed certificate files (including `target_ca_cert_file`) and sending `SIGHUP` reloads certificates without dropping connections.
 
-You can add, edit or remove `[[sites]]` entries and the default `[server].target` backend directly in the Web Console (**Policy Studio → Route rules → Domains and backends** or **Policy Studio → silkgate.toml**). Changes take effect immediately. Only listener ports (`bind`, `unix_socket`), switching an active listener between HTTP and HTTPS, and startup credential file paths require restarting SilkGate.
+You can add, edit or remove `[[sites]]` entries and the default `[server].target` backend directly in the Web Console (**Policy Studio → Route rules → Domains and backends** or **Policy Studio → silkgate.toml**). Changes take effect immediately. Only listener ports (`bind`, `unix_socket`) and startup credential file paths require restarting SilkGate.
 
 ### `[admin]` · Web Console
 

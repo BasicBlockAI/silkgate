@@ -79,7 +79,7 @@ export const enMessages = {
     contactEmail: "Enter an email address such as ops@example.com without spaces, or leave it blank.",
     legalUrl: "Use a path such as /legal or a full https:// or http:// URL without spaces. Leave blank to hide the link.",
     immutable:
-      "Edit listener ports or startup credential file paths in silkgate.toml on the server, then restart SilkGate. Switching an active listener between HTTP and HTTPS also requires a restart.",
+      "Edit listener ports or startup credential file paths in silkgate.toml on the server, then restart SilkGate.",
     bodyTooLarge: "The request is too large. Shorten the configuration or lists and try again.",
     csrf: "The admin request header is missing. Reload the console and check that the proxy forwards X-Silkgate-Admin.",
     csrfOrigin:
@@ -162,7 +162,7 @@ export const enMessages = {
     backingFileLabel: "Config File",
     inMemoryBadge: "In-Memory Runtime",
     immutableNotice:
-      "Domains, backends, routes, crawler policies and active HTTPS certificates hot-reload immediately. Restart SilkGate after changing listener ports, switching between HTTP and HTTPS, or changing secret or credential file paths.",
+      "Domains, backends, routes, crawler policies and HTTPS certificates hot-reload immediately. Restart SilkGate only after changing listener ports or secret and credential file paths.",
     validateButton: "Validate",
     validating: "Validating…",
     reloadFromActiveButton: "Discard changes",

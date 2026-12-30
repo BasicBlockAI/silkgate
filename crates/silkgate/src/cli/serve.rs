@@ -3,8 +3,6 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
-use rustls::ServerConfig as RustlsServerConfig;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -17,7 +15,9 @@ use crate::proxy::bot_feeds::spawn_bot_feed_sync_loop;
 use crate::proxy::fcrdns::FcrDnsVerifier;
 use crate::proxy::handlers::ProxyRuntime;
 use crate::proxy::listener::serve_reloadable_tcp_listener;
-use crate::proxy::sni_tls::{ListenerTlsReloadHandle, load_gateway_rustls_server_config};
+use crate::proxy::sni_tls::{
+    ActiveGatewayTls, ListenerTlsReloadHandle, load_gateway_rustls_bundle,
+};
 
 /// Active in-process `SilkGate` listener fleet shared between `silkgate serve` and `silkgate nginx supervise`.
 pub(super) struct RunningGateway {
@@ -25,7 +25,6 @@ pub(super) struct RunningGateway {
     pub(super) runtime: Arc<ProxyRuntime>,
     pub(super) metrics: Arc<GatewayMetrics>,
     pub(super) telemetry_store: Arc<TelemetrySnapshotStore>,
-    pub(super) tls_holder: Option<Arc<ArcSwap<RustlsServerConfig>>>,
     pub(super) listener_failed_rx: watch::Receiver<bool>,
     shutdown_tx: watch::Sender<bool>,
     join_handles: Vec<tokio::task::JoinHandle<()>>,
@@ -35,29 +34,37 @@ impl RunningGateway {
     /// Atomically reloads `silkgate.toml`, `GeoIP` databases, `admin.cred`, and TLS certificates from disk.
     ///
     /// Replacement TLS certificate chains are parsed and verified *before* committing the new
-    /// [`SilkGateConfig`] snapshot so a broken PEM file never leaves `[[sites]]` half-updated.
+    /// [`SilkGateConfig`] snapshot (supporting `0ms` HTTP <-> HTTPS switching as well as SNI renewals).
     pub(super) fn reload_from_disk(&self) {
-        let tls_active = self.tls_holder.is_some();
-        match self
-            .store
-            .reload_from_disk_with(|candidate| prepare_reloadable_tls_config(tls_active, candidate))
-        {
-            Ok((fresh, maybe_fresh_tls)) => {
-                if let (Some(tls_swap), Some(fresh_tls)) =
-                    (self.tls_holder.as_deref(), maybe_fresh_tls)
-                {
-                    tls_swap.store(fresh_tls);
-                }
+        match self.store.reload_from_disk_preserving_startup_and_commit(
+            |candidate| self.runtime.tls_listener.prepare_update(candidate),
+            |_, prepared_tls| {
+                self.runtime.tls_listener.commit_update(prepared_tls);
+                self.runtime.upstream.notify_config_reloaded();
+            },
+        ) {
+            Ok((fresh, deferred)) => {
                 self.runtime.geoip.reload_if_changed(&fresh.geoip);
                 self.runtime
                     .bot_feeds
                     .reconcile_configured_specs(&fresh.bots);
+                self.runtime
+                    .metrics
+                    .gearbox
+                    .sync_config(fresh.gearbox.enabled, fresh.gearbox.sensitivity);
                 self.runtime.admin_creds.reload_from_disk();
+                if !deferred.is_empty() {
+                    eprintln!(
+                        "note: startup listener/credential path changes ({}) require `restart` to rebind; all site, TLS, and policy updates were hot-reloaded",
+                        deferred.join(", ")
+                    );
+                }
                 println!(
-                    "reloaded configuration via SIGHUP (upstream={}, sites={}, routes={})",
+                    "reloaded configuration via SIGHUP (upstream={}, sites={}, routes={}, https={})",
                     fresh.upstream_target(),
                     fresh.sites.len(),
-                    fresh.routes.len()
+                    fresh.routes.len(),
+                    self.runtime.tls_listener.is_https_active(),
                 );
             }
             Err(err) => {
@@ -100,14 +107,14 @@ struct BoundGatewaySockets {
     proxy_listener: TcpListener,
     #[cfg(unix)]
     maybe_unix_listener: Option<(tokio::net::UnixListener, std::path::PathBuf)>,
-    tls_config: Option<Arc<RustlsServerConfig>>,
+    tls_bundle: Option<ActiveGatewayTls>,
 }
 
 async fn bind_configured_sockets(
     initial_config: &SilkGateConfig,
     unix_socket_mode: u32,
 ) -> Result<BoundGatewaySockets, ExitCode> {
-    let tls_config = match load_gateway_rustls_server_config(initial_config) {
+    let tls_bundle = match load_gateway_rustls_bundle(initial_config) {
         Ok(maybe_tls) => maybe_tls,
         Err(err) => {
             eprintln!("failed to load TLS certificates: {err}");
@@ -150,7 +157,7 @@ async fn bind_configured_sockets(
         proxy_listener,
         #[cfg(unix)]
         maybe_unix_listener,
-        tls_config,
+        tls_bundle,
     })
 }
 
@@ -165,14 +172,12 @@ pub(super) async fn start_gateway_listeners(
         proxy_listener,
         #[cfg(unix)]
         maybe_unix_listener,
-        tls_config,
+        tls_bundle,
     } = bind_configured_sockets(&initial_config, unix_socket_mode).await?;
 
-    let tls_holder = tls_config.map(|cfg| Arc::new(ArcSwap::new(cfg)));
-    let tls_reload_handle = match &tls_holder {
-        Some(holder) => ListenerTlsReloadHandle::Https(Arc::clone(holder)),
-        None => ListenerTlsReloadHandle::PlainHttp,
-    };
+    let tls_reload_handle = ListenerTlsReloadHandle::bound(tls_bundle);
+    let tcp_tls = tls_reload_handle.listener_swap();
+    let is_initial_https = tls_reload_handle.is_https_active();
     let metrics = Arc::new(GatewayMetrics::new());
     let telemetry_store =
         TelemetrySnapshotStore::open_and_restore(initial_config.admin_telemetry_file(), &metrics);
@@ -192,11 +197,7 @@ pub(super) async fn start_gateway_listeners(
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (listener_failed_tx, listener_failed_rx) = watch::channel(false);
-    let scheme = if tls_holder.is_some() {
-        "https"
-    } else {
-        "http"
-    };
+    let scheme = if is_initial_https { "https" } else { "http" };
     let entry_note = if initial_config.admin.enabled {
         format!("{}/", admin_bootstrap.entry_path)
     } else {
@@ -214,7 +215,6 @@ pub(super) async fn start_gateway_listeners(
     let mut join_handles = Vec::new();
     let tcp_shutdown = shutdown_rx.clone();
     let tcp_runtime = Arc::clone(&runtime);
-    let tcp_tls = tls_holder.clone();
     let tcp_failed_tx = listener_failed_tx.clone();
     join_handles.push(tokio::spawn(async move {
         if let Err(err) =
@@ -267,7 +267,6 @@ pub(super) async fn start_gateway_listeners(
         runtime,
         metrics,
         telemetry_store,
-        tls_holder,
         listener_failed_rx,
         shutdown_tx,
         join_handles,
@@ -389,24 +388,5 @@ pub(super) async fn recv_optional_signal(maybe_signal: &mut Option<tokio::signal
             let _ = stream.recv().await;
         }
         None => std::future::pending::<()>().await,
-    }
-}
-
-pub(super) fn prepare_reloadable_tls_config(
-    tls_listener_active: bool,
-    candidate: &SilkGateConfig,
-) -> Result<Option<Arc<RustlsServerConfig>>, ConfigError> {
-    if !tls_listener_active {
-        return Ok(None);
-    }
-    match load_gateway_rustls_server_config(candidate) {
-        Ok(Some(fresh_tls)) => Ok(Some(fresh_tls)),
-        Ok(None) => Err(ConfigError::Validation(
-            "cannot disable TLS on an active HTTPS listener via SIGHUP; restart SilkGate instead"
-                .to_owned(),
-        )),
-        Err(err) => Err(ConfigError::Validation(format!(
-            "TLS certificate reload failed: {err}"
-        ))),
     }
 }
