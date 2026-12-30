@@ -68,10 +68,16 @@
 .sites-overview .between { gap: 6px 14px; }
 .sites-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .site-chip { display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); font-size: 12.5px; }
+.site-chip.interactive { cursor: pointer; transition: border-color .15s, background-color .15s; }
+.site-chip.interactive:hover, .site-chip.interactive:focus-visible { border-color: var(--muted); background: var(--accent-bg); }
+.site-chip.interactive[aria-pressed="true"] { border-color: var(--primary); background: color-mix(in srgb, var(--accent-bg) 65%, var(--surface)); }
 .site-chip.fallback { color: var(--muted); border-style: dashed; }
 .simulator label { display: flex; gap: 7px; align-items: center; font-size: 13px; font-weight: 600; }
-.simulator .verdict { grid-column: 1 / -1; font-size: 13px; }
-.editor .templates { margin-block: 17px; gap: 8px; }
+.simulator .verdict { grid-column: 1 / -1; font-size: 13px; flex-wrap: wrap; }
+.sim-backend { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--fg-secondary); }
+.sim-backend-hint { margin-left: auto; color: var(--muted); font-size: 12px; }
+.editor .templates { margin-block: 17px; gap: 8px; flex-wrap: wrap; }
+.editor .template-scope, .editor .discovery-scope { width: auto; max-width: 220px; padding-block: 5px; font-size: 12.5px; }
 .rules { border: 1px solid var(--border); border-radius: 11px; }
 .rule-grid {
   display: grid;
@@ -195,7 +201,9 @@
 .reference-grid dt { margin-top: 8px; }
 .reference-grid dt code { font-weight: 550; }
 .reference-grid dd { color: var(--muted); font-size: 12px; }
-.file-label { background: var(--bg); color: var(--muted); margin-top: 20px; padding: 11px 14px; border-radius: 9px 9px 0 0; border: 1px solid var(--border); border-bottom: 0; font-size: 13px; }
+.immutable-hint { display: flex; align-items: start; gap: 7px; margin-top: 16px; color: var(--fg-secondary); font-size: 13px; }
+.immutable-hint svg { flex-shrink: 0; margin-top: 3px; }
+.file-label { background: var(--bg); color: var(--muted); margin-top: 12px; padding: 11px 14px; border-radius: 9px 9px 0 0; border: 1px solid var(--border); border-bottom: 0; font-size: 13px; }
 .file-label code { color: var(--fg); margin-left: 6px; }
 .raw .toml { padding: 16px; border-radius: 0 0 9px 9px; min-height: 260px; height: 45vh; font: 13px/1.75 var(--mono); tab-size: 2; }
 .editor .notice, .raw .notice, .raw p { margin-top: 12px; }

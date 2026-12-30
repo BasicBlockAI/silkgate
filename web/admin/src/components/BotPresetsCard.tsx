@@ -1,4 +1,4 @@
-import type { BotFeedsStatusView, BotsConfig, RouteRule } from "../api/client";
+import type { BotFeedsStatusView, BotsConfig, RouteRule, SiteView } from "../api/client";
 import type { AdminLocaleMessages } from "../i18n/types";
 import { crawlerGroups } from "../utils/overview";
 import {
@@ -16,11 +16,13 @@ interface BotProps {
   messages: AdminLocaleMessages;
   bots: BotsConfig;
   routes: readonly RouteRule[];
+  sites?: readonly SiteView[];
+  multiDomainActive?: boolean;
   feeds: BotFeedsStatusView;
   feedsChanged: boolean;
   syncing: boolean;
   onChange: (settings: BotsConfig) => void;
-  onExemptPaths: (patterns: readonly string[]) => void;
+  onExemptPaths: (patterns: readonly string[], scannedHost?: string | null) => void;
   onSync: () => void;
   expired: () => void;
 }
@@ -30,6 +32,8 @@ export function BotPresetsCard({
   messages,
   bots,
   routes,
+  sites,
+  multiDomainActive = false,
   feeds,
   feedsChanged,
   syncing,
@@ -56,6 +60,7 @@ export function BotPresetsCard({
         {selected === "custom" && <span class="badge">{copy.presetCustomBadge}</span>}
       </div>
       <p>{copy.botsSubtitle}</p>
+      {multiDomainActive && <small class="setting-caption">{copy.gatewayWideScopeNote}</small>}
       <div class="choices presets">
         {presets.map(([id, title, description]) => (
           <button
@@ -139,6 +144,7 @@ export function BotPresetsCard({
         messages={messages}
         bots={bots}
         routes={routes}
+        sites={sites}
         onChangeBots={onChange}
         onExemptPaths={onExemptPaths}
         expired={expired}

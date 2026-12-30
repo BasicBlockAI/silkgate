@@ -21,6 +21,11 @@ import { resolveEffectiveInterceptAction } from "./intercept-outcome";
 
 export * from "./intercept-outcome";
 export { buildDiagnosticExportPayload } from "./diagnostic-export";
+export {
+  collectInterceptDomains,
+  resolveSimulatedBackend,
+  type SimulatedBackendMatch,
+} from "./vhost-helpers";
 
 const EXEMPT_STATIC_EXTENSIONS = new Set([
   "css",
@@ -403,6 +408,7 @@ export function filterInterceptRecords<Row extends Omit<InterceptRecord, "id">>(
   localize?: (row: Row) => string,
 ): Row[] {
   const normalizedQuery = searchQuery.trim().toLowerCase();
+  const strippedUrlQuery = normalizedQuery.replace(/^https?:\/\//, "");
   return items.filter((item) => {
     if (filterKind !== "all" && classifyInterceptFilterGroup(item.action) !== filterKind) {
       return false;
@@ -411,8 +417,11 @@ export function filterInterceptRecords<Row extends Omit<InterceptRecord, "id">>(
       return true;
     }
     const asnTag = item.asn !== null ? `as${item.asn}` : "";
+    const hostAndPath = item.host ? `${item.host}${item.path}` : item.path;
     const haystack = [
       item.host ?? "",
+      hostAndPath,
+      `${item.method} ${hostAndPath}`,
       item.path,
       item.method,
       item.client_ip,
@@ -427,6 +436,9 @@ export function filterInterceptRecords<Row extends Omit<InterceptRecord, "id">>(
     ]
       .join(" ")
       .toLowerCase();
-    return haystack.includes(normalizedQuery);
+    return (
+      haystack.includes(normalizedQuery) ||
+      (strippedUrlQuery.length > 0 && haystack.includes(strippedUrlQuery))
+    );
   });
 }

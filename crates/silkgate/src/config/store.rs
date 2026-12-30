@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use arc_swap::{ArcSwap, Guard};
@@ -79,6 +80,7 @@ pub struct AdminConfigPatch {
 #[derive(Debug)]
 pub struct ConfigStore {
     pub(super) active: ArcSwap<SilkGateConfig>,
+    pub(super) revision: AtomicU64,
     pub(super) backing_path: Option<PathBuf>,
     pub(super) honor_env_overrides: bool,
     pub(super) write_gate: Mutex<()>,
@@ -94,6 +96,7 @@ impl ConfigStore {
         let initial = SilkGateConfig::from_file(&path)?;
         Ok(Self {
             active: ArcSwap::from_pointee(initial),
+            revision: AtomicU64::new(1),
             backing_path: Some(path),
             honor_env_overrides: false,
             write_gate: Mutex::new(()),
@@ -112,6 +115,7 @@ impl ConfigStore {
         let initial = SilkGateConfig::from_file_with_env(&path)?;
         Ok(Self {
             active: ArcSwap::from_pointee(initial),
+            revision: AtomicU64::new(1),
             backing_path: Some(path),
             honor_env_overrides: true,
             write_gate: Mutex::new(()),
@@ -128,6 +132,7 @@ impl ConfigStore {
         initial.rebuild_compiled_indexes();
         Ok(Self {
             active: ArcSwap::from_pointee(initial),
+            revision: AtomicU64::new(1),
             backing_path: None,
             honor_env_overrides: false,
             write_gate: Mutex::new(()),
@@ -138,6 +143,17 @@ impl ConfigStore {
     #[must_use]
     pub fn load(&self) -> Guard<Arc<SilkGateConfig>> {
         self.active.load()
+    }
+
+    /// Monotonically increasing configuration generation counter bumped on every committed reload or patch.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    pub(super) fn publish_validated(&self, validated: Arc<SilkGateConfig>) {
+        self.active.store(validated);
+        self.revision.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Returns the backing `silkgate.toml` filesystem path, if any.
@@ -152,8 +168,24 @@ impl ConfigStore {
     ///
     /// Returns [`ConfigError`] and leaves the active snapshot untouched if the new file is invalid.
     pub fn reload_from_disk(&self) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        self.reload_from_disk_with(|_| Ok(())).map(|(cfg, ())| cfg)
+    }
+
+    /// Re-reads and validates `silkgate.toml` from disk, running `preflight` (such as parsing replacement
+    /// TLS certificate chains) under the store write lock BEFORE publishing the new configuration snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] and leaves the active snapshot untouched if disk parsing, schema
+    /// validation, or `preflight` fails.
+    pub fn reload_from_disk_with<T>(
+        &self,
+        preflight: impl FnOnce(&SilkGateConfig) -> Result<T, ConfigError>,
+    ) -> Result<(Arc<SilkGateConfig>, T), ConfigError> {
         let Some(path) = &self.backing_path else {
-            return Ok(self.active.load_full());
+            let current = self.active.load_full();
+            let prepared = preflight(&current)?;
+            return Ok((current, prepared));
         };
         let _guard = self
             .write_gate
@@ -164,9 +196,10 @@ impl ConfigStore {
         } else {
             SilkGateConfig::from_file(path)?
         };
+        let prepared = preflight(&loaded)?;
         let fresh = Arc::new(loaded);
-        self.active.store(Arc::clone(&fresh));
-        Ok(fresh)
+        self.publish_validated(Arc::clone(&fresh));
+        Ok((fresh, prepared))
     }
 
     /// Applies a Web Admin configuration patch, preserving manual TOML comments on disk.
@@ -216,7 +249,7 @@ impl ConfigStore {
         let contains_secrets = parsed.contains_inline_secrets();
         let validated = Arc::new(parsed);
         self.persist_toml_if_backed(&rendered, contains_secrets)?;
-        self.active.store(Arc::clone(&validated));
+        self.publish_validated(Arc::clone(&validated));
         Ok(validated)
     }
 

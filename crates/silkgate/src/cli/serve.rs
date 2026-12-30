@@ -33,18 +33,30 @@ pub(super) struct RunningGateway {
 
 impl RunningGateway {
     /// Atomically reloads `silkgate.toml`, `GeoIP` databases, `admin.cred`, and TLS certificates from disk.
+    ///
+    /// Replacement TLS certificate chains are parsed and verified *before* committing the new
+    /// [`SilkGateConfig`] snapshot so a broken PEM file never leaves `[[sites]]` half-updated.
     pub(super) fn reload_from_disk(&self) {
-        match self.store.reload_from_disk() {
-            Ok(fresh) => {
+        let tls_active = self.tls_holder.is_some();
+        match self
+            .store
+            .reload_from_disk_with(|candidate| prepare_reloadable_tls_config(tls_active, candidate))
+        {
+            Ok((fresh, maybe_fresh_tls)) => {
+                if let (Some(tls_swap), Some(fresh_tls)) =
+                    (self.tls_holder.as_deref(), maybe_fresh_tls)
+                {
+                    tls_swap.store(fresh_tls);
+                }
                 self.runtime.geoip.reload_if_changed(&fresh.geoip);
                 self.runtime
                     .bot_feeds
                     .reconcile_configured_specs(&fresh.bots);
                 self.runtime.admin_creds.reload_from_disk();
-                reload_tls_certificate_if_configured(self.tls_holder.as_deref(), &fresh);
                 println!(
-                    "reloaded configuration via SIGHUP (upstream={}, routes={})",
+                    "reloaded configuration via SIGHUP (upstream={}, sites={}, routes={})",
                     fresh.upstream_target(),
+                    fresh.sites.len(),
                     fresh.routes.len()
                 );
             }
@@ -369,20 +381,21 @@ pub(super) async fn recv_optional_signal(maybe_signal: &mut Option<tokio::signal
     }
 }
 
-fn reload_tls_certificate_if_configured(
-    tls_holder: Option<&ArcSwap<RustlsServerConfig>>,
-    fresh: &SilkGateConfig,
-) {
-    let Some(tls_swap) = tls_holder else {
-        return;
-    };
-    match load_gateway_rustls_server_config(fresh) {
-        Ok(Some(fresh_tls)) => {
-            tls_swap.store(fresh_tls);
-        }
-        Ok(None) => {}
-        Err(err) => {
-            eprintln!("SIGHUP TLS certificate reload rejected (keeping active certificate): {err}");
-        }
+pub(super) fn prepare_reloadable_tls_config(
+    tls_listener_active: bool,
+    candidate: &SilkGateConfig,
+) -> Result<Option<Arc<RustlsServerConfig>>, ConfigError> {
+    if !tls_listener_active {
+        return Ok(None);
+    }
+    match load_gateway_rustls_server_config(candidate) {
+        Ok(Some(fresh_tls)) => Ok(Some(fresh_tls)),
+        Ok(None) => Err(ConfigError::Validation(
+            "cannot disable TLS on an active HTTPS listener via SIGHUP; restart SilkGate instead"
+                .to_owned(),
+        )),
+        Err(err) => Err(ConfigError::Validation(format!(
+            "TLS certificate reload failed: {err}"
+        ))),
     }
 }

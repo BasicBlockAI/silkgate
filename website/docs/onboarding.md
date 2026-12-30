@@ -45,7 +45,7 @@ level = "exempt"
 
 Try `/api/webhook/stripe` and `/api/chat` in **Route simulator**. The first should be exempt and the second should still be protected. For rules with `host`, include the domain in both test addresses, such as `chat.example.com/api/chat`.
 
-The simulator checks protection rules. To check which backend receives the request, follow the [local test in A6](/docs/#nginx-multi-site).
+The simulator checks protection rules—and previews which `[[sites]]` backend matches when you include a domain. To verify live connectivity through Nginx and your origin, follow the [local test in A6](/docs/#nginx-multi-site).
 
 Don't exempt every observed row. A browser's first page visit is supposed to appear here too. [If both clients share a URL, split the paths first.](/docs/configuration#shared-api)
 

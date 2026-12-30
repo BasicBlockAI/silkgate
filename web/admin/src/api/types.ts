@@ -194,6 +194,7 @@ export const DEFAULT_LOGGING: LoggingView = {
 };
 
 export interface AdminConfigResponse {
+  readonly config_revision?: number;
   readonly proxy_bind: string;
   readonly upstream_target: string;
   readonly expose_identity_headers: boolean;
@@ -294,6 +295,7 @@ export interface BotPolicyConflict {
 }
 
 export interface OriginAgentDiscoveryReport {
+  readonly scanned_host?: string | null;
   readonly discovered_files: readonly string[];
   readonly missing_exempt_routes: readonly string[];
   readonly bot_conflicts: readonly BotPolicyConflict[];

@@ -45,7 +45,7 @@ level = "exempt"
 
 用**路径匹配测试**分别试 `/api/webhook/stripe` 和 `/api/chat`。前者应直接放行，后者仍受保护。规则里填了 `host` 时，两个测试地址都要带上域名，例如 `chat.example.com/api/chat`。
 
-这里测试的是防护规则。想确认请求到了哪个后端，请按 [A6 的本机测试步骤](/zh/docs/#nginx-multi-site)实际访问一次。
+这里测试的是防护规则；配置了 `[[sites]]` 且输入带有域名时，也会一并显示命中的转发后端。想连同 Nginx 和后端一起验证连通性，请按 [A6 的本机测试步骤](/zh/docs/#nginx-multi-site)实际访问一次。
 
 普通浏览器第一次打开网页也会留下观察记录，不要把每一行都放行。[网页和 App 共用同一个地址时先拆分路径。](/zh/docs/configuration#shared-api)
 

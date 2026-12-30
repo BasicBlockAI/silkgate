@@ -103,7 +103,7 @@ impl ConfigStore {
         let contains_secrets = candidate.contains_inline_secrets();
         let validated = Arc::new(candidate);
         self.persist_toml_if_backed(&rendered, contains_secrets)?;
-        self.active.store(Arc::clone(&validated));
+        self.publish_validated(Arc::clone(&validated));
         Ok(validated)
     }
 }

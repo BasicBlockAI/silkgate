@@ -10,17 +10,20 @@ use bytes::Bytes;
 use http::uri::Authority;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri, header};
 use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
+use serde::Deserialize;
 use silkgate_proto::GateLevel;
 
 use super::api::{AdminBody, AdminState, admin_error_json, admin_json};
 use super::auth_api::AdminRequestContext;
 use crate::config::{SilkGateConfig, UpstreamTarget};
 use crate::core::agent_readiness::{
-    OriginDiscoveryInput, analyze_origin_discovery, is_authentic_discovery_payload,
+    OriginDiscoveryInput, analyze_origin_discovery_for_scope, is_authentic_discovery_payload,
 };
 use crate::core::cookie::{CanonicalSubnet, mint_tiered_pass_cookie};
+use crate::core::route_policy::{canonicalize_host_pattern, normalize_request_host};
 use crate::proxy::fingerprint::extract_protocol_fingerprint;
 use crate::proxy::handlers::{header_str, resolve_effective_request_host, unix_now_secs};
 use crate::proxy::upstream_tls::{
@@ -29,13 +32,113 @@ use crate::proxy::upstream_tls::{
 
 const DISCOVERY_USER_AGENT: &str = "SilkGate-Origin-Discovery/1.0";
 const MAX_DISCOVERY_FILE_BYTES: usize = 64 * 1024;
+const MAX_DISCOVERY_REQ_BODY_BYTES: usize = 1024;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
 
 type ProbeClient = Client<UpstreamConnector, Full<Bytes>>;
 
+#[derive(Debug, Default, Deserialize)]
+struct DiscoverOriginPayload {
+    #[serde(default)]
+    host: Option<String>,
+}
+
+struct ResolvedDiscoveryScope {
+    probe_host: Option<String>,
+    scanned_host: Option<String>,
+    explicit_global_scope: bool,
+}
+
 struct ProbeOutcome {
     transport_reachable: bool,
     authentic_body: Option<String>,
+}
+
+async fn parse_discovery_scope(
+    request: Request<Incoming>,
+    context: &AdminRequestContext,
+    config: &SilkGateConfig,
+) -> Result<ResolvedDiscoveryScope, Response<AdminBody>> {
+    let public_host = resolve_effective_request_host(
+        request.headers(),
+        request.uri(),
+        context.via_trusted_proxy,
+        config,
+    )
+    .filter(|candidate| Authority::from_str(candidate).is_ok())
+    .map(str::to_owned);
+
+    let limited = Limited::new(request.into_body(), MAX_DISCOVERY_REQ_BODY_BYTES);
+    let Ok(collected_res) = tokio::time::timeout(Duration::from_secs(5), limited.collect()).await
+    else {
+        return Err(admin_error_json(
+            StatusCode::REQUEST_TIMEOUT,
+            "request_body_timeout",
+        ));
+    };
+    let Ok(collected) = collected_res else {
+        return Err(admin_error_json(
+            StatusCode::BAD_REQUEST,
+            "request_body_too_large",
+        ));
+    };
+    let raw_bytes = collected.to_bytes();
+    let payload = if raw_bytes.iter().all(u8::is_ascii_whitespace) {
+        DiscoverOriginPayload::default()
+    } else {
+        serde_json::from_slice::<DiscoverOriginPayload>(&raw_bytes)
+            .map_err(|_| admin_error_json(StatusCode::BAD_REQUEST, "malformed_discovery_json"))?
+    };
+
+    if let Some(explicit_raw) = payload.host {
+        let trimmed = explicit_raw.trim();
+        if trimmed.is_empty() {
+            return Ok(ResolvedDiscoveryScope {
+                probe_host: None,
+                scanned_host: None,
+                explicit_global_scope: true,
+            });
+        }
+        let Ok(canonical) = canonicalize_host_pattern(trimmed) else {
+            return Err(admin_error_json(
+                StatusCode::BAD_REQUEST,
+                "invalid_discovery_host",
+            ));
+        };
+        let probe_host = if let Some(suffix) = canonical.strip_prefix("*.") {
+            format!("probe.{suffix}")
+        } else {
+            canonical.clone()
+        };
+        return Ok(ResolvedDiscoveryScope {
+            probe_host: Some(probe_host),
+            scanned_host: Some(canonical),
+            explicit_global_scope: false,
+        });
+    }
+
+    if config.has_multi_domain_policy() {
+        let scanned_host = public_host
+            .as_deref()
+            .and_then(normalize_request_host)
+            .map(std::borrow::Cow::into_owned)
+            .filter(|host| {
+                (!is_loopback_host(host) && host.parse::<IpAddr>().is_err())
+                    || config.find_site_for_host(Some(host)).is_some()
+            });
+        let explicit_global_scope = scanned_host.is_none();
+        return Ok(ResolvedDiscoveryScope {
+            probe_host: scanned_host.as_ref().and(public_host),
+            scanned_host,
+            explicit_global_scope,
+        });
+    }
+
+    Ok(ResolvedDiscoveryScope {
+        probe_host: public_host,
+        scanned_host: None,
+        explicit_global_scope: false,
+    })
 }
 
 /// Probes the configured upstream origin on-demand and returns an `OriginAgentDiscoveryReport`.
@@ -43,19 +146,14 @@ pub(super) async fn handle_post_discover_origin(
     state: &AdminState,
     config: &SilkGateConfig,
     context: &AdminRequestContext,
-    request_uri: &Uri,
-    request_headers: &HeaderMap,
+    request: Request<Incoming>,
 ) -> Response<AdminBody> {
-    let public_host = resolve_effective_request_host(
-        request_headers,
-        request_uri,
-        context.via_trusted_proxy,
-        config,
-    )
-    .filter(|candidate| Authority::from_str(candidate).is_ok())
-    .map(str::to_owned);
+    let scope = match parse_discovery_scope(request, context, config).await {
+        Ok(resolved) => resolved,
+        Err(error_response) => return error_response,
+    };
 
-    let origin = config.resolve_upstream_for_host(public_host.as_deref());
+    let origin = config.resolve_upstream_for_host(scope.probe_host.as_deref());
     let Ok(target) = UpstreamTarget::parse(origin.target) else {
         return admin_error_json(StatusCode::BAD_GATEWAY, "invalid_upstream_target");
     };
@@ -77,14 +175,16 @@ pub(super) async fn handle_post_discover_origin(
         .or_else(|| {
             origin
                 .preserve_host
-                .then_some(public_host.as_deref())
+                .then_some(scope.probe_host.as_deref())
                 .flatten()
         })
         .or_else(|| target.authority_str())
         .unwrap_or("localhost");
 
-    let expected_host = public_host
+    let expected_host = scope
+        .scanned_host
         .clone()
+        .or_else(|| scope.probe_host.clone())
         .or_else(|| origin.target_host.map(str::to_owned))
         .or_else(|| target.authority_str().map(str::to_owned));
 
@@ -127,7 +227,7 @@ pub(super) async fn handle_post_discover_origin(
         return admin_error_json(StatusCode::BAD_GATEWAY, "origin_unreachable");
     }
 
-    let report = analyze_origin_discovery(
+    let report = analyze_origin_discovery_for_scope(
         &OriginDiscoveryInput {
             expected_host,
             robots_txt: robots_res.authentic_body,
@@ -136,6 +236,8 @@ pub(super) async fn handle_post_discover_origin(
             has_api_catalog: catalog_res.authentic_body.is_some(),
             has_mcp_json: mcp_res.authentic_body.is_some(),
         },
+        scope.scanned_host.as_deref(),
+        scope.explicit_global_scope,
         &config.bots,
         &config.routes,
         config.security.exempt_static_assets,

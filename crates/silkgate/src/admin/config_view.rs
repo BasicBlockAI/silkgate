@@ -12,6 +12,7 @@ use crate::proxy::bot_feeds::BotFeedsStatusView;
 
 #[derive(Debug, Serialize)]
 pub(super) struct AdminConfigView {
+    config_revision: u64,
     proxy_bind: String,
     upstream_target: String,
     expose_identity_headers: bool,
@@ -150,6 +151,7 @@ pub(super) fn build_config_view(config: &SilkGateConfig, state: &AdminState) -> 
         .enabled
         .then(|| format!("{}/", state.credentials.entry_path()));
     AdminConfigView {
+        config_revision: state.config.revision(),
         proxy_bind: config.server.bind.clone(),
         upstream_target: config.server.target.clone(),
         expose_identity_headers: config.server.expose_identity_headers,

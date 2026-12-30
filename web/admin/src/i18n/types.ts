@@ -186,6 +186,9 @@ export interface AdminLocaleMessages {
     readonly matchedDefaultSilent: string;
     readonly badgeDynamicSig: string;
     readonly badgeSessionRpm: string;
+    readonly backendLabel: string;
+    readonly backendDefaultBadge: string;
+    readonly backendDomainHint: string;
   };
   readonly tomlStudio: {
     readonly title: string;
@@ -230,8 +233,12 @@ export interface AdminLocaleMessages {
     readonly sitesOverviewHint: string;
     readonly sitesDefaultLabel: string;
     readonly sitesCustomTlsBadge: string;
+    readonly gatewayWideScopeNote: string;
     readonly rootExemptSpaWarning: string;
+    readonly routeShadowedWarning: string;
     readonly quickTemplatesLabel: string;
+    readonly templateScopeLabel: string;
+    readonly templateScopeAll: string;
     readonly tplApiShield: string;
     readonly tplWebhookExempt: string;
     readonly tplAppExempt: string;
@@ -274,6 +281,9 @@ export interface AdminLocaleMessages {
     readonly contentSignalHeaderPreview: string;
     readonly discoveryTitle: string;
     readonly discoveryDesc: string;
+    readonly discoveryDomainLabel: string;
+    readonly discoveryDefaultOrigin: string;
+    readonly discoveryScopedBadge: string;
     readonly discoveryScanButton: string;
     readonly discoveryScanning: string;
     readonly discoveryFoundLabel: string;
@@ -361,8 +371,11 @@ export interface AdminLocaleMessages {
     readonly filterApiShield: string;
     readonly filterObserved: string;
     readonly searchPlaceholder: string;
+    readonly domainFilterLabel: string;
+    readonly domainFilterAll: string;
     readonly exportCount: string;
     readonly filterIp: string;
+    readonly filterDomain: string;
     readonly exportJson: string;
     readonly noMatchEmpty: string;
     readonly userAgentEmpty: string;

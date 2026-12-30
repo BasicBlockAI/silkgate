@@ -238,6 +238,9 @@ export function TomlStudioCard({
         </div>
       </details>
       <div>
+        <p class="immutable-hint">
+          <Icon name="lock" size={14} /> {copy.immutableNotice}
+        </p>
         <div class="file-label">
           {copy.backingFileLabel} <code>{file.backing_path || copy.inMemoryBadge}</code>
         </div>
@@ -251,9 +254,6 @@ export function TomlStudioCard({
           readOnly={disabled}
           onInput={(event) => edit(event.currentTarget.value)}
         />
-        <p>
-          <Icon name="lock" size={14} /> {copy.immutableNotice}
-        </p>
         {result && <Validation messages={messages} result={result} onJump={jumpToLine} />}
         <StudioDock>
           <button class="btn" disabled={disabled} onClick={validate}>

@@ -193,6 +193,35 @@ describe("Web Admin funnel, path simulator, and inspector helpers (inspector-hel
     const staticOnChat = inspector.simulatePathResolution("chat.example.com/assets/app.woff2", hostRoutes);
     assert.equal(staticOnChat.kind, "static_asset");
     assert.equal(staticOnChat.level, "exempt");
+
+    // 7. Virtual-host backend preview matches exact > longest wildcard > default fallback:
+    const sites = [
+      { host: "*.example.com", target: "http://127.0.0.1:4001" },
+      { host: "*.dev.example.com", target: "http://127.0.0.1:4002" },
+      { host: "api.dev.example.com", target: "http://127.0.0.1:4003", has_custom_tls: true },
+    ];
+    assert.deepEqual(
+      inspector.resolveSimulatedBackend("api.dev.example.com", sites, "http://127.0.0.1:3000"),
+      {
+        target: "http://127.0.0.1:4003",
+        matchedSiteHost: "api.dev.example.com",
+        hasCustomTls: true,
+        isDefaultFallback: false,
+      },
+    );
+    assert.equal(
+      inspector.resolveSimulatedBackend("pr-9.dev.example.com", sites, "http://127.0.0.1:3000")?.target,
+      "http://127.0.0.1:4002",
+    );
+    assert.deepEqual(
+      inspector.resolveSimulatedBackend("other.org", sites, "http://127.0.0.1:3000"),
+      {
+        target: "http://127.0.0.1:3000",
+        matchedSiteHost: null,
+        hasCustomTls: false,
+        isDefaultFallback: true,
+      },
+    );
   });
 
   it("aggregates overview funnel KPIs and filters live intercept records accurately", () => {
@@ -299,6 +328,21 @@ describe("Web Admin funnel, path simulator, and inspector helpers (inspector-hel
     assert.equal(inspector.filterInterceptRecords(sampleRecords, "api_shield", "").length, 1);
     assert.equal(inspector.filterInterceptRecords(sampleRecords, "all", "AS24940").length, 1);
     assert.equal(inspector.filterInterceptRecords(sampleRecords, "all", "python-requests").length, 1);
+
+    // Copy-paste round-trip for `host + path` and full `https://host/path` URLs:
+    const vhostRecords = [
+      { ...sampleRecords[1], host: "chat.example.com", path: "/api/v1/chat" },
+      { ...sampleRecords[0], host: "blog.example.com", path: "/api/v1/chat" },
+    ];
+    for (const pasted of [
+      "chat.example.com/api/v1/chat",
+      "POST chat.example.com/api/v1/chat",
+      "https://chat.example.com/api/v1/chat",
+    ]) {
+      const matched = inspector.filterInterceptRecords(vhostRecords, "all", pasted);
+      assert.equal(matched.length, 1, pasted);
+      assert.equal(matched[0].host, "chat.example.com");
+    }
   });
 
   it("searches probe diagnoses by localized text and raw code, including unknown codes", () => {

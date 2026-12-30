@@ -14,6 +14,7 @@ interface ActivityProps {
   messages: AdminLocaleMessages;
   actions?: (item: InterceptRecord) => ComponentChildren;
   onFilterQuery?: (query: string) => void;
+  onFilterDomain?: (host: string) => void;
   onInspect?: (held: boolean) => void;
 }
 
@@ -24,8 +25,10 @@ function Forensics({
   effectiveAction,
   messages,
   onFilterQuery,
+  onFilterDomain,
 }: {
   onFilterQuery?: ActivityProps["onFilterQuery"];
+  onFilterDomain?: ActivityProps["onFilterDomain"];
   row: InterceptRecord;
   effectiveAction: string;
   messages: AdminLocaleMessages;
@@ -56,6 +59,11 @@ function Forensics({
             messages={messages}
             compact
           />
+          {row.host && onFilterDomain && (
+            <button class="btn small" onClick={() => onFilterDomain(row.host!)}>
+              {copy.filterDomain}
+            </button>
+          )}
         </dd>
       </div>
       <div>
@@ -112,7 +120,14 @@ function Forensics({
   );
 }
 
-export function ActivityList({ items, messages, actions, onInspect, onFilterQuery }: ActivityProps) {
+export function ActivityList({
+  items,
+  messages,
+  actions,
+  onInspect,
+  onFilterQuery,
+  onFilterDomain,
+}: ActivityProps) {
   const [expanded, setExpanded] = useState<number | null>(null);
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
@@ -210,7 +225,11 @@ export function ActivityList({ items, messages, actions, onInspect, onFilterQuer
               </button>
               {actions && <div class="remedies">{actions(row)}</div>}
             </div>
-            {open && <Forensics {...{ row, effectiveAction, messages, onFilterQuery }} />}
+            {open && (
+              <Forensics
+                {...{ row, effectiveAction, messages, onFilterQuery, onFilterDomain }}
+              />
+            )}
           </article>
         );
       })}

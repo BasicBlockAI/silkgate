@@ -261,6 +261,54 @@ describe("Live Inspector", () => {
     scopedBtn.click();
     assert.deepEqual(allowlistCalls, [["/vault/export", "blog.example.com"]]);
   });
+
+  it("filters by exact domain, updates tab counts, and keeps receiving live events without freezing", async (context) => {
+    const multiSiteConfig = {
+      ...config,
+      sites: [
+        { host: "chat.example.com", target: "http://127.0.0.1:8000" },
+        { host: "blog.example.com", target: "http://127.0.0.1:3001" },
+      ],
+    };
+    const initialRows = [
+      record(31, "203.0.113.71", { host: "chat.example.com", path: "/api/chat", action: "sig_403_json" }),
+      record(32, "203.0.113.72", { host: "blog.example.com", path: "/feed", action: "deny_403" }),
+    ];
+    const root = mount(context, InterceptsPanel, {
+      ...panelProps,
+      config: multiSiteConfig,
+      items: initialRows,
+    });
+    const domainSelect = root.find(".domain-filter");
+    await act(() => {
+      domainSelect.value = "chat.example.com";
+      domainSelect.emit("change");
+    });
+    assert.equal(root.querySelectorAll("article").length, 1);
+    assert.ok(!root.find(".stream-hint").textContent.includes(messages.ui.held));
+    assert.equal(root.querySelectorAll(".tab-count")[0].textContent, "1");
+
+    // Live arrival of a new `chat.example.com` event updates the table immediately (not frozen!):
+    const nextRows = [
+      record(33, "203.0.113.73", { host: "chat.example.com", path: "/api/models", action: "deny_403" }),
+      ...initialRows,
+    ];
+    await root.update({ ...panelProps, config: multiSiteConfig, items: nextRows });
+    assert.equal(root.querySelectorAll("article").length, 2);
+    assert.equal(root.querySelectorAll(".tab-count")[0].textContent, "2");
+
+    // Resetting to All domains and clicking "Filter domain" inside expanded forensics scopes to `blog.example.com`:
+    await act(() => {
+      domainSelect.value = "";
+      domainSelect.emit("change");
+    });
+    assert.equal(root.querySelectorAll("article").length, 3);
+    const blogSummary = root.querySelectorAll(".event-summary")[2];
+    await act(() => blogSummary.click());
+    await act(() => root.button(copy.filterDomain).click());
+    assert.equal(domainSelect.value, "blog.example.com");
+    assert.equal(root.querySelectorAll("article").length, 1);
+  });
 });
 
 describe("Route policy", () => {
@@ -345,6 +393,19 @@ describe("Route policy", () => {
     assert.ok(root.find(".sites-overview").textContent.includes(messages.policyEditor.sitesCustomTlsBadge));
     await act(() => root.find("#simulation").input("chat.example.com/api/completions"));
     assert.ok(root.find(".verdict").textContent.includes("chat.example.com/api/*"));
+    assert.ok(root.find(".verdict").textContent.includes("http://127.0.0.1:8000"));
+
+    // Clicking the wildcard site chip updates both the simulator input/backend preview and template scope:
+    const siteButtons = root.querySelectorAll(".interactive");
+    await act(() => siteButtons[1].click());
+    assert.equal(root.find("#simulation").value, "app.blog.example.com/api/completions");
+    assert.ok(root.find(".verdict").textContent.includes("http://127.0.0.1:4000"));
+    assert.equal(root.find(".template-scope").value, "*.blog.example.com");
+    await act(() => root.button(messages.policyEditor.tplApiShield).click());
+    await root.update({ ...props, routes });
+    // Both `chat.example.com` `/api/*` and newly added `*.blog.example.com` `/api/*` coexist:
+    assert.equal(routes.filter((r) => r.pattern === "/api/*").length, 2);
+    assert.ok(root.querySelector("#known-route-hosts"));
 
     const hostInput = root.find(".host-filter");
     hostInput.input("invalid:8080");
@@ -353,6 +414,8 @@ describe("Route policy", () => {
     hostInput.input("");
     await root.update({ ...props, routes });
     assert.equal("host" in routes[0], false);
+    // Global `/api/*` at rule #1 now shadows `*.blog.example.com` `/api/*` at rule #2 -> warning shown!
+    assert.ok(root.find(".notice").textContent.includes("#2"));
   });
 });
 

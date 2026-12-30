@@ -15,8 +15,13 @@ import { DEFAULT_LOGGING } from "../api/client";
 import type { AdminLocaleMessages } from "../i18n/types";
 import { randomAlphanumeric } from "./random";
 import { splitIpCsvInput } from "./field-validators";
+import {
+  canonicalizeRouteHostScope,
+  ruleHostCoversScope,
+} from "./vhost-helpers";
 
 export { parseAsnCsvInput, splitIpCsvInput } from "./field-validators";
+export * from "./vhost-helpers";
 
 export function generateBypassToken(randomBytes?: Uint8Array): string {
   return "sg_byp_" + randomAlphanumeric(36, randomBytes);
@@ -200,29 +205,47 @@ export function detectActiveBotPreset(bots: BotDispositionFields): BotPresetId |
 }
 
 /**
- * Inserts or updates a 1-click route template while preserving first-match-wins specificity:
- * - Specific `exempt` routes (like `/api/webhook/*`) are always placed at the top so broader `/api/*`
- *   or `/*` rules never shadow them.
- * - Protected route templates (`/api/*`, `/login*`) are placed immediately after leading `exempt` rules
- *   and always before the catch-all `/*` fallback.
+ * Inserts or updates a 1-click route template while preserving first-match-wins specificity and
+ * domain-scoped rules:
+ * - Deduplicates only rules sharing the exact same `(normalizedHost, pattern)` scope.
+ * - Specific `exempt` routes (like `/api/webhook/*`) are placed at the top so `/api/*` or `/*` never shadow them.
+ * - Domain-scoped protected templates are placed immediately after leading `exempt` rules, while all-domains
+ *   protected templates are placed after leading `exempt` and domain-scoped non-catch-all rules (and before `/*`).
  */
 export function upsertQuickRouteTemplate(
   routes: readonly RouteRule[],
   templateId: QuickRouteTemplateId,
+  targetHost?: string | null,
 ): RouteRule[] {
-  const templateRule: RouteRule = { ...QUICK_ROUTE_TEMPLATES[templateId] };
-  const withoutExisting = routes.filter((rule) => rule.pattern !== templateRule.pattern);
+  const scopeHost = canonicalizeRouteHostScope(targetHost);
+  const baseTemplate = QUICK_ROUTE_TEMPLATES[templateId];
+  const templateRule: RouteRule = scopeHost
+    ? { host: scopeHost, ...baseTemplate }
+    : { ...baseTemplate };
+  const withoutExisting = routes.filter(
+    (rule) =>
+      !(
+        rule.pattern === templateRule.pattern &&
+        canonicalizeRouteHostScope(rule.host) === scopeHost
+      ),
+  );
 
   if (templateRule.level === "exempt") {
     return [templateRule, ...withoutExisting];
   }
 
   let insertIndex = 0;
-  while (
-    insertIndex < withoutExisting.length &&
-    withoutExisting[insertIndex]?.level === "exempt" &&
-    withoutExisting[insertIndex]?.pattern !== "/*"
-  ) {
+  while (insertIndex < withoutExisting.length) {
+    const candidate = withoutExisting[insertIndex];
+    if (!candidate || candidate.pattern === "/*") {
+      break;
+    }
+    const isLeadingExempt = candidate.level === "exempt";
+    const isDomainSpecificBeforeGlobal =
+      scopeHost === null && Boolean(canonicalizeRouteHostScope(candidate.host));
+    if (!isLeadingExempt && !isDomainSpecificBeforeGlobal) {
+      break;
+    }
     insertIndex += 1;
   }
 
@@ -479,16 +502,23 @@ export function routeMatchesHost(
 }
 
 /**
- * Evaluates whether `requestPath` (and optional `requestHost`) resolves to `exempt` under first-match-wins `[[routes]]` ordering.
+ * Evaluates whether `requestPath` (and optional `requestHost` or wildcard `scannedHost`) resolves to
+ * `exempt` under first-match-wins `[[routes]]` ordering.
  */
 export function isPathExemptByFirstMatch(
   requestPath: string,
   routes: readonly RouteRule[],
   requestHost?: string | null,
 ): boolean {
-  const normalizedHost = requestHost ? normalizeSimulatedHost(requestHost) : null;
+  const rawHost = requestHost?.trim() ?? "";
+  const targetScope = rawHost
+    ? (normalizeSimulatedHost(rawHost) ?? canonicalizeRouteHostScope(rawHost))
+    : null;
   for (const rule of routes) {
-    if (routeMatchesHost(rule.host, normalizedHost) && routePatternMatches(rule.pattern, requestPath)) {
+    if (
+      ruleHostCoversScope(rule.host, targetScope) &&
+      routePatternMatches(rule.pattern, requestPath)
+    ) {
       return rule.level === "exempt";
     }
   }
@@ -653,7 +683,9 @@ export function formatContentSignalHeader(
 export function prependDiscoveredExemptRoutes(
   routes: readonly RouteRule[],
   patterns: readonly string[],
+  scannedHost?: string | null,
 ): RouteRule[] {
+  const scopeHost = canonicalizeRouteHostScope(scannedHost);
   const uniquePatterns: string[] = [];
   for (const raw of patterns) {
     const trimmed = raw.trim();
@@ -665,23 +697,29 @@ export function prependDiscoveredExemptRoutes(
     return [...routes];
   }
   const insertedSet = new Set(uniquePatterns);
-  const remaining = routes.filter((rule) => !insertedSet.has(rule.pattern));
-  const prepended: RouteRule[] = uniquePatterns.map((pattern) => ({
-    pattern,
-    level: "exempt",
-  }));
+  const remaining = routes.filter(
+    (rule) =>
+      !(
+        insertedSet.has(rule.pattern) &&
+        canonicalizeRouteHostScope(rule.host) === scopeHost
+      ),
+  );
+  const prepended: RouteRule[] = uniquePatterns.map((pattern) =>
+    scopeHost ? { host: scopeHost, pattern, level: "exempt" } : { pattern, level: "exempt" },
+  );
   return [...prepended, ...remaining];
 }
 
 export function filterUnexemptedDiscoveryPaths(
   candidates: readonly string[],
   routes: readonly RouteRule[],
+  scannedHost?: string | null,
 ): string[] {
   return candidates.filter(
     (path) =>
       path !== "/robots.txt" &&
       path !== "/.well-known/security.txt" &&
-      !isPathExemptByFirstMatch(path, routes),
+      !isPathExemptByFirstMatch(path, routes, scannedHost),
   );
 }
 

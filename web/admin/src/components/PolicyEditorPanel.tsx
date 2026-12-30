@@ -3,7 +3,7 @@ import { adminApi, type AdminConfigResponse } from "../api/client";
 import type { ApplyConfig } from "../api/useGateway";
 import type { AdminLocaleMessages } from "../i18n/types";
 import { advancedInputErrors, changedPolicy, createDraft, type PolicyDraft } from "../utils/draft";
-import { prependDiscoveredExemptRoutes } from "../utils/policy-helpers";
+import { hasMultiDomainPolicy, prependDiscoveredExemptRoutes } from "../utils/policy-helpers";
 import { AdvancedPolicyDrawer } from "./AdvancedPolicyDrawer";
 import { BotPresetsCard } from "./BotPresetsCard";
 import { Icon } from "./Controls";
@@ -44,6 +44,7 @@ export function PolicyEditorPanel(props: StudioProps) {
   const errors = advancedInputErrors(config, draft.advanced);
   const patch = changes ? changedPolicy(config, draft, errors) : {};
   const dirty = rawDirty || !patch || Object.keys(patch).length > 0;
+  const multiDomainActive = hasMultiDomainPolicy(config.sites, draft.routes);
   const showEnforceHint =
     draft.mode === "enforce" &&
     (config.security.protection_mode === "observe" ||
@@ -185,6 +186,7 @@ export function PolicyEditorPanel(props: StudioProps) {
                     <Icon name="shield" size={19} />
                     {copy.postureStepTitle}
                   </h2>
+                  {multiDomainActive && <p>{copy.gatewayWideScopeNote}</p>}
                   <div class="choices">
                     {(["enforce", "observe"] as const).map((value) => (
                       <button
@@ -221,15 +223,21 @@ export function PolicyEditorPanel(props: StudioProps) {
                   messages={messages}
                   bots={draft.bots}
                   routes={draft.routes}
+                  sites={config.sites}
+                  multiDomainActive={multiDomainActive}
                   syncing={syncing}
                   feeds={config.bot_feeds_status}
                   onChange={(bots) => edit({ bots })}
-                  onExemptPaths={(patterns) => {
+                  onExemptPaths={(patterns, scannedHost) => {
                     setChanges((current) => {
                       const activeDraft = current ?? createDraft(config);
                       return {
                         ...activeDraft,
-                        routes: prependDiscoveredExemptRoutes(activeDraft.routes, patterns),
+                        routes: prependDiscoveredExemptRoutes(
+                          activeDraft.routes,
+                          patterns,
+                          scannedHost,
+                        ),
                       };
                     });
                     setError(false);

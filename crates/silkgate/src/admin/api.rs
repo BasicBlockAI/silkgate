@@ -258,7 +258,12 @@ async fn dispatch_authorized_admin_route(
         }
         (&Method::GET, "/api/intercepts") => {
             let items = state.metrics.recent_intercepts();
-            let body = serde_json::json!({ "items": items }).to_string();
+            let config_revision = state.config.revision();
+            let body = serde_json::json!({
+                "items": items,
+                "config_revision": config_revision,
+            })
+            .to_string();
             admin_json(StatusCode::OK, &body)
         }
         (&Method::GET, "/api/config") => config_view_response(&config, state),
@@ -305,8 +310,7 @@ async fn dispatch_authorized_admin_route(
                 state,
                 &config_snapshot,
                 context,
-                request.uri(),
-                request.headers(),
+                request,
             )
             .await
         }

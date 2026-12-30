@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use super::bot_policy::{BotPolicyAction, BotsConfig};
 use super::exemptions::{canonicalize_policy_path, has_exempt_static_extension};
-use super::route_policy::{RouteGateLevel, RouteRule, normalize_request_host};
+use super::route_policy::{
+    RouteGateLevel, RouteRule, host_pattern_matches, normalize_request_host,
+};
 
 /// Maximum `Sitemap:` paths extracted from `/robots.txt`.
 const MAX_DISCOVERED_SITEMAPS: usize = 16;
@@ -60,6 +62,9 @@ pub struct OriginDiscoveryInput {
 /// Structured discovery & policy-alignment report returned by `POST /api/bots/discover-origin`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OriginAgentDiscoveryReport {
+    /// Normalized virtual-host domain scoped to this origin scan, when multi-domain routing is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanned_host: Option<String>,
     /// Authentic agent/crawler discovery files found on the origin (`200 OK`, non-HTML).
     pub discovered_files: Vec<String>,
     /// Discovered agent/sitemap/companion paths NOT yet exempted under the current `[[routes]]` policy.
@@ -132,6 +137,27 @@ pub fn analyze_origin_discovery(
     current_routes: &[RouteRule],
     exempt_static_assets: bool,
 ) -> OriginAgentDiscoveryReport {
+    analyze_origin_discovery_for_scope(
+        input,
+        None,
+        false,
+        current_bots,
+        current_routes,
+        exempt_static_assets,
+    )
+}
+
+/// Analyzes probed origin discovery payloads under an optional virtual-host scope (`scanned_host`
+/// or `explicit_global_scope` for the default backend in multi-domain deployments).
+#[must_use]
+pub fn analyze_origin_discovery_for_scope(
+    input: &OriginDiscoveryInput,
+    scanned_host: Option<&str>,
+    explicit_global_scope: bool,
+    current_bots: &BotsConfig,
+    current_routes: &[RouteRule],
+    exempt_static_assets: bool,
+) -> OriginAgentDiscoveryReport {
     let mut discovered_files: Vec<String> = Vec::new();
     let mut candidate_exempt_paths: Vec<String> = Vec::new();
     let expected_host = input.expected_host.as_deref();
@@ -169,11 +195,16 @@ pub fn analyze_origin_discovery(
     }
 
     let expected_normalized_host = expected_host.and_then(normalize_request_host);
+    let target_host_scope = if explicit_global_scope {
+        None
+    } else {
+        scanned_host.or(expected_normalized_host.as_deref())
+    };
     let missing_exempt_routes = candidate_exempt_paths
         .into_iter()
         .filter(|path| {
             !is_path_open_to_unverified_agents(
-                expected_normalized_host.as_deref(),
+                target_host_scope,
                 path,
                 current_routes,
                 exempt_static_assets,
@@ -186,6 +217,7 @@ pub fn analyze_origin_discovery(
         .unwrap_or_default();
 
     OriginAgentDiscoveryReport {
+        scanned_host: scanned_host.map(str::to_owned),
         discovered_files,
         missing_exempt_routes,
         bot_conflicts,
@@ -193,8 +225,25 @@ pub fn analyze_origin_discovery(
     }
 }
 
+fn rule_host_covers_scope(rule_host: Option<&str>, target_scope: Option<&str>) -> bool {
+    let Some(clean_rule_host) = rule_host.map(str::trim).filter(|host| !host.is_empty()) else {
+        return true;
+    };
+    let Some(clean_target) = target_scope.map(str::trim).filter(|host| !host.is_empty()) else {
+        return false;
+    };
+    if let Some(target_suffix) = clean_target.strip_prefix("*.") {
+        let normalized_rule = clean_rule_host.strip_suffix('.').unwrap_or(clean_rule_host);
+        normalized_rule.eq_ignore_ascii_case(clean_target)
+            || (normalized_rule.starts_with("*.")
+                && host_pattern_matches(normalized_rule, target_suffix))
+    } else {
+        host_pattern_matches(clean_rule_host, clean_target)
+    }
+}
+
 fn is_path_open_to_unverified_agents(
-    expected_normalized_host: Option<&str>,
+    target_host_scope: Option<&str>,
     path: &str,
     routes: &[RouteRule],
     exempt_static_assets: bool,
@@ -203,7 +252,9 @@ fn is_path_open_to_unverified_agents(
         return true;
     }
     for rule in routes {
-        if rule.matches_host_and_path(expected_normalized_host, path) {
+        if rule_host_covers_scope(rule.host.as_deref(), target_host_scope)
+            && rule.matches_path(path)
+        {
             if rule.level == RouteGateLevel::Exempt {
                 return true;
             }
@@ -558,8 +609,10 @@ fn is_local_or_ip_authority(authority: &str) -> bool {
 }
 
 fn authority_host_matches(url_authority: &str, expected_authority: &str) -> bool {
-    strip_authority_port(url_authority)
-        .eq_ignore_ascii_case(strip_authority_port(expected_authority))
+    let url_host = strip_authority_port(url_authority);
+    let expected_host = strip_authority_port(expected_authority);
+    url_host.eq_ignore_ascii_case(expected_host)
+        || (expected_host.starts_with("*.") && host_pattern_matches(expected_host, url_host))
 }
 
 fn push_unique(vec: &mut Vec<String>, item: &str) {
@@ -734,5 +787,59 @@ Sitemap: https://prod.example.com/sitemap-index.xml
                 .map(|item| (item.field, item.robots_action)),
             Some((BotCategoryField::AiTraining, BotPolicyAction::Allow))
         );
+    }
+
+    #[test]
+    fn scoped_discovery_isolates_domain_exemptions_and_supports_wildcard_site_sitemaps() {
+        let input = OriginDiscoveryInput {
+            expected_host: Some(String::from("*.docs.example.com")),
+            robots_txt: Some(String::from(
+                "User-agent: *\nAllow: /\nSitemap: https://v2.docs.example.com/sitemap.xml\n",
+            )),
+            llms_txt: Some(String::from("# Docs\n- [Guide](/guide.md)\n")),
+            ..OriginDiscoveryInput::default()
+        };
+        // Exact rule on `probe.docs.example.com` or `chat.example.com` MUST NOT hide missing routes
+        // for `*.docs.example.com`, whereas `*.docs.example.com` exemption DOES cover `/llms.txt`:
+        let routes = vec![
+            RouteRule::new("/sitemap.xml", RouteGateLevel::Exempt)
+                .with_host("probe.docs.example.com"),
+            RouteRule::new("/guide.md", RouteGateLevel::Exempt).with_host("chat.example.com"),
+            RouteRule::new("/llms.txt", RouteGateLevel::Exempt).with_host("*.docs.example.com"),
+            RouteRule::new("/*", RouteGateLevel::Silent),
+        ];
+
+        let wildcard_report = analyze_origin_discovery_for_scope(
+            &input,
+            Some("*.docs.example.com"),
+            false,
+            &BotsConfig::default(),
+            &routes,
+            true,
+        );
+        assert_eq!(
+            wildcard_report.scanned_host.as_deref(),
+            Some("*.docs.example.com")
+        );
+        assert_eq!(
+            wildcard_report.missing_exempt_routes,
+            vec!["/sitemap.xml", "/guide.md"]
+        );
+
+        // Explicit global scan (`Default backend`) ignores domain-only exemptions:
+        let global_report = analyze_origin_discovery_for_scope(
+            &OriginDiscoveryInput {
+                expected_host: Some(String::from("127.0.0.1:3000")),
+                llms_txt: Some(String::from("# Root\n")),
+                ..OriginDiscoveryInput::default()
+            },
+            None,
+            true,
+            &BotsConfig::default(),
+            &routes,
+            true,
+        );
+        assert_eq!(global_report.scanned_host, None);
+        assert_eq!(global_report.missing_exempt_routes, vec!["/llms.txt"]);
     }
 }

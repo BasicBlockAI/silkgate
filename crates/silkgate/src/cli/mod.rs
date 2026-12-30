@@ -200,10 +200,11 @@ pub(super) fn format_check_summary(path: &Path, config: &SilkGateConfig) -> Stri
         "disabled"
     };
     format!(
-        "configuration OK (`{}`: proxy={}, upstream={}, routes={}, mode={}, admin_subpath={subpath_status}, event_log={}, geoip={geoip_status})",
+        "configuration OK (`{}`: proxy={}, upstream={}, sites={}, routes={}, mode={}, admin_subpath={subpath_status}, event_log={}, geoip={geoip_status})",
         path.display(),
         config.bind_addr(),
         config.upstream_target(),
+        config.sites.len(),
         config.routes.len(),
         config.security.protection_mode.as_str(),
         config.logging.event_log.as_str(),

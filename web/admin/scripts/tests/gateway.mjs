@@ -144,4 +144,31 @@ describe("Gateway state and localized failures", () => {
     assert.deepEqual(gatewayView.lock.mock.calls[0].arguments, [true]);
     assert.equal(gatewayView.current.notice, null);
   });
+
+  it("auto-refreshes config after an external SIGHUP bumps config_revision while clean", async (context) => {
+    const gatewayView = await gateway(context);
+    gatewayView.responses.set("./api/config", { ...config, config_revision: 1 });
+    gatewayView.responses.set("./api/intercepts", { items: [], config_revision: 1 });
+    await act(() => gatewayView.current.refresh());
+    assert.equal(gatewayView.current.config.config_revision, 1);
+
+    const reloadedSites = [{ host: "new.example.com", target: "http://127.0.0.1:9009" }];
+    gatewayView.responses.set("./api/config", {
+      ...config,
+      config_revision: 2,
+      sites: reloadedSites,
+    });
+    gatewayView.responses.set("./api/intercepts", { items: [], config_revision: 2 });
+
+    // While dirty, background polls must NOT overwrite the operator's draft:
+    await gatewayView.root.update({ dirty: true });
+    await act(() => gatewayView.current.refresh(false));
+    assert.equal(gatewayView.current.config.config_revision, 1);
+
+    // Once clean, the next background poll detects `config_revision: 2` and pulls the SIGHUP-reloaded `sites`:
+    await gatewayView.root.update({ dirty: false });
+    await act(() => gatewayView.current.refresh(false));
+    assert.equal(gatewayView.current.config.config_revision, 2);
+    assert.deepEqual(gatewayView.current.config.sites, reloadedSites);
+  });
 });

@@ -379,6 +379,96 @@ describe("Web Admin pure policy helpers (policy-helpers.ts)", () => {
     assert.equal(helpers.hostPatternMatches("*.dev.example.com", "a.b.dev.example.com"), true);
     assert.equal(helpers.hostPatternMatches("*.dev.example.com", "dev.example.com"), false);
   });
+
+  it("preserves domain-scoped rules in quick templates, origin discovery, and shadowed-rule detection", () => {
+    const multiDomainRoutes = [
+      { host: "chat.example.com", pattern: "/api/webhook/*", level: "exempt" },
+      { host: "chat.example.com", pattern: "/api/*", level: "checkbox", session_rpm: 15 },
+      { host: "shop.example.com", pattern: "/api/*", level: "silent", session_rpm: 120 },
+      { pattern: "/*", level: "silent" },
+    ];
+
+    // 1. Clicking global `api_shield` keeps both `chat` and `shop` `/api/*` rules intact AND inserts
+    //    the global `/api/*` after them (before `/*`) so neither domain rule is shadowed:
+    const withGlobalApi = helpers.upsertQuickRouteTemplate(multiDomainRoutes, "api_shield", null);
+    assert.deepEqual(
+      withGlobalApi.map((r) => [r.host ?? null, r.pattern, r.level, r.session_rpm ?? null]),
+      [
+        ["chat.example.com", "/api/webhook/*", "exempt", null],
+        ["chat.example.com", "/api/*", "checkbox", 15],
+        ["shop.example.com", "/api/*", "silent", 120],
+        [null, "/api/*", "silent", 30],
+        [null, "/*", "silent", null],
+      ],
+    );
+    assert.equal(helpers.findFirstShadowedRoute(withGlobalApi), null);
+
+    // 2. Domain-scoped template updates only the chosen domain and leaves other domains untouched:
+    const withShopWebhook = helpers.upsertQuickRouteTemplate(
+      withGlobalApi,
+      "webhook_exempt",
+      "Shop.Example.COM.",
+    );
+    assert.deepEqual([withShopWebhook[0].host, withShopWebhook[0].pattern], [
+      "shop.example.com",
+      "/api/webhook/*",
+    ]);
+    assert.deepEqual([withShopWebhook[1].host, withShopWebhook[1].pattern], [
+      "chat.example.com",
+      "/api/webhook/*",
+    ]);
+
+    // 3. Domain-scoped origin discovery preserves other domains' `/llms.txt` rules:
+    const routesWithChatLlms = [
+      { host: "chat.example.com", pattern: "/llms.txt", level: "checkbox" },
+      { pattern: "/*", level: "silent" },
+    ];
+    assert.deepEqual(
+      helpers.filterUnexemptedDiscoveryPaths(["/llms.txt"], routesWithChatLlms, "docs.example.com"),
+      ["/llms.txt"],
+    );
+    const afterDocsDiscovery = helpers.prependDiscoveredExemptRoutes(
+      routesWithChatLlms,
+      ["/llms.txt"],
+      "Docs.Example.com.",
+    );
+    assert.deepEqual(
+      afterDocsDiscovery.map((r) => [r.host ?? null, r.pattern, r.level]),
+      [
+        ["docs.example.com", "/llms.txt", "exempt"],
+        ["chat.example.com", "/llms.txt", "checkbox"],
+        [null, "/*", "silent"],
+      ],
+    );
+
+    // 4. Shadowed-rule detection catches global-over-domain and wildcard-over-exact shadowing without false positives:
+    const shadowedGlobal = [
+      { pattern: "/api/*", level: "silent" },
+      { host: "chat.example.com", pattern: "/api/chat", level: "checkbox" },
+      { pattern: "/*", level: "silent" },
+    ];
+    const warn1 = helpers.findFirstShadowedRoute(shadowedGlobal);
+    assert.equal(warn1?.ruleIndex, 1);
+    assert.equal(warn1?.blockerIndex, 0);
+
+    const shadowedWildcard = [
+      { host: "*.example.com", pattern: "/*", level: "silent" },
+      { host: "chat.example.com", pattern: "/login*", level: "checkbox" },
+    ];
+    const warn2 = helpers.findFirstShadowedRoute(shadowedWildcard);
+    assert.equal(warn2?.ruleIndex, 1);
+    assert.equal(warn2?.blockerIndex, 0);
+
+    // `/api/*` does NOT cover `/api*` (because `/apikey` matches `/api*` only), and incomplete draft rows are ignored:
+    assert.equal(
+      helpers.findFirstShadowedRoute([
+        { pattern: "", level: "silent" },
+        { pattern: "/api/*", level: "silent" },
+        { pattern: "/api*", level: "checkbox" },
+      ]),
+      null,
+    );
+  });
 });
 
 describe("Gateway diagnostics", () => {

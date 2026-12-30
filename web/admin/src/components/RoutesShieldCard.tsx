@@ -1,10 +1,14 @@
 import { useState } from "preact/hooks";
 import type { RouteGateLevel, RouteRule, SiteView } from "../api/client";
 import type { AdminLocaleMessages } from "../i18n/types";
-import { simulatePathResolution } from "../utils/inspector-helpers";
+import { resolveSimulatedBackend, simulatePathResolution } from "../utils/inspector-helpers";
 import {
   type QuickRouteTemplateId,
   SDK_SCRIPT_SNIPPET,
+  applyHostToSimulatorInput,
+  canonicalizeRouteHostScope,
+  collectKnownRouteHosts,
+  findFirstShadowedRoute,
   hasAnyDynamicSigRoute,
   hasRootExemptSpaConflict,
   isValidRouteHostPattern,
@@ -31,7 +35,11 @@ export function RoutesShieldCard({
   onChange,
 }: RoutesProps) {
   const [path, setPath] = useState("");
+  const [templateHost, setTemplateHost] = useState("");
   const { pathSimulator: simulator, policyEditor: copy, ui } = messages;
+  const knownHosts = collectKnownRouteHosts(sites, routes);
+  const activeTemplateHost = knownHosts.includes(templateHost) ? templateHost : "";
+  const shadowed = findFirstShadowedRoute(routes);
   const templates: Record<QuickRouteTemplateId, string> = {
     api_shield: copy.tplApiShield,
     webhook_exempt: copy.tplWebhookExempt,
@@ -42,6 +50,7 @@ export function RoutesShieldCard({
   const levels = { silent: copy.levelSilent, checkbox: copy.levelCheckbox, exempt: copy.levelExempt };
   const result = path.trim() ? simulatePathResolution(path, routes, exemptStaticAssets) : null;
   const matched = result?.kind === "route" ? result.routeIndex : null;
+  const backendMatch = result ? resolveSimulatedBackend(result.simulatedHost, sites, defaultTarget) : null;
   const verdict = {
     internal: simulator.matchedInternal,
     rfc_protocol: simulator.matchedRfcProtocol,
@@ -97,14 +106,31 @@ export function RoutesShieldCard({
             <small>{copy.sitesOverviewHint}</small>
           </div>
           <div class="sites-list">
-            {sites.map((site) => (
-              <div class="site-chip" key={site.host}>
-                <code>{site.host}</code>
-                <Icon name="arrow" size={13} />
-                <code>{site.target}</code>
-                {site.has_custom_tls && <span class="badge badge-ok">{copy.sitesCustomTlsBadge}</span>}
-              </div>
-            ))}
+            {sites.map((site) => {
+              const normalizedSiteHost = canonicalizeRouteHostScope(site.host) ?? site.host;
+              const isSelected =
+                activeTemplateHost === normalizedSiteHost ||
+                result?.simulatedHost === normalizedSiteHost;
+              return (
+                <button
+                  type="button"
+                  class="site-chip interactive"
+                  key={site.host}
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    setTemplateHost(normalizedSiteHost);
+                    setPath((current) => applyHostToSimulatorInput(current, site.host));
+                  }}
+                >
+                  <code>{site.host}</code>
+                  <Icon name="arrow" size={13} />
+                  <code>{site.target}</code>
+                  {site.has_custom_tls && (
+                    <span class="badge badge-ok">{copy.sitesCustomTlsBadge}</span>
+                  )}
+                </button>
+              );
+            })}
             {defaultTarget && (
               <div class="site-chip fallback">
                 <span>{copy.sitesDefaultLabel}</span>
@@ -118,6 +144,17 @@ export function RoutesShieldCard({
       {hasRootExemptSpaConflict(routes) && (
         <div class="notice warn" role="status">
           {copy.rootExemptSpaWarning}
+        </div>
+      )}
+      {shadowed && (
+        <div class="notice warn" role="status">
+          {copy.routeShadowedWarning
+            .replace("{rule}", String(shadowed.ruleIndex + 1))
+            .replace(
+              "{target}",
+              `${shadowed.rule.host ? `${shadowed.rule.host} ` : ""}${shadowed.rule.pattern}`,
+            )
+            .replace(/\{blocker\}/g, String(shadowed.blockerIndex + 1))}
         </div>
       )}
       <div class="simulator">
@@ -152,22 +189,63 @@ export function RoutesShieldCard({
                 {simulator.badgeSessionRpm} {result.matchedRule.session_rpm}
               </span>
             )}
+            {!!sites?.length &&
+              (backendMatch ? (
+                <span class="sim-backend">
+                  <span>{simulator.backendLabel}:</span>
+                  <code>{backendMatch.target}</code>
+                  {backendMatch.isDefaultFallback ? (
+                    <span class="badge">{simulator.backendDefaultBadge}</span>
+                  ) : (
+                    backendMatch.matchedSiteHost &&
+                    backendMatch.matchedSiteHost !== result.simulatedHost && (
+                      <code>({backendMatch.matchedSiteHost})</code>
+                    )
+                  )}
+                </span>
+              ) : (
+                <small class="sim-backend-hint">{simulator.backendDomainHint}</small>
+              ))}
           </div>
         )}
       </div>
       <div class="tools templates">
         <small>{copy.quickTemplatesLabel}</small>
+        {knownHosts.length > 0 && (
+          <select
+            class="template-scope"
+            aria-label={copy.templateScopeLabel}
+            value={activeTemplateHost}
+            onChange={(event) => setTemplateHost(event.currentTarget.value)}
+          >
+            <option value="">{copy.templateScopeAll}</option>
+            {knownHosts.map((host) => (
+              <option key={host} value={host}>
+                {host}
+              </option>
+            ))}
+          </select>
+        )}
         {(Object.keys(templates) as QuickRouteTemplateId[]).map((id) => (
           <button
             key={id}
             class="btn small"
             type="button"
-            onClick={() => onChange(upsertQuickRouteTemplate(routes, id))}
+            onClick={() =>
+              onChange(upsertQuickRouteTemplate(routes, id, activeTemplateHost || null))
+            }
           >
             {templates[id]}
           </button>
         ))}
       </div>
+      {knownHosts.length > 0 && (
+        <datalist id="known-route-hosts">
+          {knownHosts.map((host) => (
+            <option key={host} value={host} />
+          ))}
+        </datalist>
+      )}
       <div class="rules">
         <div class="rule-grid column-names">
           <div class="target-cell">
@@ -217,6 +295,7 @@ export function RoutesShieldCard({
                   class="mono host-filter"
                   aria-label={copy.colRouteHost}
                   placeholder={copy.hostPlaceholder}
+                  list={knownHosts.length ? "known-route-hosts" : undefined}
                   value={rule.host ?? ""}
                   aria-invalid={rule.host && !isValidRouteHostPattern(rule.host) ? "true" : undefined}
                   title={ui.badHostPattern}

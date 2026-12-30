@@ -6,7 +6,9 @@
   flex-wrap: wrap;
   padding: var(--inset) var(--inset) 0;
 }
+.stream-toolbar .domain-filter { width: auto; max-width: 215px; flex: 0 1 auto; margin-left: auto; font-size: 13px; }
 .stream-toolbar .input-icon { flex: 1 1 235px; max-width: 430px; margin-left: auto; min-width: 0; }
+.stream-toolbar .domain-filter + .input-icon { margin-left: 0; }
 .stream-toolbar .btn { flex: none; }
 .stream-toolbar .seg-btn { padding: 6px 12px; }
 .stream-hint { padding: 12px var(--inset) 0; display: flex; align-items: center; gap: 7px; }

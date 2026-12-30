@@ -122,7 +122,10 @@ export const adminApi = {
     }),
   fetchConfig: (token: string) => apiFetch<AdminConfigResponse>("api/config", token),
   fetchIntercepts: (token: string) =>
-    apiFetch<{ readonly items: readonly InterceptRecord[] }>("api/intercepts", token),
+    apiFetch<{ readonly items: readonly InterceptRecord[]; readonly config_revision?: number }>(
+      "api/intercepts",
+      token,
+    ),
   updateConfig: (token: string, patch: AdminConfigPatch) =>
     apiFetch<AdminConfigResponse>("api/config", token, {
       method: "PUT",
@@ -151,10 +154,12 @@ export const adminApi = {
     apiFetch<AdminConfigResponse>("api/bots/feeds/sync", token, {
       method: "POST",
     }),
-  discoverOrigin: (token: string) =>
-    apiFetch<OriginAgentDiscoveryReport>("api/bots/discover-origin", token, {
-      method: "POST",
-    }),
+  discoverOrigin: (token: string, host?: string) =>
+    apiFetch<OriginAgentDiscoveryReport>(
+      "api/bots/discover-origin",
+      token,
+      host !== undefined ? { method: "POST", body: JSON.stringify({ host }) } : { method: "POST" },
+    ),
   fetchRawToml: (token: string) => apiFetch<RawTomlReadResponse>("api/config/toml", token),
   validateRawToml: (token: string, toml: string) =>
     apiFetch<RawTomlValidateResponse>("api/config/validate", token, {

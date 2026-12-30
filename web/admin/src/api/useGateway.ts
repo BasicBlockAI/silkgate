@@ -51,8 +51,11 @@ export function useGateway({ token, lock, setLocale }: Connection, dirty: boolea
   const loading = useRef(false);
   const configured = useRef(false);
   const configRevision = useRef(0);
+  const serverConfigRevision = useRef<number | undefined>(undefined);
+  const allowAutoConfigSync = useRef(true);
   const watchForwardedProto = useRef(false);
   useLayoutEffect(() => {
+    allowAutoConfigSync.current = !dirty && !busy;
     watchForwardedProto.current =
       !dirty && !busy && diagnostics.alerts.some(({ id }) => id === "missing_forwarded_proto");
   }, [diagnostics.alerts, dirty, busy]);
@@ -77,14 +80,32 @@ export function useGateway({ token, lock, setLocale }: Connection, dirty: boolea
           reloadConfig || watchForwardedProto.current ? adminApi.fetchConfig(token) : undefined,
         ]);
         if (request.current !== revision) return;
+        let effectiveSettings = settings;
+        const revisionChangedOnDisk =
+          !effectiveSettings &&
+          allowAutoConfigSync.current &&
+          records.config_revision !== undefined &&
+          serverConfigRevision.current !== undefined &&
+          records.config_revision !== serverConfigRevision.current;
+        if (revisionChangedOnDisk) {
+          effectiveSettings = await adminApi.fetchConfig(token);
+          if (request.current !== revision) return;
+        }
         // A background check must not reload the TOML editor on every poll.
         const protoCleared =
-          watchForwardedProto.current && settings?.diagnostics?.missing_forwarded_proto_hits === 0;
-        if (settings && (reloadConfig || protoCleared) && baseline === configRevision.current) {
-          const locale = settings.default_locale;
+          watchForwardedProto.current &&
+          effectiveSettings?.diagnostics?.missing_forwarded_proto_hits === 0;
+        if (
+          effectiveSettings &&
+          (reloadConfig || protoCleared || revisionChangedOnDisk) &&
+          baseline === configRevision.current &&
+          (includeConfig || !configured.current || allowAutoConfigSync.current)
+        ) {
+          const locale = effectiveSettings.default_locale;
           if (!configured.current && !hasSavedLocalePreference() && (locale === "en" || locale === "zh-CN"))
             setLocale(locale);
-          setConfig(settings);
+          serverConfigRevision.current = effectiveSettings.config_revision;
+          setConfig(effectiveSettings);
           configured.current = true;
         }
         const summary = summarizeOverviewFunnel(metrics);
@@ -147,6 +168,7 @@ export function useGateway({ token, lock, setLocale }: Connection, dirty: boolea
     notify(null);
     try {
       const updated = await operation();
+      serverConfigRevision.current = updated.config_revision;
       setConfig(updated);
       notify({ message });
       return true;

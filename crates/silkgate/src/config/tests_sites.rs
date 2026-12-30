@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use silkgate_proto::GateLevel;
 
 use super::raw_toml::ensure_http_hot_reload_safe;
+use super::schema::ConfigError;
 use super::{AdminConfigPatch, ConfigStore, RouteGateLevel, RouteRule, SilkGateConfig, SiteConfig};
 
 fn unique_temp_dir(label: &str) -> PathBuf {
@@ -363,13 +364,34 @@ level = \"silent\"
     })?;
     assert_eq!(after_patch.routes.len(), 4);
 
-    // 5. `SIGHUP` `reload_from_disk` CAN update `[[sites]]` atomically:
+    // 5. `SIGHUP` `reload_from_disk_with` rolls back completely if preflight TLS validation fails,
+    //    and atomically swaps + increments `revision()` when preflight succeeds:
+    let rev_before_sighup = store.revision();
     let sighup_toml = format!(
         "{}\n[[sites]]\nhost = \"chat.example.com\"\ntarget = \"http://127.0.0.1:8000\"\n",
         fs::read_to_string(&cfg_path)?
     );
     fs::write(&cfg_path, sighup_toml)?;
-    let reloaded = store.reload_from_disk()?;
+
+    let failed_preflight = store.reload_from_disk_with(|_candidate| {
+        Err::<(), ConfigError>(ConfigError::Validation(String::from(
+            "simulated broken site PEM certificate",
+        )))
+    });
+    assert!(failed_preflight.is_err());
+    assert_eq!(store.revision(), rev_before_sighup);
+    assert_eq!(store.load().sites.len(), 1);
+    assert!(
+        store
+            .load()
+            .find_site_for_host(Some("chat.example.com"))
+            .is_none()
+    );
+
+    let (reloaded, preflight_sites_count) =
+        store.reload_from_disk_with(|candidate| Ok(candidate.sites.len()))?;
+    assert_eq!(preflight_sites_count, 2);
+    assert_eq!(store.revision(), rev_before_sighup + 1);
     assert_eq!(reloaded.sites.len(), 2);
     assert_eq!(
         reloaded

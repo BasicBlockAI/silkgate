@@ -5,6 +5,7 @@ import { downloadFile } from "../utils/download";
 import {
   type InterceptFilterKind,
   buildDiagnosticExportPayload,
+  collectInterceptDomains,
   countInterceptFilterGroups,
   filterInterceptRecords,
   interceptSearchText,
@@ -30,16 +31,25 @@ interface InterceptsProps {
 
 export function InterceptsPanel({ items, config, messages, busy, onAllowlist, onSetIpRule }: InterceptsProps) {
   const [filter, setFilter] = useState<InterceptFilterKind>("all");
+  const [domainFilter, setDomainFilter] = useState("");
   const [{ query, exactIp }, setSearch] = useState({ query: "", exactIp: false });
   const [snapshot, setSnapshot] = useState(items);
   const [inspecting, setInspecting] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const { intercepts: copy, ui } = messages;
+  const multiDomainActive = hasMultiDomainPolicy(config.sites, config.routes);
+  const domainOptions = collectInterceptDomains(items, config.sites, domainFilter);
+  const showDomainFilter = multiDomainActive || domainOptions.length > 1 || Boolean(domainFilter);
   const searching = query.trim().length > 0;
   const records = searching || inspecting ? snapshot : items;
-  const counts = countInterceptFilterGroups(records);
+  const domainScopedRecords = domainFilter
+    ? records.filter((row) => (row.host?.toLowerCase() ?? "") === domainFilter)
+    : records;
+  const counts = countInterceptFilterGroups(domainScopedRecords);
   const nowUnix = Math.floor(Date.now() / 1000);
-  const candidates = exactIp ? records.filter((row) => row.client_ip === query) : records;
+  const candidates = exactIp
+    ? domainScopedRecords.filter((row) => row.client_ip === query)
+    : domainScopedRecords;
   const results = filterInterceptRecords(candidates, filter, exactIp ? "" : query, (row) =>
     interceptSearchText(row, messages, nowUnix),
   );
@@ -76,8 +86,6 @@ export function InterceptsPanel({ items, config, messages, busy, onAllowlist, on
     }
     void onSetIpRule(clientIp, currentlyBlocked ? "clear" : "deny");
   }
-
-  const multiDomainActive = hasMultiDomainPolicy(config.sites, config.routes);
 
   function remedies(row: InterceptRecord) {
     const blocked = isIpInDenyList(row.client_ip, config.security.deny_ips);
@@ -129,6 +137,24 @@ export function InterceptsPanel({ items, config, messages, busy, onAllowlist, on
             </button>
           ))}
         </div>
+        {showDomainFilter && (
+          <select
+            class="domain-filter"
+            aria-label={copy.domainFilterLabel}
+            value={domainFilter}
+            onChange={(event) => {
+              setDomainFilter(event.currentTarget.value);
+              setInspecting(false);
+            }}
+          >
+            <option value="">{copy.domainFilterAll}</option>
+            {domainOptions.map((host) => (
+              <option key={host} value={host}>
+                {host}
+              </option>
+            ))}
+          </select>
+        )}
         <div class="input-icon">
           <Icon name="search" />
           <input
@@ -176,7 +202,7 @@ export function InterceptsPanel({ items, config, messages, busy, onAllowlist, on
       <p class="remedy-hint">{messages.help.allowPath}</p>
       {results.length ? (
         <ActivityList
-          key={`${filter}:${exactIp}:${query}`}
+          key={`${filter}:${domainFilter}:${exactIp}:${query}`}
           items={results}
           messages={messages}
           onInspect={(held) => {
@@ -188,6 +214,14 @@ export function InterceptsPanel({ items, config, messages, busy, onAllowlist, on
             changeSearch(address, true);
             search.current?.focus();
           }}
+          onFilterDomain={
+            showDomainFilter
+              ? (host) => {
+                  setDomainFilter(host.toLowerCase());
+                  setInspecting(false);
+                }
+              : undefined
+          }
           actions={remedies}
         />
       ) : (

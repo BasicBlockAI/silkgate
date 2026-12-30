@@ -294,4 +294,46 @@ describe("Advanced setting interactions", () => {
     assert.equal(patch.routes[0].level, "exempt");
     assert.equal(patch.routes[1].pattern, "/docs/intro.md");
   });
+
+  it("scopes origin discovery to a selected site in multi-domain mode without wiping other domains", async (context) => {
+    const discover = context.mock.method(adminApi, "discoverOrigin", async (_token, host) => ({
+      scanned_host: host || null,
+      discovered_files: ["/robots.txt", "/llms.txt"],
+      missing_exempt_routes: ["/llms.txt"],
+      bot_conflicts: [],
+      content_signal_preview: "search=yes, ai-input=yes, ai-train=no",
+    }));
+    const multiDomainConfig = {
+      ...studio.config,
+      sites: [
+        { host: "chat.example.com", target: "http://127.0.0.1:8000" },
+        { host: "docs.example.com", target: "http://127.0.0.1:8001" },
+      ],
+      routes: [
+        { host: "chat.example.com", pattern: "/llms.txt", level: "checkbox" },
+        { pattern: "/*", level: "silent" },
+      ],
+    };
+    const root = mount(context, PolicyEditorPanel, { ...studio, config: multiDomainConfig });
+    assert.ok(root.find("#protection").textContent.includes(messages.policyEditor.gatewayWideScopeNote));
+
+    const scopeSelect = root.find(".discovery-scope");
+    assert.equal(scopeSelect.value, "chat.example.com");
+    await act(() => {
+      scopeSelect.value = "docs.example.com";
+      scopeSelect.emit("change");
+    });
+    await act(() => root.button(messages.policyEditor.discoveryScanButton).click());
+    await flush();
+    assert.deepEqual(discover.mock.calls[0].arguments, ["", "docs.example.com"]);
+    assert.ok(root.find(".discovery-box").textContent.includes("docs.example.com"));
+
+    const exemptBtn = messages.policyEditor.discoveryExemptButton.replace("{count}", "1");
+    await act(() => root.button(exemptBtn).click());
+    assert.equal(root.find("#rule-0 .host-filter").value, "docs.example.com");
+    assert.equal(root.find("#rule-0 .pattern input").value, "/llms.txt");
+    // `chat.example.com`'s `/llms.txt` rule remains intact at `#rule-1`:
+    assert.equal(root.find("#rule-1 .host-filter").value, "chat.example.com");
+    assert.equal(root.find("#rule-1 .pattern input").value, "/llms.txt");
+  });
 });
