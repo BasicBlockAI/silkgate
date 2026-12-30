@@ -2,6 +2,36 @@
 
 All notable user-observable changes to SilkGate are documented in this file.
 
+## v0.2.0 (2026-12-30)
+
+### Added
+
+- **Multi-Domain Virtual Hosts & Per-Site SNI TLS (`[[sites]]`)**:
+  - Route exact domains and `*.domain.tld` wildcards (exact match first, longest wildcard suffix next, `[server].target` fallback) to independent `http://`, `https://`, or `unix://` backends with per-site `preserve_host`, `target_host`, and `target_sni` overrides.
+  - Support per-site PEM `cert_file` / `key_file` certificates selected via `Rustls` SNI (`RFC 6125` single-label wildcard matching, falling back to `[tls]` or the first certificate-equipped `[[sites]]` entry) with `HTTP 421 Misdirected Request` (`RFC 9110 §15.5.20`) enforcement against cross-certificate HTTP/2 connection coalescing.
+- **Domain-Scoped Protection Rules (`[[routes]].host`)**:
+  - Optional `host` filter on ordered `[[routes]]` entries (`exempt`, `silent`, `checkbox`, `session_rpm`, `require_dynamic_sig`) across direct reverse-proxy, standalone HTTPS, `ForwardAuth`, and drop-in `silkgate-nginx` deployments.
+- **Visual Multi-Site Console & `0 ms` Hot-Reload**:
+  - Add, edit, and test `[[sites]]` domains/backends/certificates, default `[server].target`, `[tls]`, and domain-scoped `[[routes]]` directly in the Web Console with `0 ms` atomic `ArcSwap` / `ArcSwapOption` hot-reload (including live HTTP ↔ HTTPS listener transitions without restarting and comment-preserving `[[sites]]` TOML patching).
+  - Progressive disclosure keeps single-site route tables single-column and clutter-free until **Add site** or **Per-domain rules** is opened.
+- **Domain-Aware Simulator, Templates, Origin Discovery, & Live Inspector**:
+  - Preview both matched route rules and resolved `[[sites]]` backends (plus shadowed-rule warnings) in the Route Simulator, scope Quick Templates and Origin Agent-Readiness Discovery (`/robots.txt`, `/llms.txt`, sitemaps, including unsaved draft backends) per domain, and filter Live Inspector streams by exact domain without freezing live events.
+
+### Changed
+
+- **Hostname & Route Telemetry Fidelity**: Preserve full `255`-byte RFC 1035 DNS hostnames across Live Inspector and persisted `telemetry.json` snapshots, qualify Top Origin Routes by domain whenever multi-domain policies are active, and auto-refresh clean Web Console drafts on external `SIGHUP` reloads via `config_revision`.
+- **Bilingual Multi-Domain Guides**: Add step-by-step `en` and `zh-CN` setup and troubleshooting guides for multi-domain Nginx/Caddy/1Panel/aaPanel proxies, standalone port `443` SNI HTTPS, `ForwardAuth` / `silkgate-nginx`, and cross-subdomain `cookie_domain` sharing.
+
+### Fixed
+
+- **In-Flight HTTP/2 Certificate Renewal & Same-Path Upstream CA Reload**: Bind connection-level `421` checks to handshake leaf-certificate digests so online certificate renewals do not interrupt active same-host HTTP/2 streams, refresh cached upstream `target_ca_cert_file` trust stores across reloads, and canonicalize uncompressed IPv6 host patterns consistently across Rust and the Web Console.
+- **Non-Blocking `SIGHUP` Startup-Binding Deferral**: Preserve active bound listener addresses in memory when `server.bind` or startup credential paths are staged on disk prior to `SIGHUP`, allowing hot-reloadable policy updates and subsequent Web Console saves to succeed cleanly.
+
+### Security & Compatibility Notes
+
+- **100% Backward-Compatible Configuration & Cookie Wire Format**: Existing `v0.1.0` `silkgate.toml` configurations and pass cookies work unchanged without migration.
+- **Hardened `ForwardAuth` Host Authority & Scoped Quick Allowlisting**: Enforce fail-closed host consistency across `X-Original-Host`, `X-Forwarded-Host`, and `Forwarded` (`silkgate init --traefik` now strips client-supplied `Forwarded` headers prior to `ForwardAuth`), and require an explicit domain scope for 1-click path allowlisting whenever multi-domain policies are active.
+
 ## v0.1.0 (2026-12-27)
 
 Initial open-source release of **SilkGate**—an ultra-lightweight (`< 10 MiB` single static binary, `< 20 MiB` idle RAM), zero-intrusion AI & Bot Traffic Gateway written in pure Rust (`Tokio + Rustls + Hyper 1.x`).
