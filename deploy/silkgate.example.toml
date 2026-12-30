@@ -45,7 +45,7 @@ trusted_proxies = ["127.0.0.1/32", "::1/128"]
 [admin]
 enabled = true                # Mounts Web Admin & `/<slug>/metrics` on `server.bind` under a random secret sub-path (`sgadmin` + salted hash in `./data/admin.cred`)
 # credentials_file = "./data/admin.cred"   # Optional override; defaults next to `security.master_secret_file` (`silkgate admin reset-password`)
-# telemetry_file   = "./data/telemetry.json" # Optional override; bounded 0600 cold-path cumulative telemetry snapshot (0 hot-path disk I/O)
+# telemetry_file   = "./data/telemetry.json" # Optional override; bounded 0600 cold-path cumulative telemetry & 24h/7d trend snapshot (0 hot-path disk I/O)
 # auth_token = "sg_adm_replace_with_24_plus_char_high_entropy_secret" # Optional >= 24-char full Admin API Bearer token
 # metrics_token = "sg_met_replace_with_24_plus_char_readonly_secret"  # Optional >= 24-char read-only telemetry/Prometheus Bearer token (`/metrics`, `/api/metrics`, `/api/intercepts`)
 default_locale = "auto"       # "auto" | "en" | "zh-CN"
@@ -114,11 +114,21 @@ enabled = false
 sensitivity = "balanced"      # "relaxed" | "balanced" | "strict"
 
 [logging]
-# Opt-in non-blocking, micro-batched (64 KiB) JSONL security & verification event stream ("off" | "file" | "stdout"):
-# Spawns 0 threads when "off"; uses a fixed 1,024-slot lock-free ring (< 300 KiB RAM) and self-rotates `<file>` -> `<file>.1`:
+# Opt-in non-blocking, 16-shard batched JSONL request audit & security event logger ("off" | "file" | "stdout"):
+# Spawns 0 background threads when "off". When "file" is active, rotates `<file>` -> `<file>.1.gz` .. `<file>.N.gz`
+# (or set `max_file_size_mb = 0` for external `logrotate` + `systemctl reload silkgate`), queryable & exportable (CSV/JSONL) in Web Admin:
 event_log = "off"
+scope = "security"            # "security" (challenges, blocks & 5xx) | "blocked" (blocks & 5xx only) | "all" (100% compliance access log)
+detail = "standard"           # "minimal" | "standard" | "forensic" (adds request_id, sanitized query, referer, proto/tls_tier & session_tag)
 file = "./data/events.jsonl"
-max_file_size_mb = 10
+max_file_size_mb = 10         # 0..=1024 MiB per file (0 disables internal size rotation for external logrotate)
+max_files = 5                 # 1..=30 rotated backup files retained alongside the active file
+compress_rotated = true       # Compress rotated backups (.1.gz .. .N.gz) asynchronously in the background
+exclude_health_checks = true  # Skip /__silkgate/healthz and valid X-Silkgate-Bypass probes on normal passes
+exclude_static_assets = false # Set true in `scope = "all"` to omit normal 200 static media subresources (.js, .css, images, fonts)
+redact_sensitive_query = true # Replace token/key/secret/password/code/jwt/sig/auth query values with [REDACTED]
+propagate_request_id = false  # Forward trusted incoming (or newly minted) `X-Request-Id` upstream and on responses
+# exclude_paths = ["/healthz", "/metrics", "/internal/*"] # Optional path patterns omitted from normal pass logs
 
 # Non-browser machine endpoints MUST be placed as `level = "exempt"` above `/api/*` and `/*`
 # (webhooks, native mobile/desktop apps, and partner APIs cannot execute a browser WASM check):

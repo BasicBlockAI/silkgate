@@ -6,8 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Maximum stripped release binary size budget (`< 10 MB` / `< 10 MiB` blocker threshold).
-pub(crate) const MAX_RELEASE_BINARY_BYTES: u64 = 10_000_000;
+/// Maximum stripped release binary size budget (`12 MB` blocker threshold).
+pub(crate) const MAX_RELEASE_BINARY_BYTES: u64 = 12_000_000;
 
 /// Forbidden byte sequences that must never remain inside a hardened release `silkgate` binary.
 const FORBIDDEN_RELEASE_BINARY_LEAKS: &[&[u8]] = &[

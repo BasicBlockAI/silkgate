@@ -25,6 +25,7 @@ use crate::config::{
 };
 use crate::core::metrics::GatewayMetrics;
 use crate::proxy::bot_feeds::BotFeedManager;
+use crate::proxy::event_log::{EventLogSink, new_shared_event_log_sink};
 use crate::proxy::geoip::GeoIpResolver;
 use crate::proxy::reverse_proxy::UpstreamClient;
 use crate::proxy::sni_tls::ListenerTlsReloadHandle;
@@ -59,6 +60,8 @@ pub struct AdminState {
     pub tls_listener: ListenerTlsReloadHandle,
     /// Shared upstream reverse-proxy pool notified on configuration reloads to refresh CA trust stores.
     pub upstream: UpstreamClient,
+    /// Shared non-blocking `JSONL` audit/event stream flushed prior to on-demand Admin log queries.
+    pub event_log: Arc<EventLogSink>,
 }
 
 impl AdminState {
@@ -81,6 +84,7 @@ impl AdminState {
             telemetry_store: TelemetrySnapshotStore::in_memory(),
             tls_listener: ListenerTlsReloadHandle::Unbound,
             upstream: UpstreamClient::new(),
+            event_log: new_shared_event_log_sink(),
         }
     }
 
@@ -106,6 +110,7 @@ impl AdminState {
             telemetry_store,
             tls_listener: ListenerTlsReloadHandle::Unbound,
             upstream: UpstreamClient::new(),
+            event_log: new_shared_event_log_sink(),
         }
     }
 
@@ -146,6 +151,13 @@ impl AdminState {
     #[must_use]
     pub fn with_upstream(mut self, upstream: UpstreamClient) -> Self {
         self.upstream = upstream;
+        self
+    }
+
+    /// Attaches the data-plane [`EventLogSink`] so log queries flush active shards and reloads reopen handles.
+    #[must_use]
+    pub fn with_event_log(mut self, event_log: Arc<EventLogSink>) -> Self {
+        self.event_log = event_log;
         self
     }
 }
@@ -290,6 +302,22 @@ async fn dispatch_authorized_admin_route(
             .to_string();
             admin_json(StatusCode::OK, &body)
         }
+        (&Method::GET, "/api/logs") => {
+            let logging_cfg = config.logging.clone();
+            drop(config);
+            super::audit_log_api::handle_get_audit_logs(state, logging_cfg, request.uri().query())
+                .await
+        }
+        (&Method::GET, "/api/logs/export") => {
+            let logging_cfg = config.logging.clone();
+            drop(config);
+            super::audit_log_api::handle_export_audit_logs(
+                state,
+                logging_cfg,
+                request.uri().query(),
+            )
+            .await
+        }
         (&Method::GET, "/api/config") => config_view_response(&config, state),
         (&Method::PUT, "/api/config") => {
             drop(config);
@@ -404,6 +432,7 @@ fn handle_post_reload_config(state: &AdminState) -> Response<AdminBody> {
                 .metrics
                 .gearbox
                 .sync_config(fresh.gearbox.enabled, fresh.gearbox.sensitivity);
+            state.event_log.reopen();
             config_view_response(&fresh, state)
         }
         Err(err) => admin_error_json(StatusCode::BAD_REQUEST, &err.to_string()),

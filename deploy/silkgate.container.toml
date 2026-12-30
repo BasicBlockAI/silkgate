@@ -7,7 +7,9 @@
 #   - `SILKGATE_METRICS_TOKEN` (optional >= 24-char read-only telemetry bearer token for Prometheus / `silkgate top`)
 #   - `SILKGATE_MASTER_SECRET` (optional 64-hex / Base64url 32-byte key for stateless multi-replica clusters)
 #   - `SILKGATE_BYPASS_TOKEN`  (optional >= 24-char `X-Silkgate-Bypass` secret for dynamic-IP uptime monitors)
-#   - `SILKGATE_EVENT_LOG`     (optional `"off" | "file" | "stdout"` non-blocking JSONL security event stream)
+#   - `SILKGATE_EVENT_LOG`     (optional `"off" | "file" | "stdout"` non-blocking JSONL request audit & event logger)
+#   - `SILKGATE_LOG_SCOPE`     (optional `"security" | "blocked" | "all"` recorded request scope)
+#   - `SILKGATE_LOG_DETAIL`    (optional `"minimal" | "standard" | "forensic"` per-record field detail)
 
 [server]
 bind = "0.0.0.0:8080"

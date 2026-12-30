@@ -20,7 +20,7 @@ use crate::core::bots::{
 };
 use crate::core::cookie::{CanonicalSubnet, ProtocolProfileHash};
 use crate::core::gearbox::GearboxGear;
-use crate::core::metrics::InterceptEvent;
+use crate::core::metrics::{InterceptEvent, TrendTrafficKind};
 
 /// Borrowed request attributes evaluated by [`evaluate_gate_policy`].
 pub(crate) struct GateEvalInput<'a> {
@@ -32,6 +32,8 @@ pub(crate) struct GateEvalInput<'a> {
     pub(crate) path: &'a str,
     pub(crate) query: Option<&'a str>,
     pub(crate) headers: &'a HeaderMap,
+    pub(crate) proto: &'static str,
+    pub(crate) tls_tier: &'static str,
     pub(crate) is_navigation: bool,
 }
 
@@ -83,6 +85,26 @@ pub(crate) async fn evaluate_gate_policy(
     config: &SilkGateConfig,
     input: GateEvalInput<'_>,
 ) -> GateDecision {
+    let site_trend_key = config.resolve_site_trend_key(input.request_host);
+    let decision = evaluate_gate_policy_inner(runtime, config, input).await;
+    if let Some(site_key) = site_trend_key {
+        let trend_kind = match &decision {
+            GateDecision::Forward(_) => TrendTrafficKind::Passed,
+            GateDecision::Challenge { .. } => TrendTrafficKind::Challenged,
+            GateDecision::Deny403
+            | GateDecision::RequireDynamicSig(_)
+            | GateDecision::RateLimited429 { .. } => TrendTrafficKind::Blocked,
+        };
+        runtime.metrics.record_site_trend(site_key, trend_kind);
+    }
+    decision
+}
+
+async fn evaluate_gate_policy_inner(
+    runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
+    input: GateEvalInput<'_>,
+) -> GateDecision {
     let is_observe = config.security.protection_mode == ProtectionMode::Observe;
     let matched_route = config.match_route_for_host(input.request_host, input.path);
     if let Some(early_decision) =
@@ -106,10 +128,11 @@ pub(crate) async fn evaluate_gate_policy(
     if asn_disposition == AsnDisposition::Deny403 {
         let ip_text = input.client_ip.to_string();
         let user_agent = header_str(input.headers, header::USER_AGENT.as_str()).unwrap_or("");
+        runtime.metrics.inc_policy_denied();
         runtime
             .metrics
             .record_asn_traffic(&network_identity, AsnTrafficOutcome::Denied);
-        runtime.record_intercept_and_emit(
+        runtime.record_intercept_with_http_context(
             config,
             InterceptEvent {
                 timestamp_unix: now_unix,
@@ -127,6 +150,12 @@ pub(crate) async fn evaluate_gate_policy(
                 },
                 network: Some(&network_identity),
             },
+            Some(if is_observe { 200 } else { 403 }),
+            Some(input.headers),
+            input.query,
+            input.proto,
+            input.tls_tier,
+            None,
         );
         return conclude_deny_or_observe(is_observe, network_identity);
     }
@@ -260,10 +289,11 @@ fn evaluate_ip_and_exempt_fast_stages(
             .lookup(input.client_ip, &config.geoip, now_unix);
         let ip_text = input.client_ip.to_string();
         let user_agent = header_str(input.headers, header::USER_AGENT.as_str()).unwrap_or("");
+        runtime.metrics.inc_policy_denied();
         runtime
             .metrics
             .record_asn_traffic(&network_identity, AsnTrafficOutcome::Denied);
-        runtime.record_intercept_and_emit(
+        runtime.record_intercept_with_http_context(
             config,
             InterceptEvent {
                 timestamp_unix: now_unix,
@@ -281,6 +311,12 @@ fn evaluate_ip_and_exempt_fast_stages(
                 },
                 network: Some(&network_identity),
             },
+            Some(if is_observe { 200 } else { 403 }),
+            Some(input.headers),
+            input.query,
+            input.proto,
+            input.tls_tier,
+            None,
         );
         return Some(conclude_deny_or_observe(is_observe, network_identity));
     }
@@ -456,8 +492,13 @@ fn conclude_visitor_challenge_or_observe(
         (false, true, GateLevel::Checkbox) => "challenge_checkbox",
         (false, true, _) => "challenge_silent",
     };
+    let status_u16 = if ctx.is_observe || input.is_navigation {
+        200
+    } else {
+        403
+    };
     let ip_text = input.client_ip.to_string();
-    let record_id = runtime.record_intercept_and_emit(
+    let record_id = runtime.record_intercept_with_http_context(
         config,
         InterceptEvent {
             timestamp_unix: ctx.now_unix,
@@ -471,6 +512,12 @@ fn conclude_visitor_challenge_or_observe(
             action: action_label,
             network: Some(&ctx.network_identity),
         },
+        Some(status_u16),
+        Some(input.headers),
+        input.query,
+        input.proto,
+        input.tls_tier,
+        None,
     );
 
     if ctx.is_observe {

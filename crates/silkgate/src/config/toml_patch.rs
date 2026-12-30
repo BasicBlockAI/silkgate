@@ -2,6 +2,7 @@
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
+use super::logging::LoggingPolicyPatch;
 use super::schema::{BotsConfig, RouteRule};
 use super::sites::SiteConfig;
 use super::store::AdminConfigPatch;
@@ -137,18 +138,7 @@ pub(super) fn apply_patch_to_document(document: &mut DocumentMut, patch: &AdminC
     }
 
     if let Some(logging) = &patch.logging {
-        with_section_table(document, "logging", |logging_table| {
-            set_table_item(
-                logging_table,
-                "event_log",
-                value(logging.event_log.as_str()),
-            );
-            set_table_item(
-                logging_table,
-                "max_file_size_mb",
-                value(i64::from(logging.max_file_size_mb)),
-            );
-        });
+        apply_logging_patch(document, logging);
     }
 
     if let Some(sites) = &patch.sites {
@@ -158,6 +148,81 @@ pub(super) fn apply_patch_to_document(document: &mut DocumentMut, patch: &AdminC
     if let Some(routes) = &patch.routes {
         apply_routes_patch(document, routes);
     }
+}
+
+fn apply_logging_patch(document: &mut DocumentMut, logging: &LoggingPolicyPatch) {
+    with_section_table(document, "logging", |logging_table| {
+        set_table_item(
+            logging_table,
+            "event_log",
+            value(logging.event_log.as_str()),
+        );
+        if let Some(scope) = logging.scope {
+            set_table_item(logging_table, "scope", value(scope.as_str()));
+        }
+        if let Some(detail) = logging.detail {
+            set_table_item(logging_table, "detail", value(detail.as_str()));
+        }
+        if let Some(file_raw) = &logging.file {
+            let trimmed = file_raw.trim();
+            if !trimmed.is_empty() {
+                set_table_item(logging_table, "file", value(trimmed));
+            }
+        }
+        set_table_item(
+            logging_table,
+            "max_file_size_mb",
+            value(i64::from(logging.max_file_size_mb)),
+        );
+        if let Some(max_files) = logging.max_files {
+            set_table_item(logging_table, "max_files", value(i64::from(max_files)));
+        }
+        if let Some(compress_rotated) = logging.compress_rotated {
+            set_table_item(logging_table, "compress_rotated", value(compress_rotated));
+        }
+        if let Some(exclude_health_checks) = logging.exclude_health_checks {
+            set_table_item(
+                logging_table,
+                "exclude_health_checks",
+                value(exclude_health_checks),
+            );
+        }
+        if let Some(exclude_static_assets) = logging.exclude_static_assets {
+            set_table_item(
+                logging_table,
+                "exclude_static_assets",
+                value(exclude_static_assets),
+            );
+        }
+        if let Some(redact_sensitive_query) = logging.redact_sensitive_query {
+            set_table_item(
+                logging_table,
+                "redact_sensitive_query",
+                value(redact_sensitive_query),
+            );
+        }
+        if let Some(propagate_request_id) = logging.propagate_request_id {
+            set_table_item(
+                logging_table,
+                "propagate_request_id",
+                value(propagate_request_id),
+            );
+        }
+        if let Some(exclude_paths) = &logging.exclude_paths {
+            let mut arr = Array::new();
+            for entry in exclude_paths {
+                let trimmed = entry.trim();
+                if !trimmed.is_empty() {
+                    arr.push(trimmed);
+                }
+            }
+            if arr.is_empty() {
+                logging_table.remove("exclude_paths");
+            } else {
+                set_table_item(logging_table, "exclude_paths", Item::Value(arr.into()));
+            }
+        }
+    });
 }
 
 fn apply_sites_patch(document: &mut DocumentMut, sites: &[SiteConfig]) {

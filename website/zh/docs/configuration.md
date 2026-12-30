@@ -182,7 +182,7 @@ level = "silent"
 ### `[admin]` · Web 控制台
 
 - `enabled = true`，后台和网站共用端口，入口是随机路径。`default_locale = "auto"` 跟随浏览器，也可选 `en` 或 `zh-CN`。
-- `credentials_file` 默认是主密钥旁的 `admin.cred`，记录账号信息，密码只存哈希。`telemetry_file` 默认是同目录的 `telemetry.json`，保存统计和近期记录。
+- `credentials_file` 默认是主密钥旁的 `admin.cred`，记录账号信息，密码只存哈希。`telemetry_file` 默认是同目录的 `telemetry.json`，自动保存累计统计、`24 小时`（按分钟）与 `7 天`（按小时）全站及分站点流量趋势和最近 200 条记录，重启或升级后曲线不会丢失。
 - `auth_token` 允许脚本管理整个后台。`metrics_token` 只允许读取统计和近期事件。两项默认都不填。需要时分别生成 24–256 个可打印的 ASCII 随机字符，不含空格。
 
 ### `[security]` · 观察模式、通行凭证和白名单
@@ -237,9 +237,24 @@ level = "silent"
 
 实验功能，初始为 `enabled = false`，`sensitivity = "balanced"`。灵敏度也可以选 `relaxed` 或 `strict`。如果每次新访客激增，后端都会变慢或报错，再考虑开启。
 
-### `[logging]` · 长期保存事件
+### `[logging]` · 请求审计日志与合规留存
 
-`event_log = "off"` 时仍能在控制台看近期记录。想写入容器日志就用 `stdout`，想按行保存 JSON 就用 `file`。默认 `file` 是 `./data/events.jsonl`。`max_file_size_mb = 10` 表示文件到 10 MiB 时轮换，保留一份 `.1` 备份，可设 1–100。
+`event_log = "off"` 时不写本地日志文件，控制台里的 `1 小时 / 6 小时 / 24 小时 / 7 天` 分时趋势图和最近 200 条**实时拦截流**照常可用。需要长期查历史记录或做全量访问留存时，设为 `"file"` 写入本地轮转文件（可在控制台「**实时日志 → 落盘请求审计**」按时段、域名、状态码检索并导出 CSV / JSONL），容器环境也可设为 `"stdout"`。
+
+| 字段 | 初始值和用途 |
+| --- | --- |
+| `event_log` | `"off"`。选 `"file"` 写入本地文件，选 `"stdout"` 输出到标准输出。 |
+| `scope` | `"security"` 记录触发验证、拦截与源站 `5xx` 的请求；`"blocked"` 只记拦截与 `5xx`；`"all"` 记录 100% 全部访问请求（含正常放行与 `ForwardAuth` 请求），适合合规留存与全链路排查。 |
+| `detail` | `"standard"` 记录客户端 IP、国家/ASN、域名、方法、路径、状态码、后端地址与状态码、总耗时与源站响应耗时、请求/响应字节数和 UA；`"minimal"` 仅保留核心状态与耗时；`"forensic"` 额外记录 `request_id`、URL 查询参数、`Referer`、协议/TLS 层级以及 12 位不可逆会话标签 `session_tag`（不暴露原始 Cookie 即可串联同一访客会话）。 |
+| `file` | `"./data/events.jsonl"`（权限 `0600`）。 |
+| `max_file_size_mb` | `10`（范围 `0`–`1024` MiB）。交给宿主机外部 `logrotate` 切割时可设为 `0`（切割后执行 `systemctl reload silkgate` 发送 `SIGHUP` 即可重开文件，不断连接）。 |
+| `max_files` | `5`（除当前文件外，保留 `1`–`30` 份历史轮转文件）。 |
+| `compress_rotated` | `true`，轮转后在后台自动压缩为 `.1.gz` … `.N.gz`。控制台检索和导出会自动合并读取 `.jsonl` 与 `.gz` 历史文件。 |
+| `redact_sensitive_query` | `true`，落盘前自动把 URL 参数中的 `token`、`key`、`secret`、`password`、`code`、`jwt`、`sig`、`auth` 替换为 `[REDACTED]`。 |
+| `propagate_request_id` | `false`。开启后自动复用可信代理传入的 `X-Request-Id`（无则生成新 ID），同时传给后端源站与客户端响应头，前后端日志可一一对应。 |
+| `exclude_health_checks` | `true`，正常放行时跳过 `/__silkgate/healthz` 与携带合法 `X-Silkgate-Bypass` 的监控拨测。 |
+| `exclude_static_assets` | `false`。在 `scope = "all"` 下开启后，可跳过正常返回 `200` 的静态资源（`.js`、`.css`、图片、字体）。 |
+| `exclude_paths` | `[]`。按路径模式跳过不想写入正常放行日志的地址，例如 `["/healthz", "/metrics", "/internal/*"]`。 |
 
 ### `[[routes]]` · 路由的可选项
 

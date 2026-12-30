@@ -21,7 +21,7 @@ pub use bot_feeds::{BUILTIN_OFFICIAL_BOT_FEEDS, RemoteBotFeedConfig};
 pub use challenge::ChallengePageConfig;
 pub use gearbox::GearboxConfig;
 pub use geoip::{AsnRuleMode, GeoIpConfig, GeoIpPolicyPatch};
-pub use logging::{EventLogMode, LoggingConfig, LoggingPolicyPatch};
+pub use logging::{EventLogMode, LogDetail, LogScope, LoggingConfig, LoggingPolicyPatch};
 pub use raw_toml::{REDACTED_TOML_SECRET, TomlValidationSummary};
 pub use schema::{
     AdminConfig, BotPolicyAction, BotsConfig, ConfigError, IpRuleMode, ProtectionMode,

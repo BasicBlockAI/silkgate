@@ -138,10 +138,18 @@ describe("Visual policy form", () => {
     const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
     const root = mount(context, PolicyEditorPanel, studio);
     const advanced = root.find("#advanced");
-    const [logging, sensitivity] = advanced.querySelectorAll("select");
+    const [logging, scopeSelect, detailSelect, sensitivity] = advanced.querySelectorAll("select");
     await act(() => {
       logging.value = "file";
       logging.emit("change");
+    });
+    await act(() => {
+      scopeSelect.value = "all";
+      scopeSelect.emit("change");
+    });
+    await act(() => {
+      detailSelect.value = "forensic";
+      detailSelect.emit("change");
     });
     await act(() => advanced.querySelectorAll(".switch").at(-1).click());
     assert.ok(!sensitivity.disabled);
@@ -151,7 +159,19 @@ describe("Visual policy form", () => {
     });
     await act(() => window.emit("keydown", { key: "s", metaKey: true }));
     assert.deepEqual(update.mock.calls[0].arguments[1], {
-      logging: { event_log: "file", max_file_size_mb: 10 },
+      logging: {
+        event_log: "file",
+        scope: "all",
+        detail: "forensic",
+        max_file_size_mb: 10,
+        max_files: 5,
+        compress_rotated: true,
+        exclude_health_checks: true,
+        exclude_static_assets: false,
+        redact_sensitive_query: true,
+        propagate_request_id: false,
+        exclude_paths: [],
+      },
       gearbox: { enabled: true, sensitivity: "strict" },
     });
   });

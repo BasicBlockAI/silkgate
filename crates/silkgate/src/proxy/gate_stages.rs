@@ -288,7 +288,7 @@ fn evaluate_api_shield_controls(
         runtime
             .metrics
             .record_asn_traffic(network_identity, AsnTrafficOutcome::Denied);
-        runtime.record_intercept_and_emit(
+        runtime.record_intercept_with_http_context(
             config,
             InterceptEvent {
                 timestamp_unix: now_unix,
@@ -306,6 +306,12 @@ fn evaluate_api_shield_controls(
                 },
                 network: Some(network_identity),
             },
+            Some(if is_observe { 200 } else { 403 }),
+            Some(input.headers),
+            input.query,
+            input.proto,
+            input.tls_tier,
+            Some(session_id),
         );
         return Some(if is_observe {
             GateDecision::Forward(ForwardDecision {
@@ -331,7 +337,7 @@ fn evaluate_api_shield_controls(
         runtime
             .metrics
             .record_asn_traffic(network_identity, AsnTrafficOutcome::Denied);
-        runtime.record_intercept_and_emit(
+        runtime.record_intercept_with_http_context(
             config,
             InterceptEvent {
                 timestamp_unix: now_unix,
@@ -349,6 +355,12 @@ fn evaluate_api_shield_controls(
                 },
                 network: Some(network_identity),
             },
+            Some(if is_observe { 200 } else { 429 }),
+            Some(input.headers),
+            input.query,
+            input.proto,
+            input.tls_tier,
+            Some(session_id),
         );
         return Some(if is_observe {
             GateDecision::Forward(ForwardDecision {
@@ -420,31 +432,19 @@ pub(super) async fn evaluate_crawler_stage(
                     }))
                 }
                 BotAction::Deny => {
-                    let ip_text = input.client_ip.to_string();
-                    runtime
-                        .metrics
-                        .record_asn_traffic(network_identity, AsnTrafficOutcome::Denied);
-                    runtime.record_intercept_and_emit(
+                    record_crawler_denial(
+                        runtime,
                         config,
-                        InterceptEvent {
-                            timestamp_unix: now_unix,
-                            client_ip: &ip_text,
-                            host: input.request_host.unwrap_or(""),
-                            method: input.method.as_str(),
-                            path: input.path,
-                            user_agent,
-                            category: kind.as_str(),
-                            reason: if verified {
-                                "verified_bot_policy_deny"
-                            } else {
-                                "fcrdns_or_cidr_failed"
-                            },
-                            action: if is_observe {
-                                "observe_deny_403"
-                            } else {
-                                "deny_403"
-                            },
-                            network: Some(network_identity),
+                        input,
+                        user_agent,
+                        network_identity,
+                        now_unix,
+                        is_observe,
+                        kind.as_str(),
+                        if verified {
+                            "verified_bot_policy_deny"
+                        } else {
+                            "fcrdns_or_cidr_failed"
                         },
                     );
                     Ok(conclude_deny_or_observe(
@@ -475,28 +475,16 @@ pub(super) async fn evaluate_crawler_stage(
                     }))
                 }
                 BotAction::Deny => {
-                    let ip_text = input.client_ip.to_string();
-                    runtime
-                        .metrics
-                        .record_asn_traffic(network_identity, AsnTrafficOutcome::Denied);
-                    runtime.record_intercept_and_emit(
+                    record_crawler_denial(
+                        runtime,
                         config,
-                        InterceptEvent {
-                            timestamp_unix: now_unix,
-                            client_ip: &ip_text,
-                            host: input.request_host.unwrap_or(""),
-                            method: input.method.as_str(),
-                            path: input.path,
-                            user_agent,
-                            category: kind.as_str(),
-                            reason: "bot_category_policy",
-                            action: if is_observe {
-                                "observe_deny_403"
-                            } else {
-                                "deny_403"
-                            },
-                            network: Some(network_identity),
-                        },
+                        input,
+                        user_agent,
+                        network_identity,
+                        now_unix,
+                        is_observe,
+                        kind.as_str(),
+                        "bot_category_policy",
                     );
                     Ok(conclude_deny_or_observe(
                         is_observe,
@@ -508,4 +496,50 @@ pub(super) async fn evaluate_crawler_stage(
         }
         InitialBotClassification::RegularVisitor => Err(None),
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Shared crawler-denial helper consolidating verified and immediate bot block telemetry"
+)]
+fn record_crawler_denial(
+    runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
+    input: &GateEvalInput<'_>,
+    user_agent: &str,
+    network_identity: &IpNetworkIdentity,
+    now_unix: u64,
+    is_observe: bool,
+    category: &'static str,
+    reason: &'static str,
+) {
+    let ip_text = input.client_ip.to_string();
+    runtime
+        .metrics
+        .record_asn_traffic(network_identity, AsnTrafficOutcome::Denied);
+    runtime.record_intercept_with_http_context(
+        config,
+        InterceptEvent {
+            timestamp_unix: now_unix,
+            client_ip: &ip_text,
+            host: input.request_host.unwrap_or(""),
+            method: input.method.as_str(),
+            path: input.path,
+            user_agent,
+            category,
+            reason,
+            action: if is_observe {
+                "observe_deny_403"
+            } else {
+                "deny_403"
+            },
+            network: Some(network_identity),
+        },
+        Some(if is_observe { 200 } else { 403 }),
+        Some(input.headers),
+        input.query,
+        input.proto,
+        input.tls_tier,
+        None,
+    );
 }

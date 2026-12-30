@@ -6,6 +6,7 @@ import { ActivityList } from "./ActivityList";
 import { HelpTip, Icon, type IconName } from "./Controls";
 import type { GeoIpDownloadProps } from "./GeoIpDownloadButton";
 import { Intelligence } from "./Intelligence";
+import { TrafficTrendsCard, type TrendWindowSelection } from "./TrafficTrendsCard";
 
 export interface OverviewProps extends GeoIpDownloadProps {
   metrics: MetricsSnapshot;
@@ -15,6 +16,7 @@ export interface OverviewProps extends GeoIpDownloadProps {
   onSetAsnRule: (asn: number, mode: AsnRuleMode) => Promise<boolean>;
   onOpenPolicies: () => void;
   onOpenIntercepts: () => void;
+  onInspectTrendWindow?: (selection: TrendWindowSelection) => void;
 }
 
 const categoryIcons = ["globe", "link", "sparkle", "code", "layers", "ban"] as const;
@@ -188,10 +190,16 @@ function CrawlerMatrix({ metrics, config, messages, onOpenPolicies }: OverviewPr
 }
 
 export function OverviewPanel(props: OverviewProps) {
-  const { messages, events, onOpenIntercepts } = props;
+  const { messages, metrics, config, events, onOpenIntercepts, onInspectTrendWindow } = props;
   return (
     <div class="stack">
       <HealthStrip {...props} />
+      <TrafficTrendsCard
+        metrics={metrics}
+        config={config}
+        messages={messages}
+        onInspectWindow={onInspectTrendWindow}
+      />
       <div class="insights">
         <CrawlerMatrix {...props} />
         <Intelligence {...props} />

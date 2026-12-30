@@ -182,7 +182,7 @@ You can add, edit or remove `[[sites]]` entries and the default `[server].target
 ### `[admin]` · Web Console
 
 - `enabled = true` makes the console available under the secret path on the site port. `default_locale = "auto"` follows the browser. You can choose `en` or `zh-CN`.
-- `credentials_file` and `telemetry_file` default to `admin.cred` and `telemetry.json` beside the master key. They store the login details (password hash only) and recent activity, respectively.
+- `credentials_file` and `telemetry_file` default to `admin.cred` and `telemetry.json` beside the master key. `admin.cred` stores the login details (password hash only). `telemetry_file` saves cumulative totals, `24h` (`1m`) and `7d` (`1h`) global and per-site traffic trend bars, and the latest 200 events across restarts and upgrades.
 - `auth_token` gives scripts full admin access. `metrics_token` only reads metrics and recent events. Both are unset. Use separate random values, 24–256 printable ASCII characters without spaces.
 
 ### `[security]` · Observe, browser passes and exceptions
@@ -237,9 +237,24 @@ Optional `[[bots.remote_feeds]]` entries start empty. Each needs a `name` and `u
 
 This experimental feature starts with `enabled = false` and `sensitivity = "balanced"`. Other choices are `relaxed` and `strict`. Consider enabling it if new visitor spikes repeatedly coincide with slow responses or server errors.
 
-### `[logging]` · Keeping an event history
+### `[logging]` · Request audit logs and compliance retention
 
-`event_log = "off"` leaves the console's recent activity available. Use `stdout` for container logs or `file` for one JSON event per line. The default `file` is `./data/events.jsonl`. At `max_file_size_mb = 10` (10 MiB, configurable from 1 to 100), the service keeps the previous file as `.1`.
+`event_log = "off"` keeps disk writes at zero while leaving **Overview** trend charts (`1h / 6h / 24h / 7d`) and the latest 200 events in **Live Inspector** active. Set `event_log = "file"` to write rotating JSONL logs on disk (browseable and exportable as CSV or JSONL under **Live Inspector → Disk audit logs**), or `"stdout"` for container log collectors.
+
+| Key | Default and purpose |
+| --- | --- |
+| `event_log` | `"off"`. Choose `"file"` for local rotating files or `"stdout"` for standard output. |
+| `scope` | `"security"` logs challenges, blocks and origin `5xx` errors. Use `"blocked"` for blocks and `5xx` only, or `"all"` to record 100% of requests (including passed human, exempt and `ForwardAuth` traffic) for compliance or troubleshooting. |
+| `detail` | `"standard"` records client IP, country/ASN, domain, method, path, status, upstream target/status, total and origin latency, bytes in/out and user agent. `"minimal"` omits user agent, network and byte fields; `"forensic"` adds `request_id`, URL query, `Referer`, HTTP/TLS tier and a keyed 12-character `session_tag` (correlating a session without exposing raw cookies). |
+| `file` | `"./data/events.jsonl"` (`0600` permissions). |
+| `max_file_size_mb` | `10` (range `0`–`1024` MiB). Set `0` when external `logrotate` manages rotation (`systemctl reload silkgate` or `SIGHUP` reopens the file without dropping connections). |
+| `max_files` | `5` (range `1`–`30` rotated backup files kept beside the active `.jsonl` file). |
+| `compress_rotated` | `true` compresses rotated backups to `.1.gz` … `.N.gz` in the background. The Web Console searches both active `.jsonl` and `.gz` backups directly. |
+| `redact_sensitive_query` | `true` masks sensitive query values (`token`, `key`, `secret`, `password`, `code`, `jwt`, `sig`, `auth`) as `[REDACTED]` before writing. |
+| `propagate_request_id` | `false`. Turn on to forward trusted incoming `X-Request-Id` headers (or generate a fresh one) to your backend and response headers so gateway and app logs match 1:1. |
+| `exclude_health_checks` | `true` skips `/__silkgate/healthz` and valid `X-Silkgate-Bypass` probes on normal passes. |
+| `exclude_static_assets` | `false`. Turn on with `scope = "all"` to skip normal `200` passes on static files (`.js`, `.css`, images, fonts). |
+| `exclude_paths` | `[]`. Optional path patterns (such as `["/healthz", "/metrics", "/internal/*"]`) omitted from normal pass logs. |
 
 ### `[[routes]]` · Optional controls
 

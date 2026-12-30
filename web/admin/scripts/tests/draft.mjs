@@ -33,18 +33,49 @@ describe("Visual policy changes", () => {
     assert.deepEqual(editAdvanced(configured, { bypassTokenMode: "clear" }), { bypass_token: "" });
   });
 
-  it("diffs event stream settings without writing the server's file path", () => {
-    assert.deepEqual(draft.advanced.logging, { event_log: "off", max_file_size_mb: 10 });
-    const logging = { event_log: "file", max_file_size_mb: 10 };
+  it("diffs event stream and compliance audit log settings without writing the server's file path", () => {
+    const baseLogging = {
+      event_log: "off",
+      scope: "security",
+      detail: "standard",
+      max_file_size_mb: 10,
+      max_files: 5,
+      compress_rotated: true,
+      exclude_health_checks: true,
+      exclude_static_assets: false,
+      redact_sensitive_query: true,
+      propagate_request_id: false,
+      exclude_paths: [],
+    };
+    assert.deepEqual(draft.advanced.logging, baseLogging);
+    const logging = { ...baseLogging, event_log: "file", scope: "all", detail: "forensic" };
     const local = { ...config, logging: { ...logging, file: "custom.jsonl" } };
     assert.deepEqual(editAdvanced(config, { logging }), { logging });
     assert.deepEqual(editAdvanced(local, { logging }), {});
-    for (const change of [{ event_log: "stdout" }, { event_log: "off" }, { max_file_size_mb: 1 }, { max_file_size_mb: 100 }]) {
+    for (const change of [
+      { event_log: "stdout" },
+      { event_log: "off" },
+      { max_file_size_mb: 0 },
+      { max_file_size_mb: 1024 },
+      { max_files: 15 },
+      { compress_rotated: false },
+      { propagate_request_id: true },
+    ]) {
       const edited = { ...logging, ...change };
       assert.deepEqual(editAdvanced(local, { logging: edited }), { logging: edited });
     }
-    for (const max_file_size_mb of [0, 101, 1.5, NaN]) {
+    assert.deepEqual(
+      editAdvanced(local, { loggingExcludePathsInput: " /healthz, /internal/* , /healthz " }),
+      { logging: { ...logging, exclude_paths: ["/healthz", "/internal/*"] } },
+    );
+    for (const max_file_size_mb of [-1, 1025, 1.5, NaN]) {
       assert.equal(editAdvanced(local, { logging: { ...logging, max_file_size_mb } }), null);
+    }
+    for (const max_files of [0, 31, 2.5, NaN]) {
+      assert.equal(editAdvanced(local, { logging: { ...logging, max_files } }), null);
+    }
+    for (const loggingExcludePathsInput of ["relative/path", "/*/middle"]) {
+      assert.equal(editAdvanced(local, { loggingExcludePathsInput }), null);
     }
   });
 

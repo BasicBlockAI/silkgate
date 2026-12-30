@@ -11,6 +11,7 @@ use super::metrics::{
     MAX_TRACKED_ASNS, MAX_TRACKED_ROUTES, MetricsSnapshot, RouteAtomicStats, current_unix_sec,
     truncate_str,
 };
+use super::metrics_trends::TrendsSnapshot;
 
 /// Schema version for [`PersistedTelemetry`].
 pub const PERSISTED_TELEMETRY_VERSION: u32 = 1;
@@ -112,6 +113,9 @@ pub struct PersistedTelemetry {
     /// Bounded recent intercept log ordered oldest-to-newest (`<= 200` entries, preserving real client IPs).
     #[serde(default)]
     pub intercepts: Vec<InterceptRecord>,
+    /// Bounded trailing `24h` (`1m`) and `7d` (`1h`) global and per-site traffic trend rings.
+    #[serde(default, skip_serializing_if = "TrendsSnapshot::is_empty")]
+    pub trends: TrendsSnapshot,
 }
 
 const fn default_version() -> u32 {
@@ -146,6 +150,7 @@ impl GatewayMetrics {
         mix(self.session_rate_limited_total.load(Ordering::Relaxed));
         mix(self.upstream_errors_total.load(Ordering::Relaxed));
         mix(self.next_intercept_id.load(Ordering::Relaxed));
+        mix(self.trends.activity_sequence());
 
         for bucket in [
             self.verified_seo.load(),
@@ -235,6 +240,7 @@ impl GatewayMetrics {
             asns,
             next_intercept_id: self.next_intercept_id.load(Ordering::Relaxed),
             intercepts,
+            trends: self.trends.snapshot_at(current_unix_sec()),
         }
     }
 
@@ -355,6 +361,7 @@ impl GatewayMetrics {
             .max(max_seen_id.saturating_add(1))
             .max(1);
         self.next_intercept_id.store(next_id, Ordering::Relaxed);
+        self.trends.restore_at(&saved.trends, current_unix_sec());
     }
 
     /// Manually resets all cumulative counters, crawler breakdowns, route/ASN tables, and the
@@ -388,6 +395,7 @@ impl GatewayMetrics {
             asns: Vec::new(),
             next_intercept_id: 1,
             intercepts: Vec::new(),
+            trends: TrendsSnapshot::default(),
         });
         self.diagnostics.reset();
         self.persist_generation.fetch_add(1, Ordering::Relaxed);

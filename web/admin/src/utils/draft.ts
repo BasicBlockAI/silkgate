@@ -11,9 +11,12 @@ import {
   canonicalizeRouteHostScope,
   createAdvancedPolicyDraft,
   isValidBypassToken,
+  isValidLogMaxFiles,
   isValidLogSize,
+  normalizeLoggingPatch,
   normalizeSiteRule,
   parseAsnCsvInput,
+  parseLogExcludePathsInput,
   splitIpCsvInput,
 } from "./policy-helpers";
 import {
@@ -63,8 +66,17 @@ function toPatch(
 ): AdminConfigPatch | null {
   const escalate = parseAsnCsvInput(advanced.escalateAsnsInput);
   const deny = parseAsnCsvInput(advanced.denyAsnsInput);
-  const { event_log, max_file_size_mb } = advanced.logging;
-  if (!escalate || !deny || !isValidLogSize(max_file_size_mb)) return null;
+  const normalizedLogging = normalizeLoggingPatch(advanced.logging);
+  const excludePaths = parseLogExcludePathsInput(advanced.loggingExcludePathsInput ?? "");
+  if (
+    !escalate ||
+    !deny ||
+    !excludePaths ||
+    !isValidLogSize(normalizedLogging.max_file_size_mb) ||
+    !isValidLogMaxFiles(normalizedLogging.max_files)
+  ) {
+    return null;
+  }
 
   let bypassToken: string | undefined;
   if (advanced.bypassTokenMode === "set") {
@@ -78,7 +90,10 @@ function toPatch(
     ...(bypassToken !== undefined && { bypass_token: bypassToken }),
     upstream_target: (upstreamTarget ?? config.upstream_target ?? "").trim(),
     sites: (sites ?? config.sites ?? []).map(normalizeSiteRule),
-    logging: { event_log, max_file_size_mb },
+    logging: {
+      ...normalizedLogging,
+      exclude_paths: excludePaths,
+    },
     protection_mode: mode,
     expose_identity_headers: advanced.exposeIdentityHeaders,
     cookie_ttl_secs: advanced.cookieTtl,

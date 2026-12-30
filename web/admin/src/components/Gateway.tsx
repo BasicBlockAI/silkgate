@@ -7,11 +7,13 @@ import { ChangePasswordDialog } from "./ChangePasswordDialog";
 import { Icon, Mark } from "./Controls";
 import { DiagnosticsBanner } from "./DiagnosticsBanner";
 import { GatewayErrorDetail } from "./GatewayErrorDetail";
+import { AuditLogsPanel } from "./AuditLogsPanel";
 import { InterceptsPanel } from "./InterceptsPanel";
 import { OverviewPanel } from "./OverviewPanel";
 import { PolicyEditorPanel } from "./PolicyEditorPanel";
 import { DEFAULT_USERNAME } from "./SignIn";
 import { Tabs, TabPanel } from "./Tabs";
+import type { TrendWindowSelection } from "./TrafficTrendsCard";
 
 interface GatewayProps extends Connection {
   messages: AdminLocaleMessages;
@@ -20,6 +22,7 @@ interface GatewayProps extends Connection {
 }
 
 type Workspace = "overview" | "intercepts" | "policies";
+type LogsViewMode = "live" | "audit";
 const clock = new Intl.DateTimeFormat("en-GB", { timeStyle: "medium" });
 
 export function Gateway(props: GatewayProps) {
@@ -44,9 +47,12 @@ export function Gateway(props: GatewayProps) {
     notify,
   } = useGateway(props, dirty, changingPassword);
   const [active, setActive] = useState<Workspace>("overview");
+  const [logsMode, setLogsMode] = useState<LogsViewMode>("live");
+  const [auditWindow, setAuditWindow] = useState<TrendWindowSelection | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [crawlerJump, setCrawlerJump] = useState(0);
   const [tomlJump, setTomlJump] = useState(0);
+  const [loggingJump, setLoggingJump] = useState(0);
   const username = session.username || DEFAULT_USERNAME;
   const observe = config?.security.protection_mode === "observe";
   const gear = telemetry?.metrics.gearbox;
@@ -297,25 +303,83 @@ export function Gateway(props: GatewayProps) {
                     setCrawlerJump((value) => value + 1);
                     open("policies");
                   }}
-                  onOpenIntercepts={() => open("intercepts")}
+                  onOpenIntercepts={() => {
+                    setLogsMode("live");
+                    open("intercepts");
+                  }}
+                  onInspectTrendWindow={(selection) => {
+                    setAuditWindow(selection);
+                    setLogsMode("audit");
+                    open("intercepts");
+                  }}
                 />
               )}
               {active === "intercepts" && (
-                <InterceptsPanel
-                  {...{ messages, config, busy }}
-                  items={telemetry.events}
-                  onAllowlist={(path, host) =>
-                    quickChange(() => adminApi.allowlistPath(token, path, host), "pathAllowlisted")
-                  }
-                  onSetIpRule={(ip, mode) =>
-                    quickChange(() => adminApi.setIpRule(token, ip, mode), "ipRuleUpdated")
-                  }
-                />
+                <div class="stack">
+                  <div class="between logs-mode-bar">
+                    <div class="seg-group" role="group" aria-label={nav.liveIntercepts}>
+                      <button
+                        type="button"
+                        class="seg-btn"
+                        aria-pressed={logsMode === "live"}
+                        onClick={() => setLogsMode("live")}
+                      >
+                        <Icon name="pulse" size={15} />
+                        {messages.auditLogs.tabLive}
+                      </button>
+                      <button
+                        type="button"
+                        class="seg-btn"
+                        aria-pressed={logsMode === "audit"}
+                        onClick={() => setLogsMode("audit")}
+                      >
+                        <Icon name="file" size={15} />
+                        {messages.auditLogs.tabAudit}
+                      </button>
+                    </div>
+                  </div>
+                  {logsMode === "live" ? (
+                    <InterceptsPanel
+                      {...{ messages, config, busy }}
+                      items={telemetry.events}
+                      onAllowlist={(path, host) =>
+                        quickChange(() => adminApi.allowlistPath(token, path, host), "pathAllowlisted")
+                      }
+                      onSetIpRule={(ip, mode) =>
+                        quickChange(() => adminApi.setIpRule(token, ip, mode), "ipRuleUpdated")
+                      }
+                    />
+                  ) : (
+                    <AuditLogsPanel
+                      token={token}
+                      config={config}
+                      messages={messages}
+                      initialWindow={auditWindow}
+                      onClearWindow={() => setAuditWindow(null)}
+                      onConfigureLogging={() => {
+                        setLoggingJump((value) => value + 1);
+                        open("policies");
+                      }}
+                      expired={expired}
+                    />
+                  )}
+                </div>
               )}
               <div hidden={active !== "policies"}>
                 <PolicyEditorPanel
                   droppedEvents={telemetry.metrics.event_logs_dropped_total}
-                  {...{ messages, config, token, write, busy, expired, setDirty, crawlerJump, tomlJump }}
+                  {...{
+                    messages,
+                    config,
+                    token,
+                    write,
+                    busy,
+                    expired,
+                    setDirty,
+                    crawlerJump,
+                    tomlJump,
+                    loggingJump,
+                  }}
                   active={active === "policies" && !changingPassword}
                 />
               </div>

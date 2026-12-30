@@ -8,6 +8,7 @@ use silkgate_proto::BotAction;
 
 use super::asn::{AsnTelemetryItem, AsnTrafficOutcome, IpNetworkIdentity};
 use super::gearbox::GearboxTelemetrySnapshot;
+use super::metrics_trends::TrendsSnapshot;
 
 /// Single intercepted, challenged, or blocked request entry displayed in the Admin UI & `silkgate top`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +167,9 @@ pub struct MetricsSnapshot {
     /// Experimental opt-in Origin-Aware Auto-Gearbox live state.
     #[serde(default)]
     pub gearbox: GearboxTelemetrySnapshot,
+    /// Trailing 24-hour (`1m`) and 7-day (`1h`) global and per-site traffic trend buckets.
+    #[serde(default)]
+    pub trends: TrendsSnapshot,
 }
 
 #[derive(Debug, Default)]

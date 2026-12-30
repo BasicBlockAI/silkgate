@@ -66,6 +66,28 @@ export interface AsnTelemetryItem {
   readonly denied: number;
 }
 
+export interface TrendBucketPoint {
+  readonly ts: number;
+  readonly passed?: number;
+  readonly challenged?: number;
+  readonly blocked?: number;
+  readonly upstream_errors?: number;
+  readonly top_target?: string | null;
+  readonly top_source?: string | null;
+}
+
+export interface SiteTrendSeriesView {
+  readonly minutes_24h?: readonly TrendBucketPoint[];
+  readonly hours_7d?: readonly TrendBucketPoint[];
+}
+
+export interface TrendsSnapshot {
+  readonly now_unix: number;
+  readonly minutes_24h?: readonly TrendBucketPoint[];
+  readonly hours_7d?: readonly TrendBucketPoint[];
+  readonly sites?: Readonly<Record<string, SiteTrendSeriesView>>;
+}
+
 export interface MetricsSnapshot {
   readonly event_logs_dropped_total?: number;
   readonly cumulative_since_unix?: number;
@@ -94,6 +116,7 @@ export interface MetricsSnapshot {
   readonly top_routes: readonly RouteTelemetryItem[];
   readonly top_asns: readonly AsnTelemetryItem[];
   readonly gearbox: GearboxTelemetrySnapshot;
+  readonly trends?: TrendsSnapshot;
 }
 
 export interface SiteRule {
@@ -182,21 +205,98 @@ export interface TopologyDiagnosticsView {
 }
 
 export type EventLogMode = "off" | "file" | "stdout";
+export type LogScope = "blocked" | "security" | "all";
+export type LogDetail = "minimal" | "standard" | "forensic";
 
 export interface LoggingPolicyPatch {
   readonly event_log: EventLogMode;
+  readonly scope?: LogScope;
+  readonly detail?: LogDetail;
   readonly max_file_size_mb: number;
+  readonly max_files?: number;
+  readonly compress_rotated?: boolean;
+  readonly exclude_health_checks?: boolean;
+  readonly exclude_static_assets?: boolean;
+  readonly redact_sensitive_query?: boolean;
+  readonly propagate_request_id?: boolean;
+  readonly exclude_paths?: readonly string[];
 }
 
 export interface LoggingView extends LoggingPolicyPatch {
   readonly file: string;
 }
 
-export const DEFAULT_LOGGING: LoggingView = {
+export const DEFAULT_LOGGING: Required<LoggingView> = {
   event_log: "off",
+  scope: "security",
+  detail: "standard",
   file: "./data/events.jsonl",
   max_file_size_mb: 10,
+  max_files: 5,
+  compress_rotated: true,
+  exclude_health_checks: true,
+  exclude_static_assets: false,
+  redact_sensitive_query: true,
+  propagate_request_id: false,
+  exclude_paths: [],
 };
+
+export type AuditLogActionFilter = "all" | "passed" | "challenged" | "blocked" | "error";
+
+export interface AuditLogQueryParams {
+  readonly from?: number;
+  readonly to?: number;
+  readonly host?: string;
+  readonly action?: AuditLogActionFilter;
+  readonly status?: string;
+  readonly q?: string;
+  readonly limit?: number;
+}
+
+export interface AuditLogRow {
+  readonly ts: number;
+  readonly kind: string;
+  readonly id?: number | null;
+  readonly request_id?: string;
+  readonly ip: string;
+  readonly country?: string;
+  readonly asn?: number | null;
+  readonly as_org?: string;
+  readonly datacenter?: boolean;
+  readonly host?: string;
+  readonly method?: string;
+  readonly path?: string;
+  readonly query?: string;
+  readonly status?: number | null;
+  readonly upstream_status?: number | null;
+  readonly upstream_target?: string;
+  readonly action: string;
+  readonly category?: string;
+  readonly reason?: string;
+  readonly verify_detail?: string | null;
+  readonly duration_ms?: number | null;
+  readonly upstream_ms?: number | null;
+  readonly bytes_in?: number | null;
+  readonly bytes_out?: number | null;
+  readonly ua?: string;
+  readonly referer?: string;
+  readonly proto?: string;
+  readonly tls_tier?: string;
+  readonly session_tag?: string;
+}
+
+export interface AuditLogQueryResponse {
+  readonly enabled: boolean;
+  readonly event_log: EventLogMode;
+  readonly scope: LogScope;
+  readonly detail: LogDetail;
+  readonly file_path: string;
+  readonly files_count: number;
+  readonly total_disk_bytes: number;
+  readonly max_disk_bytes: number;
+  readonly truncated: boolean;
+  readonly items: readonly AuditLogRow[];
+}
 
 export interface AdminConfigResponse {
   readonly config_revision?: number;

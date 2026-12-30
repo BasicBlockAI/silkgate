@@ -44,6 +44,7 @@ fn collect_all_schema_keys() -> TestResult<BTreeSet<String>> {
         url: String::from("https://partner.example.com/ips.json"),
         target: RemoteFeedTarget::VerifiedBots,
     }];
+    sample.logging.exclude_paths = vec![String::from("/healthz")];
     sample.sites = vec![SiteConfig {
         host: String::from("chat.example.com"),
         target: String::from("http://127.0.0.1:8000"),

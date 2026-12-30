@@ -30,6 +30,8 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
 
 ## 3. Compiled Rust & Native Crate Inventory
 
+- **`adler2` 2.0.1** (`0BSD OR MIT OR Apache-2.0`) — <https://github.com/oyvindln/adler2>
+  - Copyright (c) 2016 Jonas Schievink, Oyvind Ln
 - **`aead` 0.5.2** (`MIT OR Apache-2.0`) — <https://github.com/RustCrypto/traits>
   - Copyright (c) 2019 The RustCrypto Project Developers
   - Copyright (c) 2019 MobileCoin, LLC
@@ -73,6 +75,8 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
   - Copyright (c) 2020-2025 The RustCrypto Project Developers
 - **`cpufeatures` 0.3.2** (`MIT OR Apache-2.0`) — <https://github.com/RustCrypto/utils>
   - Copyright (c) 2020-2026 The RustCrypto Project Developers
+- **`crc32fast` 1.5.6** (`MIT OR Apache-2.0`) — <https://github.com/srijs/rust-crc32fast>
+  - Copyright (c) 2018 Sam Rijs, Alex Crichton
 - **`critical-section` 1.2.0** (`MIT OR Apache-2.0`) — <https://github.com/rust-embedded/critical-section>
   - Copyright (c) 2022 The critical-section authors
 - **`crossbeam-channel` 0.5.17** (`MIT OR Apache-2.0`) — <https://github.com/crossbeam-rs/crossbeam>
@@ -105,6 +109,8 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
   - Copyright (c) 2016--2023
 - **`errno` 0.3.15** (`MIT OR Apache-2.0`) — <https://github.com/lambda-fairy/rust-errno>
   - Copyright (c) 2014 Chris Wong
+- **`flate2` 1.2.0** (`MIT OR Apache-2.0`) — <https://github.com/rust-lang/flate2-rs>
+  - Copyright (c) 2014 Alex Crichton, Josh Triplett
 - **`fnv` 1.0.7** (`Apache-2.0 / MIT`) — <https://github.com/servo/rust-fnv>
   - Copyright (c) 2017 Contributors
 - **`form_urlencoded` 1.2.3** (`MIT OR Apache-2.0`) — <https://github.com/servo/rust-url>
@@ -226,6 +232,8 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
   - Copyright (c) 2015 Andrew Gallant
 - **`mimalloc` 0.1.52** (`MIT`) — <https://github.com/purpleprotocol/mimalloc_rust>
   - Copyright 2019 Octavian Oncescu
+- **`miniz_oxide` 0.9.1** (`MIT OR Zlib OR Apache-2.0`) — <https://github.com/Frommi/miniz_oxide>
+  - Copyright (c) 2017-2024oyvindln, Frommi, Rich Geldreich
 - **`mio` 1.2.5** (`MIT`) — <https://github.com/tokio-rs/mio>
   - Copyright (c) 2014 Carl Lerche and other MIO contributors
 - **`moka` 0.12.16** (`(MIT OR Apache-2.0) AND Apache-2.0`) — <https://github.com/moka-rs/moka>
@@ -313,6 +321,8 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
   - Copyright (c) 2006-2009 Graydon Hoare
 - **`signal-hook-registry` 1.4.9** (`MIT OR Apache-2.0`) — <https://github.com/vorner/signal-hook>
   - Copyright (c) 2017 tokio-jsonrpc developers
+- **`simd-adler32` 0.3.10** (`MIT`) — <https://github.com/mcountryman/simd-adler32>
+  - Copyright (c) 2020 Marvin Countryman
 - **`slab` 0.4.12** (`MIT`) — <https://github.com/tokio-rs/slab>
   - Copyright (c) 2019 Carl Lerche
 - **`smallvec` 1.16.6** (`MIT OR Apache-2.0`) — <https://github.com/smallvec/smallvec>

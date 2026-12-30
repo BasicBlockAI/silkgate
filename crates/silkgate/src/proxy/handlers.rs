@@ -1,7 +1,6 @@
 //! Core HTTP request pipeline, shared data-plane runtime, cookie attachment, and origin dispatch.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
 use hyper::body::Incoming;
@@ -20,10 +19,11 @@ use super::forward_auth::{
     ChallengeRenderContext, forbidden_response, handle_internal_endpoint,
     render_challenge_html_response,
 };
-use super::gate_eval::{
-    ForwardDecision, GateDecision, GateEvalInput, UnverifiedStaticMimeGuard, evaluate_gate_policy,
-    evaluate_unverified_static_mime_leak,
+use super::forward_origin::{
+    ForwardTransportMeta, forward_verified_request, resolve_http_proto_label,
+    resolve_or_mint_request_id, resolve_tls_tier_label,
 };
+use super::gate_eval::{GateDecision, GateEvalInput, evaluate_gate_policy};
 use super::geoip::GeoIpResolver;
 use super::reverse_proxy::{ProxyBody, UpstreamClient};
 use super::rfc9110::has_smuggling_framing_anomaly;
@@ -34,9 +34,8 @@ use super::trusted_ip::{
 };
 use crate::admin::credentials::AdminCredentialManager;
 use crate::admin::telemetry_store::TelemetrySnapshotStore;
-use crate::config::{ConfigStore, EventLogMode, MasterSecret, SilkGateConfig};
+use crate::config::{ConfigStore, EventLogMode, LogDetail, MasterSecret, SilkGateConfig};
 use crate::core::api_shield::{DynamicApiShield, SessionRouteRateLimiter};
-use crate::core::bots::is_dynamic_mime_for_static_asset;
 use crate::core::challenge::{ChallengeEngine, SubnetRateLimiter};
 use crate::core::cookie::{
     CanonicalSubnet, ProtocolProfileHash, VerifiedCookieCache, mint_tiered_pass_cookie,
@@ -123,10 +122,58 @@ impl ProxyRuntime {
         config: &SilkGateConfig,
         event: InterceptEvent<'_>,
     ) -> u64 {
+        self.record_intercept_with_http_context(config, event, None, None, None, "", "", None)
+    }
+
+    /// Records an intercept and emits a `JSONL` event enriched with HTTP status and `forensic` fields.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Private proxy-layer intercept emitter carrying optional HTTP transport fields without heap wrapper"
+    )]
+    pub(crate) fn record_intercept_with_http_context(
+        &self,
+        config: &SilkGateConfig,
+        event: InterceptEvent<'_>,
+        status: Option<u16>,
+        headers: Option<&HeaderMap>,
+        query: Option<&str>,
+        proto: &str,
+        tls_tier: &str,
+        session_id: Option<u64>,
+    ) -> u64 {
         let record_id = self.metrics.record_intercept(event);
         if config.logging.event_log != EventLogMode::Off {
-            self.event_log
-                .emit_intercept(&config.logging, record_id, &event, &self.metrics);
+            let is_forensic = config.logging.detail == LogDetail::Forensic;
+            let req_id = headers
+                .map(|hdrs| resolve_or_mint_request_id(hdrs, false, is_forensic))
+                .unwrap_or_default();
+            let referer = if is_forensic {
+                headers
+                    .and_then(|hdrs| header_str(hdrs, header::REFERER.as_str()))
+                    .unwrap_or("")
+            } else {
+                ""
+            };
+            let tag_buf;
+            let session_tag = if is_forensic && let Some(sid) = session_id {
+                tag_buf = super::audit_format::compute_session_tag(&self.master_secret, sid);
+                std::str::from_utf8(&tag_buf).ok()
+            } else {
+                None
+            };
+            self.event_log.emit_intercept_detailed(
+                &config.logging,
+                record_id,
+                &event,
+                status,
+                &req_id,
+                query,
+                referer,
+                proto,
+                tls_tier,
+                session_tag,
+                &self.metrics,
+            );
         }
         record_id
     }
@@ -255,6 +302,14 @@ pub async fn handle_proxy_request(
         return Ok(dispatch_same_port_admin(&runtime, admin_match, client, request).await);
     }
 
+    let proto_label = resolve_http_proto_label(
+        request.headers(),
+        request.version(),
+        client.via_trusted_proxy,
+    );
+    let tls_tier_label =
+        resolve_tls_tier_label(effective_native_tls, allow_proxy_tls, request.headers());
+
     observe_proxy_forwarding_diagnostics(&runtime, &client);
 
     let decision = evaluate_gate_policy(
@@ -269,6 +324,8 @@ pub async fn handle_proxy_request(
             path,
             query: request.uri().query(),
             headers: request.headers(),
+            proto: proto_label,
+            tls_tier: tls_tier_label,
             is_navigation: is_browser_html_navigation(request.method(), request.headers()),
         },
     )
@@ -279,7 +336,11 @@ pub async fn handle_proxy_request(
             &runtime,
             &config,
             client,
-            fingerprint.proto_hash,
+            ForwardTransportMeta {
+                proto_hash: fingerprint.proto_hash,
+                proto_label,
+                tls_tier_label,
+            },
             &forward,
             request,
         )
@@ -292,39 +353,53 @@ pub async fn handle_proxy_request(
         GateDecision::RateLimited429 { retry_after_secs } => {
             Ok(session_rate_limited_response(retry_after_secs))
         }
-        GateDecision::Challenge { level, record_id } => {
-            if is_browser_html_navigation(request.method(), request.headers()) {
-                let return_to = sanitize_return_to(
-                    request
-                        .uri()
-                        .path_and_query()
-                        .map_or("/", http::uri::PathAndQuery::as_str),
-                );
-                let accept_language =
-                    header_str(request.headers(), header::ACCEPT_LANGUAGE.as_str());
-                let challenge = runtime.challenge_engine.issue_challenge(
-                    &runtime.master_secret,
-                    unix_now_ms(),
-                    level,
-                    fingerprint.proto_hash,
-                );
-                runtime
-                    .metrics
-                    .bind_challenge_nonce(record_id, challenge.nonce);
-                Ok(render_challenge_html_response(
-                    &challenge,
-                    ChallengeRenderContext {
-                        return_to: &return_to,
-                        accept_language,
-                        default_locale: config.default_locale(),
-                        page_config: &config.challenge,
-                    },
-                ))
-            } else {
-                Ok(api_verification_required_response(true))
-            }
-        }
+        GateDecision::Challenge { level, record_id } => Ok(render_direct_challenge_or_api_403(
+            &runtime,
+            &config,
+            fingerprint.proto_hash,
+            level,
+            record_id,
+            &request,
+        )),
     }
+}
+
+fn render_direct_challenge_or_api_403(
+    runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
+    proto_hash: ProtocolProfileHash,
+    level: GateLevel,
+    record_id: u64,
+    request: &Request<Incoming>,
+) -> Response<ProxyBody> {
+    if !is_browser_html_navigation(request.method(), request.headers()) {
+        return api_verification_required_response(true);
+    }
+    let return_to = sanitize_return_to(
+        request
+            .uri()
+            .path_and_query()
+            .map_or("/", http::uri::PathAndQuery::as_str),
+    );
+    let accept_language = header_str(request.headers(), header::ACCEPT_LANGUAGE.as_str());
+    let challenge = runtime.challenge_engine.issue_challenge(
+        &runtime.master_secret,
+        unix_now_ms(),
+        level,
+        proto_hash,
+    );
+    runtime
+        .metrics
+        .bind_challenge_nonce(record_id, challenge.nonce);
+    render_challenge_html_response(
+        &challenge,
+        ChallengeRenderContext {
+            return_to: &return_to,
+            accept_language,
+            default_locale: config.default_locale(),
+            page_config: &config.challenge,
+        },
+    )
 }
 
 fn resolve_tls_fingerprint_inputs<'a>(
@@ -535,113 +610,4 @@ pub fn sanitize_return_to(raw: &str) -> String {
     } else {
         String::from("/")
     }
-}
-
-fn is_streaming_origin_response(response: &Response<ProxyBody>) -> bool {
-    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        return true;
-    }
-    response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|mime| mime.to_ascii_lowercase().contains("text/event-stream"))
-}
-
-async fn forward_verified_request(
-    runtime: &ProxyRuntime,
-    config: &SilkGateConfig,
-    client: ResolvedClient,
-    proto_hash: ProtocolProfileHash,
-    forward: &ForwardDecision,
-    request: Request<Incoming>,
-) -> Response<ProxyBody> {
-    let request_path = request.uri().path().to_owned();
-    let raw_request_host = resolve_effective_request_host(
-        request.headers(),
-        request.uri(),
-        client.via_trusted_proxy,
-        config,
-    )
-    .map(str::to_owned);
-    let normalized_host = raw_request_host
-        .as_deref()
-        .and_then(crate::core::route_policy::normalize_request_host);
-    let route_key = match (config.has_multi_domain_policy(), normalized_host.as_deref()) {
-        (true, Some(host_label)) => format!("{host_label}{request_path}"),
-        _ => request_path.clone(),
-    };
-    let static_mime_guard = forward.unverified_static_guess.then(|| {
-        UnverifiedStaticMimeGuard::capture(
-            client.client_ip,
-            proto_hash,
-            request.method(),
-            request.headers(),
-        )
-    });
-    let origin = config.resolve_upstream_for_host(raw_request_host.as_deref());
-    let identity_headers = config
-        .server
-        .expose_identity_headers
-        .then(|| forward.as_identity_headers());
-    let started = Instant::now();
-    let mut response = runtime
-        .upstream
-        .forward_to_origin(request, origin, client, identity_headers)
-        .await;
-    let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-    runtime.metrics.record_route_latency(&route_key, elapsed_us);
-    let is_error = response.status().is_server_error();
-    if is_error {
-        runtime.metrics.inc_upstream_error();
-    }
-    if config.gearbox.enabled && !is_streaming_origin_response(&response) {
-        runtime
-            .metrics
-            .gearbox
-            .record_origin_sample(unix_now_secs(), elapsed_us, is_error);
-    }
-    if let Some(guard) = &static_mime_guard {
-        let content_type = header_str(response.headers(), header::CONTENT_TYPE.as_str());
-        if is_dynamic_mime_for_static_asset(response.status().is_success(), content_type)
-            && evaluate_unverified_static_mime_leak(
-                runtime,
-                config,
-                guard,
-                normalized_host.as_deref(),
-                &request_path,
-            )
-        {
-            drop(response);
-            return api_verification_required_response(true);
-        }
-    }
-    if config.bots.emit_content_signals
-        && response.status() != StatusCode::SWITCHING_PROTOCOLS
-        && !response.headers().contains_key("content-signal")
-    {
-        response.headers_mut().insert(
-            "content-signal",
-            HeaderValue::from_static(crate::core::agent_readiness::content_signal_header_value(
-                &config.bots,
-            )),
-        );
-    }
-    if let Some((session_id, assurance)) = forward.renew_cookie
-        && response.status() != StatusCode::SWITCHING_PROTOCOLS
-    {
-        attach_pass_cookie(
-            response.headers_mut(),
-            &runtime.master_secret,
-            config,
-            PassCookieAttachContext {
-                session_id,
-                assurance,
-                proto_hash,
-                is_https: client.is_https,
-                request_host: raw_request_host.as_deref(),
-            },
-        );
-    }
-    response
 }

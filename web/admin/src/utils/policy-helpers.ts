@@ -33,7 +33,48 @@ export function isValidBypassToken(value: string): boolean {
 }
 
 export function isValidLogSize(size: number): boolean {
-  return Number.isInteger(size) && size >= 1 && size <= 100;
+  return Number.isInteger(size) && size >= 0 && size <= 1024;
+}
+
+export function isValidLogMaxFiles(count: number): boolean {
+  return Number.isInteger(count) && count >= 1 && count <= 30;
+}
+
+export function parseLogExcludePathsInput(raw: string): string[] | null {
+  const parts = raw
+    .split(/[\n,]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  const unique: string[] = [];
+  for (const entry of parts) {
+    if (!entry.startsWith("/") || entry.length > 256 || /\s/.test(entry)) {
+      return null;
+    }
+    const starIndex = entry.indexOf("*");
+    if (starIndex !== -1 && starIndex !== entry.length - 1) {
+      return null;
+    }
+    if (!unique.includes(entry)) {
+      unique.push(entry);
+    }
+  }
+  return unique;
+}
+
+export function normalizeLoggingPatch(source?: Partial<LoggingPolicyPatch>): Required<LoggingPolicyPatch> {
+  return {
+    event_log: source?.event_log ?? DEFAULT_LOGGING.event_log,
+    scope: source?.scope ?? DEFAULT_LOGGING.scope,
+    detail: source?.detail ?? DEFAULT_LOGGING.detail,
+    max_file_size_mb: source?.max_file_size_mb ?? DEFAULT_LOGGING.max_file_size_mb,
+    max_files: source?.max_files ?? DEFAULT_LOGGING.max_files,
+    compress_rotated: source?.compress_rotated ?? DEFAULT_LOGGING.compress_rotated,
+    exclude_health_checks: source?.exclude_health_checks ?? DEFAULT_LOGGING.exclude_health_checks,
+    exclude_static_assets: source?.exclude_static_assets ?? DEFAULT_LOGGING.exclude_static_assets,
+    redact_sensitive_query: source?.redact_sensitive_query ?? DEFAULT_LOGGING.redact_sensitive_query,
+    propagate_request_id: source?.propagate_request_id ?? DEFAULT_LOGGING.propagate_request_id,
+    exclude_paths: [...(source?.exclude_paths ?? DEFAULT_LOGGING.exclude_paths)],
+  };
 }
 
 export function formatDurationHint(seconds: number, labels: AdminLocaleMessages["help"]["duration"]): string {
@@ -63,7 +104,8 @@ export function evaluateVerifyRpmNotice(verifyRpm: number) {
 export interface AdvancedPolicyDraft {
   readonly bypassTokenMode: "unchanged" | "set" | "clear";
   readonly bypassTokenInput: string;
-  readonly logging: LoggingPolicyPatch;
+  readonly logging: Required<LoggingPolicyPatch>;
+  readonly loggingExcludePathsInput: string;
   readonly exposeIdentityHeaders: boolean;
   readonly cookieTtl: number;
   readonly cookieDomain: string;
@@ -82,11 +124,12 @@ export interface AdvancedPolicyDraft {
 }
 
 export function createAdvancedPolicyDraft(config: AdminConfigResponse): AdvancedPolicyDraft {
-  const { event_log, max_file_size_mb } = config.logging ?? DEFAULT_LOGGING;
+  const normalizedLogging = normalizeLoggingPatch(config.logging);
   return {
     bypassTokenMode: "unchanged",
     bypassTokenInput: "",
-    logging: { event_log, max_file_size_mb },
+    logging: normalizedLogging,
+    loggingExcludePathsInput: normalizedLogging.exclude_paths.join(", "),
     exposeIdentityHeaders: config.expose_identity_headers,
     cookieTtl: config.security.cookie_ttl_secs,
     cookieDomain: config.security.cookie_domain ?? "",

@@ -2,6 +2,8 @@
 //! sub-path (`/<18-char-slug>/`), `sgadmin` salted-hash credentials, and i18n metadata.
 
 pub mod api;
+mod audit_log_api;
+mod audit_log_query;
 pub mod auth_api;
 mod auth_guard;
 mod config_view;

@@ -11,6 +11,10 @@ use super::asn::{AsnTelemetryItem, AsnTrafficOutcome, IpNetworkIdentity};
 use super::bots::CrawlerKind;
 use super::diagnostics::ProxyTopologyDiagnostics;
 use super::gearbox::AutoGearbox;
+use super::metrics_trends::TrafficTrendsCollector;
+pub use super::metrics_trends::{
+    SiteTrendSeriesView, TrendBucketPoint, TrendTrafficKind, TrendsSnapshot,
+};
 pub(super) use super::metrics_types::{
     AsnAtomicStats, RouteAtomicStats, current_unix_sec, truncate_str,
 };
@@ -57,6 +61,7 @@ pub struct GatewayMetrics {
     pub(super) spoofed_seo: AtomicCrawlerBucket,
     pub(super) routes: DashMap<String, RouteAtomicStats>,
     pub(super) asns: DashMap<u32, AsnAtomicStats>,
+    pub(super) trends: TrafficTrendsCollector,
     /// Embedded lock-free Origin-Aware Auto-Gearbox controller.
     pub gearbox: AutoGearbox,
     /// Passive lock-free reverse-proxy & CDN topology self-diagnostics.
@@ -102,6 +107,7 @@ impl GatewayMetrics {
             spoofed_seo: AtomicCrawlerBucket::default(),
             routes: DashMap::with_shard_amount(32),
             asns: DashMap::with_shard_amount(32),
+            trends: TrafficTrendsCollector::new(),
             gearbox: AutoGearbox::new(),
             diagnostics: ProxyTopologyDiagnostics::new(),
             next_intercept_id: AtomicU64::new(1),
@@ -111,19 +117,28 @@ impl GatewayMetrics {
 
     /// Increments verified human pass-cookie hits.
     pub fn inc_human_passed(&self) {
+        let now = current_unix_sec();
         self.human_passed_total.fetch_add(1, Ordering::Relaxed);
-        self.rolling_60s.record(current_unix_sec(), true);
+        self.rolling_60s.record(now, true);
+        self.trends
+            .record_global_traffic(now, TrendTrafficKind::Passed);
     }
 
     /// Increments exempted route/protocol hits.
     pub fn inc_exempt_passed(&self) {
+        let now = current_unix_sec();
         self.exempt_passed_total.fetch_add(1, Ordering::Relaxed);
-        self.rolling_60s.record(current_unix_sec(), true);
+        self.rolling_60s.record(now, true);
+        self.trends
+            .record_global_traffic(now, TrendTrafficKind::Passed);
     }
 
     /// Records issuance of a visitor challenge (`Silent` or `Checkbox`).
     pub fn inc_challenge_issued(&self, level: GateLevel) {
-        self.rolling_60s.record(current_unix_sec(), false);
+        let now = current_unix_sec();
+        self.rolling_60s.record(now, false);
+        self.trends
+            .record_global_traffic(now, TrendTrafficKind::Challenged);
         match level {
             GateLevel::Checkbox => {
                 self.checkbox_challenges_issued
@@ -181,6 +196,16 @@ impl GatewayMetrics {
     /// Records a rejected challenge verification attempt.
     pub fn inc_challenge_rejected(&self) {
         self.challenges_rejected.fetch_add(1, Ordering::Relaxed);
+        self.trends
+            .record_global_traffic(current_unix_sec(), TrendTrafficKind::Blocked);
+    }
+
+    /// Records an explicit IP or ASN `403` policy denial into rolling pulse and trend buckets.
+    pub fn inc_policy_denied(&self) {
+        let now = current_unix_sec();
+        self.rolling_60s.record(now, false);
+        self.trends
+            .record_global_traffic(now, TrendTrafficKind::Blocked);
     }
 
     /// Records a blocked cookie-export attempt (`AES-256-GCM` protocol binding mismatch).
@@ -196,13 +221,19 @@ impl GatewayMetrics {
 
     /// Records an API request rejected by `X-Silkgate-Sig` per-request dynamic signature verification.
     pub fn inc_dynamic_sig_blocked(&self) {
-        self.rolling_60s.record(current_unix_sec(), false);
+        let now = current_unix_sec();
+        self.rolling_60s.record(now, false);
+        self.trends
+            .record_global_traffic(now, TrendTrafficKind::Blocked);
         self.dynamic_sigs_blocked.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Records a per-session (`session_id`) route rate-limit (`429`) hit.
     pub fn inc_session_rate_limited(&self) {
-        self.rolling_60s.record(current_unix_sec(), false);
+        let now = current_unix_sec();
+        self.rolling_60s.record(now, false);
+        self.trends
+            .record_global_traffic(now, TrendTrafficKind::Blocked);
         self.session_rate_limited_total
             .fetch_add(1, Ordering::Relaxed);
     }
@@ -210,6 +241,19 @@ impl GatewayMetrics {
     /// Records a passive upstream origin error (`502/503/504` or connect failure).
     pub fn inc_upstream_error(&self) {
         self.upstream_errors_total.fetch_add(1, Ordering::Relaxed);
+        self.trends.record_global_upstream_error(current_unix_sec());
+    }
+
+    /// Records a per-site request disposition into the `24h` (`1m`) and `7d` (`1h`) site trend rings.
+    pub fn record_site_trend(&self, site_key: &str, kind: TrendTrafficKind) {
+        self.trends
+            .record_site_traffic(current_unix_sec(), site_key, kind);
+    }
+
+    /// Records a per-site upstream `5xx` or connection error into the site trend rings.
+    pub fn record_site_upstream_error(&self, site_key: &str) {
+        self.trends
+            .record_site_upstream_error(current_unix_sec(), site_key);
     }
 
     /// Records a dropped non-blocking `JSONL` security stream line when the bounded queue is full.
@@ -220,8 +264,19 @@ impl GatewayMetrics {
 
     /// Records a classified crawler hit and its policy disposition.
     pub fn record_crawler(&self, kind: CrawlerKind, action: BotAction) {
-        self.rolling_60s
-            .record(current_unix_sec(), action == BotAction::Allow);
+        let now = current_unix_sec();
+        self.rolling_60s.record(now, action == BotAction::Allow);
+        match action {
+            BotAction::Allow => {
+                self.trends
+                    .record_global_traffic(now, TrendTrafficKind::Passed);
+            }
+            BotAction::Deny => {
+                self.trends
+                    .record_global_traffic(now, TrendTrafficKind::Blocked);
+            }
+            BotAction::Challenge => {}
+        }
         match kind {
             CrawlerKind::VerifiedSeo => self.verified_seo.record(action),
             CrawlerKind::SocialPreview => self.social_preview.record(action),
@@ -286,6 +341,15 @@ impl GatewayMetrics {
             verify_detail: None,
             challenge_nonce: None,
         };
+
+        self.trends.record_intercept_spike(
+            record.timestamp_unix.max(1),
+            &record.host,
+            &record.path,
+            &record.category,
+            &record.country,
+            record.asn,
+        );
 
         let mut ring = self
             .intercepts
@@ -358,8 +422,8 @@ impl GatewayMetrics {
         });
         top_asns.truncate(12);
 
-        let (recent_60s_passed, recent_60s_intercepted) =
-            self.rolling_60s.sum_recent_60s(current_unix_sec());
+        let now_sec = current_unix_sec();
+        let (recent_60s_passed, recent_60s_intercepted) = self.rolling_60s.sum_recent_60s(now_sec);
 
         MetricsSnapshot {
             cumulative_since_unix: self.cumulative_since_unix.load(Ordering::Relaxed),
@@ -389,6 +453,7 @@ impl GatewayMetrics {
             top_routes,
             top_asns,
             gearbox: self.gearbox.snapshot(),
+            trends: self.trends.snapshot_at(now_sec),
         }
     }
 }

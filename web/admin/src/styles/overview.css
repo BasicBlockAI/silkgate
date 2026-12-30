@@ -90,6 +90,56 @@
 .network small, .network .badge { margin-left: 6px; }
 .network .tools { grid-area: 1 / 2 / 3; gap: 5px; justify-content: end; }
 .network-counts { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 12px; }
+.trends-card { overflow: hidden; }
+.trends-head { border-bottom: 1px solid var(--border); gap: 10px 16px; }
+.trends-title-wrap { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.trends-controls { gap: 10px; }
+.trends-controls .domain-filter { width: auto; max-width: 210px; font-size: 13px; padding-block: 6px; }
+.trends-controls .seg-btn { font-size: 12.5px; padding: 5px 11px; }
+.trends-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px var(--inset) 4px;
+  font-size: 12.5px;
+}
+.trends-kpis { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
+.trends-kpis > span { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-secondary); }
+.trends-kpis strong { color: var(--fg); font-weight: 650; }
+.trends-kpis .dot.pass { background: var(--ok-dot); }
+.trends-kpis .dot.check { background: var(--warn-dot); }
+.trends-kpis .dot.deny, .trends-kpis .dot.err-ring { background: var(--err-dot); }
+.trends-hint { color: var(--muted); font-size: 12px; }
+.trends-chart-wrap { padding: 4px var(--inset) 2px; }
+.trends-svg { width: 100%; height: auto; max-height: 170px; display: block; outline: none; }
+.trends-svg:focus-visible { border-radius: 8px; box-shadow: 0 0 0 2px var(--primary); }
+.trends-grid-line { stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 3; }
+.trends-axis-text { fill: var(--muted); font: 500 10.5px var(--mono); }
+.trends-bar-group { cursor: pointer; }
+.trends-hit-zone { fill: transparent; transition: fill .12s; }
+.trends-bar-group:hover .trends-hit-zone, .trends-bar-group.active .trends-hit-zone {
+  fill: color-mix(in srgb, var(--accent-bg) 55%, transparent);
+}
+.trends-bar-pass { fill: var(--ok-dot); }
+.trends-bar-check { fill: var(--warn-dot); }
+.trends-bar-deny { fill: var(--err-dot); }
+.trends-err-dot { fill: var(--err-dot); stroke: var(--surface); stroke-width: 1; }
+.trends-readout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 10px var(--inset) 14px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 55%, var(--surface));
+  font-size: 12.5px;
+}
+.trends-readout.muted { color: var(--muted); justify-content: center; }
+.trends-readout-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.trends-spike { color: var(--fg-secondary); }
 @container (max-width: 320px) {
   .health .symbol { width: 25px; height: 25px; }
   .health .between { gap: 6px; }

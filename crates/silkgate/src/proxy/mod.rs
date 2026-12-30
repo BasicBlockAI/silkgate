@@ -1,6 +1,9 @@
 //! Network data-plane adapters (`ForwardAuth`, streaming reverse proxy, adaptive TLS fingerprint, `FCrDNS`).
 
 mod admin_mount;
+pub(crate) mod audit_body;
+pub(crate) mod audit_format;
+pub(crate) mod audit_rotate;
 pub mod bot_feeds;
 mod bot_feeds_io;
 pub mod challenge_i18n;
@@ -11,6 +14,7 @@ pub mod fcrdns;
 pub mod fingerprint;
 pub mod forward_auth;
 mod forward_auth_authority;
+pub(crate) mod forward_origin;
 pub(crate) mod gate_eval;
 pub(crate) mod gate_stages;
 pub mod geoip;

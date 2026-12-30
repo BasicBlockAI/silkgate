@@ -19,6 +19,8 @@ mod gearbox_types;
 pub mod metrics;
 pub mod metrics_lifecycle;
 pub mod metrics_persist;
+mod metrics_trend_ring;
+pub mod metrics_trends;
 mod metrics_types;
 mod prometheus;
 pub mod route_policy;
@@ -41,5 +43,7 @@ mod tests_core_coverage;
 mod tests_crypto;
 #[cfg(test)]
 mod tests_gearbox;
+#[cfg(test)]
+mod tests_metrics_trends;
 #[cfg(test)]
 mod tests_vhost_policy;

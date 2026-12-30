@@ -4,8 +4,8 @@ use serde::Serialize;
 
 use super::api::AdminState;
 use crate::config::{
-    BotsConfig, ChallengePageConfig, EventLogMode, GearboxConfig, GeoIpConfig, LoggingConfig,
-    ProtectionMode, RouteRule, SecurityConfig, SilkGateConfig, SiteConfig,
+    BotsConfig, ChallengePageConfig, EventLogMode, GearboxConfig, GeoIpConfig, LogDetail, LogScope,
+    LoggingConfig, ProtectionMode, RouteRule, SecurityConfig, SilkGateConfig, SiteConfig,
 };
 use crate::core::metrics::GatewayMetrics;
 use crate::proxy::bot_feeds::BotFeedsStatusView;
@@ -72,18 +72,40 @@ impl From<&SiteConfig> for SiteView {
 }
 
 #[derive(Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "1:1 JSON projection of independent [logging] toggle switches for Web Admin UI"
+)]
 struct LoggingView {
     event_log: EventLogMode,
+    scope: LogScope,
+    detail: LogDetail,
     file: String,
     max_file_size_mb: u32,
+    max_files: u32,
+    compress_rotated: bool,
+    exclude_health_checks: bool,
+    exclude_static_assets: bool,
+    redact_sensitive_query: bool,
+    propagate_request_id: bool,
+    exclude_paths: Vec<String>,
 }
 
 impl From<&LoggingConfig> for LoggingView {
     fn from(logging: &LoggingConfig) -> Self {
         Self {
             event_log: logging.event_log,
+            scope: logging.scope,
+            detail: logging.detail,
             file: logging.file.display().to_string(),
             max_file_size_mb: logging.max_file_size_mb,
+            max_files: logging.max_files,
+            compress_rotated: logging.compress_rotated,
+            exclude_health_checks: logging.exclude_health_checks,
+            exclude_static_assets: logging.exclude_static_assets,
+            redact_sensitive_query: logging.redact_sensitive_query,
+            propagate_request_id: logging.propagate_request_id,
+            exclude_paths: logging.exclude_paths.clone(),
         }
     }
 }

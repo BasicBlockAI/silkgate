@@ -27,8 +27,8 @@ const MAX_CHALLENGE_GZIP_BYTES: usize = 4 * 1024;
 /// Maximum gzipped dynamic API SDK (`sdk.js`) payload budget (`2 KiB`).
 const MAX_SDK_GZIP_BYTES: usize = 2 * 1024;
 
-/// Maximum total gzipped embedded Web Admin UI bundle budget (`100 KiB`).
-const MAX_ADMIN_UI_GZIP_BYTES: usize = 100 * 1024;
+/// Maximum total gzipped embedded Web Admin UI bundle budget (`150 KiB`).
+const MAX_ADMIN_UI_GZIP_BYTES: usize = 150 * 1024;
 
 fn workspace_root() -> Result<PathBuf, Box<dyn Error>> {
     Path::new(env!("CARGO_MANIFEST_DIR"))

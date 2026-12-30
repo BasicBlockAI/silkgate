@@ -15,6 +15,7 @@ use super::forward_auth_authority::{
     normalize_forward_auth_target, resolve_authoritative_forward_auth_host,
     resolve_authoritative_forward_auth_target,
 };
+use super::forward_origin::{emit_forward_auth_access_if_enabled, resolve_http_proto_label};
 use super::gate_eval::{GateDecision, GateEvalInput, evaluate_gate_policy};
 use super::gate_stages::select_best_pass_cookie_verdict_from_headers;
 use super::handlers::{
@@ -217,6 +218,15 @@ async fn handle_forward_auth(
         );
     };
 
+    let proto_label =
+        resolve_http_proto_label(headers, http::Version::HTTP_11, security.via_trusted_proxy);
+    let tls_tier_label =
+        if security.via_trusted_proxy && headers.contains_key("x-silkgate-tls-ciphers") {
+            "tier2"
+        } else {
+            "tier3"
+        };
+
     let decision = evaluate_gate_policy(
         runtime,
         config,
@@ -229,19 +239,34 @@ async fn handle_forward_auth(
             path: original_path,
             query: original_query,
             headers,
+            proto: proto_label,
+            tls_tier: tls_tier_label,
             is_navigation,
         },
     )
     .await;
 
     match decision {
-        GateDecision::Forward(forward) => build_forward_auth_ok_response(
-            runtime,
-            config,
-            security,
-            auth_host.normalized.as_deref(),
-            &forward,
-        ),
+        GateDecision::Forward(forward) => {
+            emit_forward_auth_access_if_enabled(
+                runtime,
+                config,
+                security,
+                auth_host.normalized.as_deref(),
+                original_method.as_str(),
+                original_path,
+                original_query,
+                headers,
+                &forward,
+            );
+            build_forward_auth_ok_response(
+                runtime,
+                config,
+                security,
+                auth_host.normalized.as_deref(),
+                &forward,
+            )
+        }
         GateDecision::Deny403 => forbidden_response("silkgate_denied", &config.challenge),
         GateDecision::RequireDynamicSig(reason) => match dialect {
             ForwardAuthDialect::DirectProxyCopy => dynamic_sig_required_response(reason),

@@ -59,17 +59,37 @@ fn logging_config_modes_flexible_parsing_and_bounds_validation() {
     };
     assert!(empty_file.validate().is_err());
 
-    let zero_mb = LoggingConfig {
+    let zero_mb_external_rotate = LoggingConfig {
         max_file_size_mb: 0,
         ..LoggingConfig::default()
     };
-    assert!(zero_mb.validate().is_err());
+    assert!(zero_mb_external_rotate.validate().is_ok());
 
-    let over_100_mb = LoggingConfig {
-        max_file_size_mb: 101,
+    let over_max_mb = LoggingConfig {
+        max_file_size_mb: 1025,
         ..LoggingConfig::default()
     };
-    assert!(over_100_mb.validate().is_err());
+    assert!(over_max_mb.validate().is_err());
+
+    let zero_files = LoggingConfig {
+        max_files: 0,
+        ..LoggingConfig::default()
+    };
+    assert!(zero_files.validate().is_err());
+
+    let bad_exclude_path = LoggingConfig {
+        exclude_paths: vec![String::from("relative/path")],
+        ..LoggingConfig::default()
+    };
+    assert!(bad_exclude_path.validate().is_err());
+
+    let valid_exclude_path = LoggingConfig {
+        exclude_paths: vec![String::from("/internal/ping/*")],
+        ..LoggingConfig::default()
+    };
+    assert!(valid_exclude_path.validate().is_ok());
+    assert!(valid_exclude_path.is_path_excluded("/internal/ping/check"));
+    assert!(!valid_exclude_path.is_path_excluded("/api/v1/chat"));
 }
 
 #[test]
@@ -268,6 +288,7 @@ auth_token = \"sg_admin_initial_secret_token\"
         logging: Some(LoggingPolicyPatch {
             event_log: EventLogMode::Stdout,
             max_file_size_mb: 25,
+            ..LoggingPolicyPatch::default()
         }),
         bots: Some(bots_with_feed),
         routes: Some(vec![RouteRule {

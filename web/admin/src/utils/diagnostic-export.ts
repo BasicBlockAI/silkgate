@@ -20,7 +20,8 @@ export function buildDiagnosticExportPayload(
   nowUnix = Math.floor(Date.now() / 1000),
 ) {
   const { geoip, diagnostics, security } = config;
-  const { event_log, file, max_file_size_mb } = config.logging ?? DEFAULT_LOGGING;
+  const activeLogging = config.logging ?? DEFAULT_LOGGING;
+  const { event_log, file, max_file_size_mb } = activeLogging;
   const sanitize = (text: string) => diagnosticText(text, config.admin_entry_path);
   return {
     exported_at: new Date(nowUnix * 1000).toISOString(),
@@ -47,7 +48,13 @@ export function buildDiagnosticExportPayload(
         country_db_loaded: geoip.country_db_loaded,
         escalate_datacenter_asn: geoip.escalate_datacenter_asn,
       },
-      logging: { event_log, file, max_file_size_mb },
+      logging: {
+        event_log,
+        file,
+        max_file_size_mb,
+        ...(activeLogging.scope && activeLogging.scope !== "security" ? { scope: activeLogging.scope } : {}),
+        ...(activeLogging.detail && activeLogging.detail !== "standard" ? { detail: activeLogging.detail } : {}),
+      },
       diagnostics: diagnostics ? {
         untrusted_private_proxy_hits: diagnostics.untrusted_private_proxy_hits,
         untrusted_private_proxy_ip: diagnostics.untrusted_private_proxy_ip,

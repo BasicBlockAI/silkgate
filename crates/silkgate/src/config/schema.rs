@@ -14,7 +14,7 @@ pub use super::bot_feeds::{BotPolicyAction, BotsConfig};
 use super::challenge::ChallengePageConfig;
 use super::gearbox::GearboxConfig;
 use super::geoip::GeoIpConfig;
-use super::logging::{EventLogMode, LoggingConfig};
+use super::logging::{EventLogMode, LogDetail, LogScope, LoggingConfig};
 use super::routes::default_routes;
 pub use super::routes::{ResolvedRoutePolicy, RouteGateLevel, RouteRule};
 pub use super::security::{IpRuleMode, ProtectionMode, SecurityConfig, parse_flexible_ip_net};
@@ -349,6 +349,16 @@ impl SilkGateConfig {
             && let Some(parsed_mode) = EventLogMode::parse_flexible(&event_log_override)
         {
             self.logging.event_log = parsed_mode;
+        }
+        if let Ok(scope_override) = std::env::var("SILKGATE_LOG_SCOPE")
+            && let Some(parsed_scope) = LogScope::parse_flexible(&scope_override)
+        {
+            self.logging.scope = parsed_scope;
+        }
+        if let Ok(detail_override) = std::env::var("SILKGATE_LOG_DETAIL")
+            && let Some(parsed_detail) = LogDetail::parse_flexible(&detail_override)
+        {
+            self.logging.detail = parsed_detail;
         }
     }
 

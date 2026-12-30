@@ -24,13 +24,14 @@ export interface StudioProps {
   active: boolean;
   crawlerJump: number;
   tomlJump: number;
+  loggingJump?: number;
   write: ApplyConfig;
   expired: () => void;
   setDirty: (dirty: boolean) => void;
 }
 
 export function PolicyEditorPanel(props: StudioProps) {
-  const { config, messages, active, busy, token, write, setDirty, crawlerJump, tomlJump } = props;
+  const { config, messages, active, busy, token, write, setDirty, crawlerJump, tomlJump, loggingJump = 0 } = props;
   const { policyEditor: copy, ui } = messages;
   const [mode, setMode] = useState<StudioMode>("visual");
   const [changes, setChanges] = useState<PolicyDraft | null>(null);
@@ -40,6 +41,7 @@ export function PolicyEditorPanel(props: StudioProps) {
   const form = useRef<HTMLFormElement>(null);
   const previousCrawlerJump = useRef(crawlerJump);
   const previousTomlJump = useRef(tomlJump);
+  const previousLoggingJump = useRef(loggingJump);
   const draft = changes ?? createDraft(config);
   const errors = advancedInputErrors(config, draft.advanced);
   const patch = changes ? changedPolicy(config, draft, errors) : {};
@@ -98,6 +100,18 @@ export function PolicyEditorPanel(props: StudioProps) {
     previousTomlJump.current = tomlJump;
     if (switchMode("toml")) requestAnimationFrame(() => visit("studio-toml"));
   }, [tomlJump]);
+
+  useLayoutEffect(() => {
+    if (previousLoggingJump.current === loggingJump) return;
+    previousLoggingJump.current = loggingJump;
+    if (switchMode("visual")) {
+      requestAnimationFrame(() => {
+        const group = document.getElementById("logging-settings") as HTMLDetailsElement | null;
+        if (group) group.open = true;
+        visit("logging-settings");
+      });
+    }
+  }, [loggingJump]);
 
   async function save() {
     if (busy || !active || !dirty) return;
@@ -258,7 +272,16 @@ export function PolicyEditorPanel(props: StudioProps) {
                   draft={draft.advanced}
                   errors={errors}
                   bots={draft.bots}
-                  update={(fields) => edit({ advanced: { ...draft.advanced, ...fields } })}
+                  update={(fields) => {
+                    setChanges((current) => {
+                      const activeDraft = current ?? createDraft(config);
+                      return {
+                        ...activeDraft,
+                        advanced: { ...activeDraft.advanced, ...fields },
+                      };
+                    });
+                    setError(false);
+                  }}
                   updateBots={(bots) => edit({ bots })}
                 />
               </fieldset>

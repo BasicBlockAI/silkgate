@@ -68,6 +68,8 @@ The **Observed** filter shows predictions. Clear it to see actual checks after s
 | Failed | The browser sent a result that didn't pass. | Expand the row and check the reason. |
 | Abandoned (Unverified · Blocked) | No result arrived in time. The visitor may have closed the tab. | Look for a pattern before blocking anyone. |
 
+In **Overview**, the **Traffic trends** chart keeps `1h`, `6h`, `24h` and `7d` history (global or per site) across restarts. Click any bar to jump straight to that time window in **Disk audit logs**. If you need persistent request history on disk—either security events or 100% of requests with CSV/JSONL export—turn on file logging under **Policy Studio → Advanced settings → Request Audit & Event Logs**.
+
 For text edits, open **Policy Studio → silkgate.toml**, click **Validate**, then **Apply & hot-reload**. It edits the same file as the visual builder.
 
 To add or change a domain's backend, open **Policy Studio → Route rules → Domains and backends** and click **Add site**, or edit `[[sites]]` in **Policy Studio → silkgate.toml**. Changes apply immediately. Only listener ports and startup key paths require restarting SilkGate on the server.

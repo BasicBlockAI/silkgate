@@ -113,6 +113,31 @@ impl SilkGateConfig {
         !self.sites.is_empty() || self.has_host_scoped_routes()
     }
 
+    /// Resolves the canonical trend key for `normalized_request_host` across configured `[[sites]]`
+    /// or `[[routes]].host` rules, returning `None` for single-site gateways or unmatched `Host` headers.
+    #[must_use]
+    pub fn resolve_site_trend_key<'a>(
+        &'a self,
+        normalized_request_host: Option<&str>,
+    ) -> Option<&'a str> {
+        if !self.has_multi_domain_policy() {
+            return None;
+        }
+        let host = normalized_request_host?;
+        if let Some(site) = self.find_site_for_host(Some(host)) {
+            return Some(site.host.as_str());
+        }
+        for rule in &self.routes {
+            if let Some(pattern) = rule.host.as_deref() {
+                let trimmed = pattern.trim();
+                if !trimmed.is_empty() && host_pattern_matches(trimmed, host) {
+                    return Some(trimmed);
+                }
+            }
+        }
+        None
+    }
+
     /// Finds the best-matching [`SiteConfig`] for `raw_request_host` (exact match beats longest wildcard).
     #[must_use]
     pub fn find_site_for_host(&self, raw_request_host: Option<&str>) -> Option<&SiteConfig> {

@@ -53,6 +53,7 @@ impl RunningGateway {
                     .gearbox
                     .sync_config(fresh.gearbox.enabled, fresh.gearbox.sensitivity);
                 self.runtime.admin_creds.reload_from_disk();
+                self.runtime.event_log.reopen();
                 if !deferred.is_empty() {
                     eprintln!(
                         "note: startup listener/credential path changes ({}) require `restart` to rebind; all site, TLS, and policy updates were hot-reloaded",

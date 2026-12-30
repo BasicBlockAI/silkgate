@@ -1,5 +1,9 @@
 export const enPublicEventLabels = {
   categories: {
+    human: "Verified Human",
+    exempt: "Exempt Route",
+    bypass_token: "Bypass Token",
+    ip_allowlist: "Allowed IP",
     visitor: "Visitor Gate",
     api_shield: "API Shield",
     ip_policy: "IP Access List",
@@ -40,6 +44,10 @@ export const enPublicEventLabels = {
     unattended_automation_loop: "Repeated requests from an idle tab",
   },
   actions: {
+    pass_human: "200 Verified",
+    pass_exempt: "200 Exempt",
+    pass_bot: "200 Bot Pass",
+    upstream_5xx: "5xx Origin Error",
     deny_403: "403 Denied",
     challenge_silent: "Verifying · Silent",
     challenge_checkbox: "Awaiting click",
@@ -62,6 +70,10 @@ export const enPublicEventLabels = {
 
 export const zhCnPublicEventLabels = {
   categories: {
+    human: "已验证访客",
+    exempt: "免验路径",
+    bypass_token: "免验密钥",
+    ip_allowlist: "白名单 IP",
     visitor: "普通访客",
     api_shield: "接口防护",
     ip_policy: "IP 黑白名单",
@@ -102,6 +114,10 @@ export const zhCnPublicEventLabels = {
     unattended_automation_loop: "闲置页面后台高频循环请求",
   },
   actions: {
+    pass_human: "200 验证放行",
+    pass_exempt: "200 免验放行",
+    pass_bot: "200 爬虫放行",
+    upstream_5xx: "5xx 源站错误",
     deny_403: "403 拦截",
     challenge_silent: "待验证 · 无感",
     challenge_checkbox: "待验证 · 点击",

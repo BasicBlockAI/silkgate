@@ -3,16 +3,18 @@ import { useId } from "preact/hooks";
 import { Icon, type IconName } from "./Controls";
 
 export function Group({
+  id,
   icon,
   title,
   children,
 }: {
+  id?: string;
   icon: IconName;
   title: ComponentChildren;
   children: ComponentChildren;
 }) {
   return (
-    <details class="settings">
+    <details class="settings" id={id}>
       <summary>
         <Icon name={icon} size={18} />
         {title}

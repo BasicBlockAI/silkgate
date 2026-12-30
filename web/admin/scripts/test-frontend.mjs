@@ -11,3 +11,4 @@ import "./tests/components.mjs";
 import "./tests/checkbox.mjs";
 import "./tests/studio.mjs";
 import "./tests/gateway.mjs";
+import "./tests/trends-audit.mjs";
