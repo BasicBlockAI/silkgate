@@ -218,7 +218,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ### 6. 接入第二个域名
 
-只有一个网站就跳过。假设第二个站点是 `chat.example.com`，后端在 `8000` 端口。在 `/etc/silkgate/silkgate.toml` 末尾加上：
+只有一个网站就跳过。假设第二个站点是 `chat.example.com`，后端在 `8000` 端口。在 `/etc/silkgate/silkgate.toml` 末尾加上（也可以登录控制台后，直接在「**防护策略 → 路由规则 → 新增站点**」中添加）：
 
 ```toml
 [[sites]]

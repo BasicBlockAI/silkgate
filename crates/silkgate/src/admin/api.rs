@@ -26,6 +26,7 @@ use crate::config::{
 use crate::core::metrics::GatewayMetrics;
 use crate::proxy::bot_feeds::BotFeedManager;
 use crate::proxy::geoip::GeoIpResolver;
+use crate::proxy::sni_tls::ListenerTlsReloadHandle;
 
 /// Maximum JSON request body accepted by `PUT /api/config` (`64 KB`).
 pub(super) const MAX_ADMIN_PATCH_BYTES: usize = 64 * 1024;
@@ -53,6 +54,8 @@ pub struct AdminState {
     pub master_secret: Arc<MasterSecret>,
     /// Cold-path bounded `0600` telemetry snapshot manager (`telemetry.json`).
     pub telemetry_store: Arc<TelemetrySnapshotStore>,
+    /// Live listener TLS reload handle enabling `0ms` Web Admin SNI certificate hot-swaps.
+    pub tls_listener: ListenerTlsReloadHandle,
 }
 
 impl AdminState {
@@ -73,6 +76,7 @@ impl AdminState {
             credentials,
             master_secret: Arc::new(MasterSecret::generate()),
             telemetry_store: TelemetrySnapshotStore::in_memory(),
+            tls_listener: ListenerTlsReloadHandle::Unbound,
         }
     }
 
@@ -96,6 +100,7 @@ impl AdminState {
             credentials,
             master_secret,
             telemetry_store,
+            tls_listener: ListenerTlsReloadHandle::Unbound,
         }
     }
 
@@ -122,6 +127,13 @@ impl AdminState {
     #[must_use]
     pub fn with_geoip(mut self, geoip: Arc<GeoIpResolver>) -> Self {
         self.geoip = geoip;
+        self
+    }
+
+    /// Attaches the bound listener's [`ListenerTlsReloadHandle`] so Web Admin edits hot-swap TLS certificates.
+    #[must_use]
+    pub fn with_tls_listener(mut self, tls_listener: ListenerTlsReloadHandle) -> Self {
+        self.tls_listener = tls_listener;
         self
     }
 }
@@ -366,8 +378,14 @@ async fn read_bounded_json<T: DeserializeOwned>(
 }
 
 fn handle_post_reload_config(state: &AdminState) -> Response<AdminBody> {
-    match state.config.reload_from_disk() {
-        Ok(fresh) => {
+    match state
+        .config
+        .reload_from_disk_with(|candidate| state.tls_listener.prepare_update(candidate))
+    {
+        Ok((fresh, prepared_tls)) => {
+            state.tls_listener.commit_update(prepared_tls);
+            state.geoip.reload_if_changed(&fresh.geoip);
+            state.bot_feeds.reconcile_configured_specs(&fresh.bots);
             state
                 .metrics
                 .gearbox
@@ -385,8 +403,11 @@ async fn handle_put_config(state: &AdminState, request: Request<Incoming>) -> Re
             Err(error_response) => return error_response,
         };
 
-    match state.config.apply_admin_patch(&patch) {
-        Ok(updated) => {
+    match state.config.apply_admin_patch_with(&patch, |candidate| {
+        state.tls_listener.prepare_update(candidate)
+    }) {
+        Ok((updated, prepared_tls)) => {
+            state.tls_listener.commit_update(prepared_tls);
             state
                 .metrics
                 .gearbox

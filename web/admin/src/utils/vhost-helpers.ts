@@ -3,7 +3,7 @@
  * for multi-domain Web Admin workflows.
  */
 
-import type { InterceptRecord, RouteRule, SiteView } from "../api/client";
+import type { InterceptRecord, RouteRule, SiteRule, SiteView } from "../api/client";
 import {
   canonicalizePolicyPath,
   hostPatternMatches,
@@ -228,7 +228,9 @@ export function resolveSimulatedBackend(
       return {
         target: site.target,
         matchedSiteHost: site.host,
-        hasCustomTls: Boolean(site.has_custom_tls),
+        hasCustomTls: Boolean(
+          site.has_custom_tls || (site.cert_file?.trim() && site.key_file?.trim()),
+        ),
         isDefaultFallback: false,
       };
     }
@@ -250,7 +252,10 @@ export function resolveSimulatedBackend(
     return {
       target: bestWildcard.target,
       matchedSiteHost: bestWildcard.host,
-      hasCustomTls: Boolean(bestWildcard.has_custom_tls),
+      hasCustomTls: Boolean(
+        bestWildcard.has_custom_tls ||
+          (bestWildcard.cert_file?.trim() && bestWildcard.key_file?.trim()),
+      ),
       isDefaultFallback: false,
     };
   }
@@ -321,3 +326,59 @@ export function collectInterceptDomains(
   pushConcrete(activeDomain);
   return domains;
 }
+
+/**
+ * Validates a `[[sites]].host` domain or `*.domain.tld` wildcard (must be non-empty).
+ */
+export function isValidSiteHost(rawHost: string): boolean {
+  const trimmed = rawHost.trim();
+  return trimmed.length > 0 && isValidRouteHostPattern(trimmed);
+}
+
+/**
+ * Validates an upstream target URL (`http://...`, `https://...`, or `unix:///abs/path.sock`).
+ */
+export function isValidUpstreamTarget(rawTarget: string): boolean {
+  const trimmed = rawTarget.trim();
+  if (!trimmed || /[\s\x00-\x1f\x7f]/.test(trimmed)) {
+    return false;
+  }
+  if (trimmed.startsWith("unix://")) {
+    const socketPath = trimmed.slice(7);
+    return socketPath.startsWith("/") && socketPath.length > 1 && !/[?#]/.test(socketPath);
+  }
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.hostname.length > 0 &&
+      !parsed.hash
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Normalizes a `SiteView` or draft `SiteRule` into a canonical `SiteRule` payload for diffing and saving.
+ */
+export function normalizeSiteRule(site: SiteView | SiteRule): SiteRule {
+  const canonicalHost = canonicalizeRouteHostScope(site.host) ?? site.host.trim();
+  const targetHost = site.target_host?.trim();
+  const targetSni = site.target_sni?.trim();
+  const certFile = site.cert_file?.trim();
+  const keyFile = site.key_file?.trim();
+  return {
+    host: canonicalHost,
+    target: site.target.trim(),
+    ...(typeof site.preserve_host === "boolean" ? { preserve_host: site.preserve_host } : {}),
+    ...(targetHost ? { target_host: targetHost } : {}),
+    ...(targetSni ? { target_sni: targetSni } : {}),
+    ...(certFile ? { cert_file: certFile } : {}),
+    ...(keyFile ? { key_file: keyFile } : {}),
+  };
+}
+

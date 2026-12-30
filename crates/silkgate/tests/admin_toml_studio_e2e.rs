@@ -99,14 +99,11 @@ level = \"silent\"
     assert!(!exported_toml.contains(STUDIO_ADMIN_TOKEN));
     assert!(exported_toml.contains("# Operator comment preserved"));
 
-    // 3. Negative preflight validation (malformed syntax, immutable listener/target edit, & broad trusted_proxies):
+    // 3. Negative preflight validation (malformed syntax, startup listener bind/secret-path edit, & broad trusted_proxies):
     for invalid_doc in [
         "broken = [toml",
         &exported_toml.replace("bind = \"127.0.0.1:0\"", "bind = \"127.0.0.1:8181\""),
-        &exported_toml.replace(
-            "target = \"http://127.0.0.1:1\"",
-            "target = \"http://169.254.169.254\"",
-        ),
+        &format!("{exported_toml}\n[security]\nmaster_secret_file = \"/tmp/other.key\"\n"),
         &exported_toml.replace(
             "target = \"http://127.0.0.1:1\"",
             "target = \"http://127.0.0.1:1\"\ntrusted_proxies = [\"0.0.0.0/0\"]",

@@ -107,7 +107,7 @@ level = "silent"
 
 下面只放行 `chat.example.com` 的回调。访问它的 `/api/chat` 时，每个会话每分钟最多请求 30 次。`blog.example.com` 会跳过这两条规则，使用最后的 `/*`。
 
-在服务器上改完 `[[sites]]` 后，执行 `sudo systemctl reload silkgate`。这会发送 `SIGHUP`，让程序重新读取配置，已有连接不会断开。
+可以直接在控制台（「**防护策略 → 路由规则**」或「**silkgate.toml**」）添加这些站点与规则，保存后立即生效。如果直接在服务器上编辑 `/etc/silkgate/silkgate.toml`，执行 `sudo systemctl reload silkgate` 发送 `SIGHUP` 即可重载配置，已有连接不会断开。
 
 ```toml
 [[sites]]
@@ -175,9 +175,9 @@ level = "silent"
 
 `[[sites]]` 先匹配完整域名，再匹配通配符。多个通配符都匹配时，选后缀最长的一个。没有匹配项时，转给 `[server].target`。
 
-由 SilkGate 直接提供 HTTPS 时，SilkGate 会通过 SNI 选择证书。更换证书文件或修改路径后，发送 `SIGHUP` 即可重载证书。
+由 SilkGate 直接提供 HTTPS 时，SilkGate 会通过 SNI 选择证书。在已开启 HTTPS 的监听下通过控制台更新证书路径，或在证书续期替换文件后发送 `SIGHUP`，都能在不中断现有连接的情况下重载证书。
 
-控制台不能修改 `[[sites]]`。这样即使有人盗用了管理员会话，也无法通过控制台把请求转发到内网服务。新增、删除或修改站点，请在服务器上编辑 `/etc/silkgate/silkgate.toml`。执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查通过后，SilkGate 会重载配置，已有连接不会断开。
+你可以在控制台（「**防护策略 → 路由规则 → 域名和后端**」或「**防护策略 → silkgate.toml**」）直接新增、修改或删除 `[[sites]]` 站点及默认后端 `[server].target`，保存后立即生效。只有修改监听端口（`bind`、`unix_socket`）、将运行中的监听在 HTTP 与 HTTPS 之间切换，或修改启动密钥文件路径时，才需要重启 SilkGate。
 
 ### `[admin]` · Web 控制台
 

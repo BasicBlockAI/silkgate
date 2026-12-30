@@ -27,6 +27,7 @@ use super::gate_eval::{
 use super::geoip::GeoIpResolver;
 use super::reverse_proxy::{ProxyBody, UpstreamClient};
 use super::rfc9110::has_smuggling_framing_anomaly;
+use super::sni_tls::ListenerTlsReloadHandle;
 use super::trusted_ip::{
     PeerTransport, ResolvedClient, TlsFingerprintSource, resolve_client_identity,
     resolve_rfc7239_forwarded,
@@ -73,6 +74,8 @@ pub struct ProxyRuntime {
     pub admin_creds: Arc<AdminCredentialManager>,
     /// Cold-path bounded `0600` telemetry snapshot manager (`telemetry.json`).
     pub telemetry_store: Arc<TelemetrySnapshotStore>,
+    /// Live listener TLS reload handle enabling `0ms` Web Admin SNI certificate hot-swaps.
+    pub tls_listener: ListenerTlsReloadHandle,
     /// Non-blocking micro-batched `JSONL` security and verification event stream (`0` threads when `"off"`).
     pub event_log: Arc<EventLogSink>,
     /// Streaming `Hyper 1.x` HTTP/HTTPS/Unix upstream reverse-proxy client.
@@ -107,6 +110,7 @@ impl ProxyRuntime {
             metrics,
             admin_creds,
             telemetry_store: TelemetrySnapshotStore::in_memory(),
+            tls_listener: ListenerTlsReloadHandle::Unbound,
             event_log: new_shared_event_log_sink(),
             upstream: UpstreamClient::new(),
         }
@@ -145,6 +149,13 @@ impl ProxyRuntime {
     #[must_use]
     pub fn with_telemetry_store(mut self, telemetry_store: Arc<TelemetrySnapshotStore>) -> Self {
         self.telemetry_store = telemetry_store;
+        self
+    }
+
+    /// Attaches the bound listener's [`ListenerTlsReloadHandle`] so Web Admin edits can hot-swap TLS certificates.
+    #[must_use]
+    pub fn with_tls_listener(mut self, tls_listener: ListenerTlsReloadHandle) -> Self {
+        self.tls_listener = tls_listener;
         self
     }
 }

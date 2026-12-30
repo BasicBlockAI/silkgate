@@ -336,4 +336,46 @@ describe("Advanced setting interactions", () => {
     assert.equal(root.find("#rule-1 .host-filter").value, "chat.example.com");
     assert.equal(root.find("#rule-1 .pattern input").value, "/llms.txt");
   });
+
+  it("adds, configures, simulates, and hot-saves multi-domain sites and default backend in Visual Builder", async (context) => {
+    const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
+    const root = mount(context, PolicyEditorPanel, studio);
+
+    await act(() => root.button(messages.policyEditor.addSiteButton).click());
+    const hostInput = root.find(".site-host-input");
+    const targetInput = root.find(".site-target-input");
+    await act(() => hostInput.input("Shop.Example.COM."));
+    await act(() => targetInput.input("http://127.0.0.1:4500"));
+
+    // Expand TLS & Host options and verify paired cert/key validation catches half-configured certs:
+    await act(() => root.button(messages.policyEditor.siteOptionsButton).click());
+    const optionInputs = root.find(".site-row-options").querySelectorAll("input");
+    await act(() => optionInputs[0].input("/etc/ssl/shop.crt"));
+    assert.equal(optionInputs[1].getAttribute("aria-invalid"), "true");
+    await act(() => root.button(messages.policyEditor.saveHotReload).click());
+    assert.equal(update.mock.callCount(), 0);
+
+    await act(() => optionInputs[1].input("/etc/ssl/shop.key"));
+    assert.equal(optionInputs[1].getAttribute("aria-invalid"), null);
+
+    // Clicking the site test button populates `#simulation` and previews `http://127.0.0.1:4500`:
+    await act(() => root.find(".test-site").click());
+    assert.equal(root.find("#simulation").value, "shop.example.com/");
+    assert.ok(root.find(".verdict").textContent.includes("http://127.0.0.1:4500"));
+
+    await act(() => root.find("#default-upstream-target").input("http://127.0.0.1:3500"));
+    await act(() => root.button(messages.policyEditor.saveHotReload).click());
+    assert.equal(update.mock.callCount(), 1);
+    assert.deepEqual(update.mock.calls[0].arguments[1], {
+      upstream_target: "http://127.0.0.1:3500",
+      sites: [
+        {
+          host: "shop.example.com",
+          target: "http://127.0.0.1:4500",
+          cert_file: "/etc/ssl/shop.crt",
+          key_file: "/etc/ssl/shop.key",
+        },
+      ],
+    });
+  });
 });

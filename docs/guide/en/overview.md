@@ -218,7 +218,7 @@ If the check fails, fix the file and line shown in the error. Reopen the file wi
 
 ### 6. Add another domain
 
-Skip this if you only run one site. Suppose the second site is `chat.example.com` and its backend listens on port `8000`. Add this `[[sites]]` block at the end of `/etc/silkgate/silkgate.toml`:
+Skip this if you only run one site. Suppose the second site is `chat.example.com` and its backend listens on port `8000`. Add this `[[sites]]` block at the end of `/etc/silkgate/silkgate.toml` (or add it in the Web Console under **Policy Studio → Route rules → Add site**):
 
 ```toml
 [[sites]]

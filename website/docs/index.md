@@ -278,7 +278,7 @@ One SilkGate service can handle requests from several Nginx sites. This also wor
 
 In this example, `example.com` uses port `3000`, already set in `[server].target`. The second site, `chat.example.com`, uses port `8000`.
 
-1. Open `/etc/silkgate/silkgate.toml`. Add a `[[sites]]` block for the second domain as shown below. Domains without a matching entry continue to use `[server].target`.
+1. Open `/etc/silkgate/silkgate.toml`. Add a `[[sites]]` block for the second domain as shown below (or after signing into the Web Console, add it directly under **Policy Studio → Route rules → Add site**). Domains without a matching entry continue to use `[server].target`.
 
 ```toml
 [[sites]]

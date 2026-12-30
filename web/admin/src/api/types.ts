@@ -96,12 +96,17 @@ export interface MetricsSnapshot {
   readonly gearbox: GearboxTelemetrySnapshot;
 }
 
-export interface SiteView {
+export interface SiteRule {
   readonly host: string;
   readonly target: string;
   readonly preserve_host?: boolean | null;
   readonly target_host?: string | null;
   readonly target_sni?: string | null;
+  readonly cert_file?: string | null;
+  readonly key_file?: string | null;
+}
+
+export interface SiteView extends SiteRule {
   readonly has_custom_tls?: boolean;
 }
 
@@ -215,6 +220,8 @@ export interface AdminConfigResponse {
 }
 
 export interface AdminConfigPatch {
+  readonly upstream_target?: string;
+  readonly sites?: readonly SiteRule[];
   readonly protection_mode?: ProtectionMode;
   readonly bypass_token?: string;
   readonly logging?: LoggingPolicyPatch;

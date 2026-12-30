@@ -94,13 +94,11 @@ For the standalone container use `docker exec silkgate silkgate admin info --con
 
 ## 10. Multiple domains {#multi-site}
 
-### Why can't I edit sites in the Web Console?
+### Can I add or edit sites in the Web Console?
 
-The console cannot change `[[sites]]`, `[server].target` or certificate paths. This prevents someone with a stolen admin session from redirecting requests to internal services.
+Yes. Open **Policy Studio → Route rules → Domains and backends** and click **Add site** to set each domain's backend (and optional TLS certificate or `Host` overrides), or edit `[[sites]]` directly in **Policy Studio → silkgate.toml**. Changes apply immediately without restarting.
 
-Edit `/etc/silkgate/silkgate.toml` on the server. Run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` to check and apply it.
-
-You can still edit `[[routes]]` rules in the console. Use **Domain (optional)** to limit a rule to one domain.
+Only listener ports, switching an active listener between HTTP and HTTPS, and startup credential file paths require restarting SilkGate on the server.
 
 ### Why does api.example.com ask me to verify again after I’ve already verified on www.example.com?
 

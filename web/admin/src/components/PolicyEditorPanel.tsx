@@ -44,7 +44,7 @@ export function PolicyEditorPanel(props: StudioProps) {
   const errors = advancedInputErrors(config, draft.advanced);
   const patch = changes ? changedPolicy(config, draft, errors) : {};
   const dirty = rawDirty || !patch || Object.keys(patch).length > 0;
-  const multiDomainActive = hasMultiDomainPolicy(config.sites, draft.routes);
+  const multiDomainActive = hasMultiDomainPolicy(draft.sites, draft.routes);
   const showEnforceHint =
     draft.mode === "enforce" &&
     (config.security.protection_mode === "observe" ||
@@ -213,17 +213,19 @@ export function PolicyEditorPanel(props: StudioProps) {
                 <RoutesShieldCard
                   messages={messages}
                   routes={draft.routes}
-                  sites={config.sites}
-                  defaultTarget={config.upstream_target}
+                  sites={draft.sites ?? []}
+                  defaultTarget={draft.upstreamTarget ?? config.upstream_target}
                   exemptStaticAssets={draft.advanced.exemptStaticAssets}
                   onChange={(routes) => edit({ routes })}
+                  onChangeSites={(sites) => edit({ sites })}
+                  onChangeDefaultTarget={(upstreamTarget) => edit({ upstreamTarget })}
                 />
                 <BotPresetsCard
                   token={token}
                   messages={messages}
                   bots={draft.bots}
                   routes={draft.routes}
-                  sites={config.sites}
+                  sites={draft.sites ?? []}
                   multiDomainActive={multiDomainActive}
                   syncing={syncing}
                   feeds={config.bot_feeds_status}

@@ -43,6 +43,10 @@ struct SiteView {
     target_host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_sni: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cert_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_file: Option<String>,
     has_custom_tls: bool,
 }
 
@@ -54,6 +58,14 @@ impl From<&SiteConfig> for SiteView {
             preserve_host: site.preserve_host,
             target_host: site.target_host.clone(),
             target_sni: site.target_sni.clone(),
+            cert_file: site
+                .cert_file
+                .as_ref()
+                .map(|path| path.display().to_string()),
+            key_file: site
+                .key_file
+                .as_ref()
+                .map(|path| path.display().to_string()),
             has_custom_tls: site.tls_files().is_some(),
         }
     }

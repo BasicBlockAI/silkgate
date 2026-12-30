@@ -99,7 +99,7 @@ cookie_domain = "example.com"
 ```
 
 如果有子域名交给不可信的用户或服务使用，就不要填 `cookie_domain`。同一个 SilkGate 服务上的其他域名仍使用各自的 Cookie。例如，`other-site.org` 不会共用 `example.com` 的凭证。
-- **修改站点后怎么生效**：在服务器上编辑 `/etc/silkgate/silkgate.toml`。执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查通过后，SilkGate 会重载配置，已有连接不会断开。`[[routes]]` 的规则和 `host` 可以直接在控制台修改。
+- **修改站点后怎么生效**：可直接在控制台（「**防护策略 → 路由规则**」或「**silkgate.toml**」）增删站点与分域名规则，保存即生效，已有连接不会断开。如果直接在服务器上改 `/etc/silkgate/silkgate.toml`，执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` 重载即可。
 
 ## 已有多个后端，用 ForwardAuth 保留原来的转发规则 {#forwardauth}
 

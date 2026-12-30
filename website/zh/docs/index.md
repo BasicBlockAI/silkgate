@@ -278,7 +278,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 下面假设 `example.com` 的后端在 `3000` 端口，已经填进 `[server].target`。第二个站点是 `chat.example.com`，后端在 `8000` 端口。
 
-1. 打开 `/etc/silkgate/silkgate.toml`，按下面的例子添加第二个域名。没有匹配到 `[[sites]]` 的域名，仍转给 `[server].target`。
+1. 打开 `/etc/silkgate/silkgate.toml`，按下面的例子添加第二个域名（登录控制台后，也可以直接在「**防护策略 → 路由规则 → 新增站点**」里填写并保存，无需在命令行执行第 2 步的 `reload`）。没有匹配到 `[[sites]]` 的域名，仍转给 `[server].target`。
 
 ```toml
 [[sites]]

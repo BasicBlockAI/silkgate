@@ -78,9 +78,24 @@ impl ConfigStore {
     ///
     /// Returns [`ConfigError`] describing the exact syntax, semantic, or hot-reload immutability failure.
     pub fn validate_raw_toml(&self, raw_toml: &str) -> Result<TomlValidationSummary, ConfigError> {
+        self.validate_raw_toml_with(raw_toml, |_| Ok(()))
+    }
+
+    /// Parses and validates a candidate `silkgate.toml` string with an additional listener preflight
+    /// check (such as verifying replacement TLS certificate files on an active HTTPS listener).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] describing the syntax, semantic, listener-binding, or preflight failure.
+    pub fn validate_raw_toml_with(
+        &self,
+        raw_toml: &str,
+        preflight: impl FnOnce(&SilkGateConfig) -> Result<(), ConfigError>,
+    ) -> Result<TomlValidationSummary, ConfigError> {
         let current = self.active.load_full();
         let (_rendered, candidate) =
             prepare_candidate_from_raw_toml(raw_toml, &current, self.honor_env_overrides)?;
+        preflight(&candidate)?;
         Ok(TomlValidationSummary::from(&candidate))
     }
 
@@ -92,6 +107,21 @@ impl ConfigStore {
     /// Returns [`ConfigError`] and leaves both active state and disk untouched if parsing, validation,
     /// startup-binding immutability guards, or atomic persistence fail.
     pub fn apply_raw_toml(&self, raw_toml: &str) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        self.apply_raw_toml_with(raw_toml, |_| Ok(()))
+            .map(|(cfg, ())| cfg)
+    }
+
+    /// Validates, runs `preflight` (such as loading replacement TLS certificates), atomically persists
+    /// (preserving comments), and hot-swaps a full `silkgate.toml` document.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] and leaves both active state and disk untouched on any error.
+    pub fn apply_raw_toml_with<T>(
+        &self,
+        raw_toml: &str,
+        preflight: impl FnOnce(&SilkGateConfig) -> Result<T, ConfigError>,
+    ) -> Result<(Arc<SilkGateConfig>, T), ConfigError> {
         let _guard = self
             .write_gate
             .lock()
@@ -100,11 +130,12 @@ impl ConfigStore {
         let current = self.active.load_full();
         let (rendered, candidate) =
             prepare_candidate_from_raw_toml(raw_toml, &current, self.honor_env_overrides)?;
+        let prepared = preflight(&candidate)?;
         let contains_secrets = candidate.contains_inline_secrets();
         let validated = Arc::new(candidate);
         self.persist_toml_if_backed(&rendered, contains_secrets)?;
         self.publish_validated(Arc::clone(&validated));
-        Ok(validated)
+        Ok((validated, prepared))
     }
 }
 
@@ -223,30 +254,6 @@ pub(super) fn ensure_http_hot_reload_safe(
     if candidate.server.unix_socket != current.server.unix_socket {
         return Err(immutable_field_error("server.unix_socket"));
     }
-    if candidate.server.target != current.server.target {
-        return Err(immutable_field_error("server.target"));
-    }
-    if candidate.server.preserve_host != current.server.preserve_host {
-        return Err(immutable_field_error("server.preserve_host"));
-    }
-    if candidate.server.target_host != current.server.target_host {
-        return Err(immutable_field_error("server.target_host"));
-    }
-    if candidate.server.target_sni != current.server.target_sni {
-        return Err(immutable_field_error("server.target_sni"));
-    }
-    if candidate.server.target_ca_cert_file != current.server.target_ca_cert_file {
-        return Err(immutable_field_error("server.target_ca_cert_file"));
-    }
-    if candidate.server.target_insecure_skip_verify != current.server.target_insecure_skip_verify {
-        return Err(immutable_field_error("server.target_insecure_skip_verify"));
-    }
-    if candidate.tls != current.tls {
-        return Err(immutable_field_error("tls"));
-    }
-    if candidate.sites != current.sites {
-        return Err(immutable_field_error("sites"));
-    }
     if candidate.admin.enabled != current.admin.enabled {
         return Err(immutable_field_error("admin.enabled"));
     }
@@ -256,33 +263,15 @@ pub(super) fn ensure_http_hot_reload_safe(
     if candidate.admin.telemetry_file != current.admin.telemetry_file {
         return Err(immutable_field_error("admin.telemetry_file"));
     }
-    if candidate.admin.auth_token != current.admin.auth_token {
-        return Err(immutable_field_error("admin.auth_token"));
-    }
-    if candidate.admin.metrics_token != current.admin.metrics_token {
-        return Err(immutable_field_error("admin.metrics_token"));
-    }
     if candidate.security.master_secret_file != current.security.master_secret_file {
         return Err(immutable_field_error("security.master_secret_file"));
-    }
-    if candidate.geoip.asn_db_file != current.geoip.asn_db_file {
-        return Err(immutable_field_error("geoip.asn_db_file"));
-    }
-    if candidate.geoip.country_db_file != current.geoip.country_db_file {
-        return Err(immutable_field_error("geoip.country_db_file"));
-    }
-    if candidate.bots.feeds_cache_file != current.bots.feeds_cache_file {
-        return Err(immutable_field_error("bots.feeds_cache_file"));
-    }
-    if candidate.logging.file != current.logging.file {
-        return Err(immutable_field_error("logging.file"));
     }
     Ok(())
 }
 
 fn immutable_field_error(field_name: &str) -> ConfigError {
     ConfigError::Validation(format!(
-        "`{field_name}` is a startup listener, credential, or local file path setting; edit `silkgate.toml` on disk and restart or send SIGHUP"
+        "`{field_name}` is a startup listener or bootstrap credential path setting; edit `silkgate.toml` on disk and restart SilkGate"
     ))
 }
 
@@ -369,38 +358,53 @@ ai_training = \"deny\"
     }
 
     #[test]
-    fn raw_toml_rejects_startup_listener_and_filesystem_path_mutations() {
+    fn raw_toml_hot_reloads_sites_and_targets_while_rejecting_startup_socket_bindings() {
         let Ok(store) = ConfigStore::in_memory(SilkGateConfig::default_local()) else {
             return;
         };
 
-        let forbidden_edits = [
+        let startup_only_edits = [
             "[server]\nbind = \"0.0.0.0:8080\"\n",
             "[server]\nunix_socket = \"/tmp/sg.sock\"\n",
-            "[server]\ntarget = \"http://169.254.169.254\"\n",
-            "[server]\ntarget = \"unix:///tmp/origin.sock\"\n",
-            "[server]\ntarget_insecure_skip_verify = true\n",
-            "[server]\ntrusted_proxies = [\"0.0.0.0/0\"]\n",
             "[admin]\nenabled = false\n",
-            "[admin]\nauth_token = \"sg_injected_admin_bearer_token_2026\"\n",
-            "[admin]\nmetrics_token = \"sg_injected_metrics_bearer_token_2026\"\n",
+            "[admin]\ncredentials_file = \"/tmp/other.cred\"\n",
+            "[admin]\ntelemetry_file = \"/tmp/other.json\"\n",
             "[security]\nmaster_secret_file = \"/etc/passwd\"\n",
-            "[geoip]\nasn_db_file = \"/etc/hosts\"\n",
-            "[geoip]\ncountry_db_file = \"/etc/hosts\"\n",
-            "[bots]\nfeeds_cache_file = \"/tmp/hijack.json\"\n",
-            "[[sites]]\nhost = \"evil.example.com\"\ntarget = \"http://169.254.169.254\"\n",
         ];
 
-        for bad_doc in forbidden_edits {
+        for bad_doc in startup_only_edits {
             assert!(
                 store.validate_raw_toml(bad_doc).is_err(),
-                "expected immutability error for:\n{bad_doc}"
+                "expected startup-only error for:\n{bad_doc}"
             );
             assert!(
                 store.apply_raw_toml(bad_doc).is_err(),
                 "expected apply_raw_toml rejection for:\n{bad_doc}"
             );
         }
+
+        // Authenticated admin privilege CAN hot-reload `[server].target` and `[[sites]]` directly:
+        let multi_site_doc = "\
+[server]
+bind = \"127.0.0.1:8080\"
+target = \"http://127.0.0.1:3001\"
+
+[[sites]]
+host = \"chat.example.com\"
+target = \"http://127.0.0.1:8000\"
+
+[[sites]]
+host = \"sock.example.com\"
+target = \"unix:///tmp/app.sock\"
+";
+        let summary = store.validate_raw_toml(multi_site_doc);
+        assert!(
+            summary.is_ok(),
+            "expected valid multi-site summary: {summary:?}"
+        );
+        assert!(store.apply_raw_toml(multi_site_doc).is_ok());
+        assert_eq!(store.load().server.target, "http://127.0.0.1:3001");
+        assert_eq!(store.load().sites.len(), 2);
     }
 
     #[cfg(unix)]
@@ -525,17 +529,17 @@ security = { protection_mode = \"enforce\", cookie_ttl_secs = 7200, bypass_token
             Some("sg_inline_bypass_secret_token_2026")
         );
 
-        // L2: Forbidden `server.target_ca_cert_file` mutation fails with immutability error BEFORE opening disk path:
-        let ca_err = store
+        // Startup-only `server.bind` mutation fails with restart-required error:
+        let bind_err = store
             .validate_raw_toml(
-                "[server]\nbind = \"127.0.0.1:8080\"\ntarget = \"http://127.0.0.1:3000\"\ntarget_ca_cert_file = \"/dev/null/forbidden_ca.pem\"\n",
+                "[server]\nbind = \"0.0.0.0:9090\"\ntarget = \"http://127.0.0.1:3000\"\n",
             )
             .err()
             .map(|err| err.to_string())
             .unwrap_or_default();
         assert!(
-            ca_err.contains("`server.target_ca_cert_file` is a startup listener"),
-            "expected immutability error before reading CA file, got: {ca_err}"
+            bind_err.contains("`server.bind` is a startup listener"),
+            "expected startup listener error for server.bind, got: {bind_err}"
         );
 
         let _ = fs::remove_dir_all(&dir);

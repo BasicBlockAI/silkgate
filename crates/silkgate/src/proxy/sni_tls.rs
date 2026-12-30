@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use rustls::ServerConfig as RustlsServerConfig;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -11,7 +12,7 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 
 use super::listener::ListenerError;
-use crate::config::SilkGateConfig;
+use crate::config::{ConfigError, SilkGateConfig};
 use crate::core::route_policy::{
     canonicalize_host_pattern, host_pattern_matches, host_pattern_matches_rfc6125_single_label,
     normalize_request_host,
@@ -165,6 +166,62 @@ pub fn load_gateway_rustls_server_config(
         .with_cert_resolver(resolver);
     server_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Some(Arc::new(server_config)))
+}
+
+/// Live listener TLS reload handle shared with [`crate::proxy::handlers::ProxyRuntime`] and
+/// [`crate::admin::api::AdminState`] so Web Admin updates to `[tls]` or `[[sites]]` certificates
+/// hot-swap active SNI certificates in `0ms`.
+#[derive(Debug, Clone, Default)]
+pub enum ListenerTlsReloadHandle {
+    /// Standalone store or test context without an attached daemon listener.
+    #[default]
+    Unbound,
+    /// Bound plain-HTTP TCP listener (activating TLS requires restarting `silkgate`).
+    PlainHttp,
+    /// Bound HTTPS TCP listener whose [`RustlsServerConfig`] can be swapped atomically.
+    Https(Arc<ArcSwap<RustlsServerConfig>>),
+}
+
+impl ListenerTlsReloadHandle {
+    /// Validates and builds replacement TLS configuration for `candidate` before committing a config update.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if switching between plain HTTP and HTTPS on a bound listener or if
+    /// any configured PEM certificate chain or private key fails to parse or match.
+    pub fn prepare_update(
+        &self,
+        candidate: &SilkGateConfig,
+    ) -> Result<Option<Arc<RustlsServerConfig>>, ConfigError> {
+        match self {
+            Self::Unbound => Ok(None),
+            Self::PlainHttp => {
+                if candidate.has_tls_configured() {
+                    Err(ConfigError::Validation(String::from(
+                        "enabling TLS certificates on an active HTTP listener requires restarting SilkGate",
+                    )))
+                } else {
+                    Ok(None)
+                }
+            }
+            Self::Https(_) => match load_gateway_rustls_server_config(candidate) {
+                Ok(Some(fresh_tls)) => Ok(Some(fresh_tls)),
+                Ok(None) => Err(ConfigError::Validation(String::from(
+                    "cannot disable TLS on an active HTTPS listener without restarting SilkGate",
+                ))),
+                Err(err) => Err(ConfigError::Validation(format!(
+                    "TLS certificate reload failed: {err}"
+                ))),
+            },
+        }
+    }
+
+    /// Atomically publishes a pre-validated [`RustlsServerConfig`] onto an active HTTPS listener.
+    pub fn commit_update(&self, prepared: Option<Arc<RustlsServerConfig>>) {
+        if let (Self::Https(holder), Some(fresh_tls)) = (self, prepared) {
+            holder.store(fresh_tls);
+        }
+    }
 }
 
 #[cfg(test)]

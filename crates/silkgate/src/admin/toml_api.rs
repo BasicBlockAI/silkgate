@@ -69,7 +69,11 @@ pub(super) async fn handle_post_validate_toml(
         Err(err_response) => return err_response,
     };
 
-    let response = match state.config.validate_raw_toml(&payload.toml) {
+    let response = match state
+        .config
+        .validate_raw_toml_with(&payload.toml, |candidate| {
+            state.tls_listener.prepare_update(candidate).map(|_| ())
+        }) {
         Ok(summary) => RawTomlValidateResponse {
             valid: true,
             summary: Some(summary),
@@ -94,8 +98,14 @@ pub(super) async fn handle_put_raw_toml(
         Err(err_response) => return err_response,
     };
 
-    match state.config.apply_raw_toml(&payload.toml) {
-        Ok(updated) => {
+    match state
+        .config
+        .apply_raw_toml_with(&payload.toml, |candidate| {
+            state.tls_listener.prepare_update(candidate)
+        }) {
+        Ok((updated, prepared_tls)) => {
+            state.tls_listener.commit_update(prepared_tls);
+            state.geoip.reload_if_changed(&updated.geoip);
             state
                 .metrics
                 .gearbox

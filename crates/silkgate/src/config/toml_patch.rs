@@ -2,7 +2,8 @@
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
-use super::schema::BotsConfig;
+use super::schema::{BotsConfig, RouteRule};
+use super::sites::SiteConfig;
 use super::store::AdminConfigPatch;
 use crate::core::cookie::canonicalize_cookie_domain;
 use crate::core::route_policy::canonicalize_host_pattern;
@@ -44,13 +45,18 @@ fn with_section_table(document: &mut DocumentMut, section: &str, update: impl Fn
 }
 
 pub(super) fn apply_patch_to_document(document: &mut DocumentMut, patch: &AdminConfigPatch) {
-    if let Some(expose_headers) = patch.expose_identity_headers {
+    if patch.upstream_target.is_some() || patch.expose_identity_headers.is_some() {
         with_section_table(document, "server", |server_table| {
-            set_table_item(
-                server_table,
-                "expose_identity_headers",
-                value(expose_headers),
-            );
+            if let Some(raw_target) = &patch.upstream_target {
+                set_table_item(server_table, "target", value(raw_target.trim()));
+            }
+            if let Some(expose_headers) = patch.expose_identity_headers {
+                set_table_item(
+                    server_table,
+                    "expose_identity_headers",
+                    value(expose_headers),
+                );
+            }
         });
     }
 
@@ -142,32 +148,95 @@ pub(super) fn apply_patch_to_document(document: &mut DocumentMut, patch: &AdminC
         });
     }
 
-    if let Some(routes) = &patch.routes {
-        let mut array = ArrayOfTables::new();
-        for rule in routes {
-            let mut route_table = Table::new();
-            if let Some(raw_host) = rule
-                .host
-                .as_deref()
-                .map(str::trim)
-                .filter(|candidate| !candidate.is_empty())
-            {
-                let stored_host =
-                    canonicalize_host_pattern(raw_host).unwrap_or_else(|_| raw_host.to_owned());
-                route_table.insert("host", value(stored_host));
-            }
-            route_table.insert("pattern", value(rule.pattern.as_str()));
-            route_table.insert("level", value(rule.level.as_str()));
-            if let Some(rpm) = rule.session_rpm {
-                route_table.insert("session_rpm", value(i64::from(rpm)));
-            }
-            if rule.require_dynamic_sig {
-                route_table.insert("require_dynamic_sig", value(true));
-            }
-            array.push(route_table);
-        }
-        document.insert("routes", Item::ArrayOfTables(array));
+    if let Some(sites) = &patch.sites {
+        apply_sites_patch(document, sites);
     }
+
+    if let Some(routes) = &patch.routes {
+        apply_routes_patch(document, routes);
+    }
+}
+
+fn apply_sites_patch(document: &mut DocumentMut, sites: &[SiteConfig]) {
+    if sites.is_empty() {
+        document.remove("sites");
+        return;
+    }
+    let mut sites_array = ArrayOfTables::new();
+    for site in sites {
+        let mut site_table = Table::new();
+        let raw_host = site.host.trim();
+        let stored_host =
+            canonicalize_host_pattern(raw_host).unwrap_or_else(|_| raw_host.to_owned());
+        site_table.insert("host", value(stored_host));
+        site_table.insert("target", value(site.target.trim()));
+        if let Some(preserve) = site.preserve_host {
+            site_table.insert("preserve_host", value(preserve));
+        }
+        if let Some(target_host) = site
+            .target_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            site_table.insert("target_host", value(target_host));
+        }
+        if let Some(target_sni) = site
+            .target_sni
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            site_table.insert("target_sni", value(target_sni));
+        }
+        if let Some(cert_file) = site
+            .cert_file
+            .as_deref()
+            .and_then(|p| p.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            site_table.insert("cert_file", value(cert_file));
+        }
+        if let Some(key_file) = site
+            .key_file
+            .as_deref()
+            .and_then(|p| p.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            site_table.insert("key_file", value(key_file));
+        }
+        sites_array.push(site_table);
+    }
+    document.insert("sites", Item::ArrayOfTables(sites_array));
+}
+
+fn apply_routes_patch(document: &mut DocumentMut, routes: &[RouteRule]) {
+    let mut array = ArrayOfTables::new();
+    for rule in routes {
+        let mut route_table = Table::new();
+        if let Some(raw_host) = rule
+            .host
+            .as_deref()
+            .map(str::trim)
+            .filter(|candidate| !candidate.is_empty())
+        {
+            let stored_host =
+                canonicalize_host_pattern(raw_host).unwrap_or_else(|_| raw_host.to_owned());
+            route_table.insert("host", value(stored_host));
+        }
+        route_table.insert("pattern", value(rule.pattern.as_str()));
+        route_table.insert("level", value(rule.level.as_str()));
+        if let Some(rpm) = rule.session_rpm {
+            route_table.insert("session_rpm", value(i64::from(rpm)));
+        }
+        if rule.require_dynamic_sig {
+            route_table.insert("require_dynamic_sig", value(true));
+        }
+        array.push(route_table);
+    }
+    document.insert("routes", Item::ArrayOfTables(array));
 }
 
 fn apply_security_patch(security_table: &mut Table, patch: &AdminConfigPatch) {

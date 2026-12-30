@@ -17,7 +17,7 @@ use crate::proxy::bot_feeds::spawn_bot_feed_sync_loop;
 use crate::proxy::fcrdns::FcrDnsVerifier;
 use crate::proxy::handlers::ProxyRuntime;
 use crate::proxy::listener::serve_reloadable_tcp_listener;
-use crate::proxy::sni_tls::load_gateway_rustls_server_config;
+use crate::proxy::sni_tls::{ListenerTlsReloadHandle, load_gateway_rustls_server_config};
 
 /// Active in-process `SilkGate` listener fleet shared between `silkgate serve` and `silkgate nginx supervise`.
 pub(super) struct RunningGateway {
@@ -168,21 +168,31 @@ pub(super) async fn start_gateway_listeners(
         tls_config,
     } = bind_configured_sockets(&initial_config, unix_socket_mode).await?;
 
+    let tls_holder = tls_config.map(|cfg| Arc::new(ArcSwap::new(cfg)));
+    let tls_reload_handle = match &tls_holder {
+        Some(holder) => ListenerTlsReloadHandle::Https(Arc::clone(holder)),
+        None => ListenerTlsReloadHandle::PlainHttp,
+    };
     let metrics = Arc::new(GatewayMetrics::new());
     let telemetry_store =
         TelemetrySnapshotStore::open_and_restore(initial_config.admin_telemetry_file(), &metrics);
-    let (runtime, admin_bootstrap) =
-        match build_proxy_runtime(&store, &initial_config, &metrics, &telemetry_store) {
-            Ok(pair) => pair,
-            Err(err) => {
-                eprintln!("failed to initialize gateway secrets or admin credentials: {err}");
-                return Err(ExitCode::FAILURE);
-            }
-        };
+    let (runtime, admin_bootstrap) = match build_proxy_runtime(
+        &store,
+        &initial_config,
+        &metrics,
+        &telemetry_store,
+        tls_reload_handle,
+    ) {
+        Ok(pair) => pair,
+        Err(err) => {
+            eprintln!("failed to initialize gateway secrets or admin credentials: {err}");
+            return Err(ExitCode::FAILURE);
+        }
+    };
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (listener_failed_tx, listener_failed_rx) = watch::channel(false);
-    let scheme = if tls_config.is_some() {
+    let scheme = if tls_holder.is_some() {
         "https"
     } else {
         "http"
@@ -201,7 +211,6 @@ pub(super) async fn start_gateway_listeners(
     admin::print_first_boot_admin_banner(&initial_config, scheme, &admin_bootstrap);
     drop(admin_bootstrap);
 
-    let tls_holder = tls_config.map(|cfg| Arc::new(ArcSwap::new(cfg)));
     let mut join_handles = Vec::new();
     let tcp_shutdown = shutdown_rx.clone();
     let tcp_runtime = Arc::clone(&runtime);
@@ -287,6 +296,7 @@ fn build_proxy_runtime(
     initial_config: &SilkGateConfig,
     metrics: &Arc<GatewayMetrics>,
     telemetry_store: &Arc<TelemetrySnapshotStore>,
+    tls_listener: ListenerTlsReloadHandle,
 ) -> Result<(Arc<ProxyRuntime>, AdminBootstrapReport), ConfigError> {
     let master_secret = MasterSecret::load_or_create(initial_config.master_secret_file())?;
     let (admin_creds, bootstrap_report) =
@@ -300,7 +310,8 @@ fn build_proxy_runtime(
             Arc::clone(metrics),
         )
         .with_admin_credentials(admin_creds)
-        .with_telemetry_store(Arc::clone(telemetry_store)),
+        .with_telemetry_store(Arc::clone(telemetry_store))
+        .with_tls_listener(tls_listener),
     );
     Ok((runtime, bootstrap_report))
 }

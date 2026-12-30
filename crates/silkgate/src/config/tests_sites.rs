@@ -300,19 +300,17 @@ level = \"silent\"
 
     let before = store.load();
 
-    // 1. Any HTTP hot-reload modification to `sites` (target, host, cert_file, adding a site) is rejected:
-    let mut mutated_target = (**before).clone();
-    if let Some(first_site) = mutated_target.sites.first_mut() {
-        first_site.target = String::from("http://169.254.169.254");
-    }
-    assert!(ensure_http_hot_reload_safe(&before, &mutated_target).is_err());
+    // 1. Authenticated Web Admin hot-reload allows updating `sites` and `server.target`, while
+    //    rejecting startup socket bindings (`server.bind`, `security.master_secret_file`):
+    let mut mutated_sites = (**before).clone();
+    mutated_sites
+        .sites
+        .push(SiteConfig::new("shop.example.com", "http://127.0.0.1:4500"));
+    assert!(ensure_http_hot_reload_safe(&before, &mutated_sites).is_ok());
 
-    let mut added_site = (**before).clone();
-    added_site.sites.push(SiteConfig::new(
-        "evil.example.com",
-        "unix:///var/run/docker.sock",
-    ));
-    assert!(ensure_http_hot_reload_safe(&before, &added_site).is_err());
+    let mut mutated_bind = (**before).clone();
+    mutated_bind.server.bind = String::from("0.0.0.0:9090");
+    assert!(ensure_http_hot_reload_safe(&before, &mutated_bind).is_err());
 
     // 2. Hostless 1-click `prepend_exempt_route_for_host(None, ...)` is REJECTED whenever multi-domain is active
     //    (both with `[[sites]]` AND in `ForwardAuth`-only configs where `sites` is empty but `routes` has `host`):
@@ -354,14 +352,28 @@ level = \"silent\"
     assert!(disk_after_allowlist.contains("[[sites]]"));
     assert!(disk_after_allowlist.contains("target = \"http://127.0.0.1:3001\""));
 
-    // 4. Visual `AdminConfigPatch` updating route rules preserves `host` fields cleanly on disk:
+    // 4. Visual `AdminConfigPatch` updating `upstream_target`, `sites`, and `routes` preserves
+    //    comments and `host` fields cleanly on disk:
     let mut patched_routes = (*idempotent.routes).to_vec();
     patched_routes
         .push(RouteRule::new("/health", RouteGateLevel::Exempt).with_host("*.example.com"));
     let after_patch = store.apply_admin_patch(&AdminConfigPatch {
+        upstream_target: Some(String::from("http://127.0.0.1:3050")),
+        sites: Some(vec![
+            SiteConfig::new("blog.example.com", "http://127.0.0.1:3001"),
+            SiteConfig::new("Shop.Example.COM.", "http://127.0.0.1:4050"),
+        ]),
         routes: Some(patched_routes),
         ..AdminConfigPatch::default()
     })?;
+    assert_eq!(after_patch.server.target, "http://127.0.0.1:3050");
+    assert_eq!(after_patch.sites.len(), 2);
+    assert_eq!(
+        after_patch
+            .resolve_upstream_for_host(Some("shop.example.com"))
+            .target,
+        "http://127.0.0.1:4050"
+    );
     assert_eq!(after_patch.routes.len(), 4);
 
     // 5. `SIGHUP` `reload_from_disk_with` rolls back completely if preflight TLS validation fails,
@@ -380,7 +392,7 @@ level = \"silent\"
     });
     assert!(failed_preflight.is_err());
     assert_eq!(store.revision(), rev_before_sighup);
-    assert_eq!(store.load().sites.len(), 1);
+    assert_eq!(store.load().sites.len(), 2);
     assert!(
         store
             .load()
@@ -390,9 +402,9 @@ level = \"silent\"
 
     let (reloaded, preflight_sites_count) =
         store.reload_from_disk_with(|candidate| Ok(candidate.sites.len()))?;
-    assert_eq!(preflight_sites_count, 2);
+    assert_eq!(preflight_sites_count, 3);
     assert_eq!(store.revision(), rev_before_sighup + 1);
-    assert_eq!(reloaded.sites.len(), 2);
+    assert_eq!(reloaded.sites.len(), 3);
     assert_eq!(
         reloaded
             .resolve_upstream_for_host(Some("chat.example.com"))

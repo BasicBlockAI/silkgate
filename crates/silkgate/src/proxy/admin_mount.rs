@@ -58,15 +58,18 @@ pub(super) async fn dispatch_same_port_admin(
             entry_path,
             sub_path,
         } => {
-            let admin_state = Arc::new(AdminState::from_parts(
-                Arc::clone(&runtime.config),
-                Arc::clone(&runtime.metrics),
-                Arc::clone(&runtime.bot_feeds),
-                Arc::clone(&runtime.geoip),
-                Arc::clone(&runtime.admin_creds),
-                Arc::clone(&runtime.master_secret),
-                Arc::clone(&runtime.telemetry_store),
-            ));
+            let admin_state = Arc::new(
+                AdminState::from_parts(
+                    Arc::clone(&runtime.config),
+                    Arc::clone(&runtime.metrics),
+                    Arc::clone(&runtime.bot_feeds),
+                    Arc::clone(&runtime.geoip),
+                    Arc::clone(&runtime.admin_creds),
+                    Arc::clone(&runtime.master_secret),
+                    Arc::clone(&runtime.telemetry_store),
+                )
+                .with_tls_listener(runtime.tls_listener.clone()),
+            );
             let admin_context = AdminRequestContext {
                 mount_prefix: entry_path,
                 client_ip: client.client_ip,

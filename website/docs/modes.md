@@ -99,7 +99,7 @@ cookie_domain = "example.com"
 ```
 
 Leave `cookie_domain` unset if any subdomain belongs to an untrusted user or service. Other domains served by the same SilkGate instance keep separate cookies. For example, `other-site.org` does not share the `example.com` cookie.
-- **Applying site changes:** Edit `/etc/silkgate/silkgate.toml` on the server. Run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` to check and reload it. Existing connections stay open. You can edit `[[routes]]` rules, including their `host` fields, in the Web Console.
+- **Applying site changes:** Add or edit sites and per-domain rules directly in the Web Console (**Policy Studio → Route rules** or **silkgate.toml**); changes apply immediately without dropping connections. If you edit `/etc/silkgate/silkgate.toml` on the server instead, run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`.
 
 ## Keep multiple backends with ForwardAuth {#forwardauth}
 

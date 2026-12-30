@@ -19,6 +19,7 @@ use super::schema::{
     BotsConfig, ConfigError, IpRuleMode, ProtectionMode, RouteGateLevel, RouteRule, SilkGateConfig,
     parse_flexible_ip_net,
 };
+use super::sites::SiteConfig;
 use super::toml_patch::apply_patch_to_document;
 pub(super) use super::toml_patch::set_table_item;
 
@@ -26,6 +27,9 @@ pub(super) use super::toml_patch::set_table_item;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminConfigPatch {
+    /// Updated default upstream origin target (`[server].target`).
+    #[serde(default)]
+    pub upstream_target: Option<String>,
     /// Updated global protection mode (`"enforce" | "observe"`).
     #[serde(default)]
     pub protection_mode: Option<ProtectionMode>,
@@ -71,6 +75,9 @@ pub struct AdminConfigPatch {
     /// Updated non-blocking `JSONL` security event stream mode (`"off" | "file" | "stdout"`).
     #[serde(default)]
     pub logging: Option<LoggingPolicyPatch>,
+    /// Updated multi-domain virtual-host routing & SNI TLS table (`[[sites]]`).
+    #[serde(default)]
+    pub sites: Option<Vec<SiteConfig>>,
     /// Updated ordered `[[routes]]` table list.
     #[serde(default)]
     pub routes: Option<Vec<RouteRule>>,
@@ -211,7 +218,23 @@ impl ConfigStore {
         &self,
         patch: &AdminConfigPatch,
     ) -> Result<Arc<SilkGateConfig>, ConfigError> {
-        self.apply_patch_locked(|_| Some(patch.clone()))
+        self.apply_admin_patch_with(patch, |_| Ok(()))
+            .map(|(cfg, ())| cfg)
+    }
+
+    /// Applies a Web Admin configuration patch after running `preflight` (such as parsing replacement
+    /// TLS certificate chains) under the store write lock before persisting or swapping active state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] and leaves both active state and disk untouched if validation,
+    /// `preflight`, or atomic persistence fails.
+    pub fn apply_admin_patch_with<T>(
+        &self,
+        patch: &AdminConfigPatch,
+        preflight: impl FnOnce(&SilkGateConfig) -> Result<T, ConfigError>,
+    ) -> Result<(Arc<SilkGateConfig>, T), ConfigError> {
+        self.try_apply_patch_locked_with(|_| Ok(Some(patch.clone())), preflight)
     }
 
     fn apply_patch_locked(
@@ -225,6 +248,15 @@ impl ConfigStore {
         &self,
         build_patch: impl FnOnce(&SilkGateConfig) -> Result<Option<AdminConfigPatch>, ConfigError>,
     ) -> Result<Arc<SilkGateConfig>, ConfigError> {
+        self.try_apply_patch_locked_with(build_patch, |_| Ok(()))
+            .map(|(cfg, ())| cfg)
+    }
+
+    fn try_apply_patch_locked_with<T>(
+        &self,
+        build_patch: impl FnOnce(&SilkGateConfig) -> Result<Option<AdminConfigPatch>, ConfigError>,
+        preflight: impl FnOnce(&SilkGateConfig) -> Result<T, ConfigError>,
+    ) -> Result<(Arc<SilkGateConfig>, T), ConfigError> {
         let _guard = self
             .write_gate
             .lock()
@@ -232,7 +264,8 @@ impl ConfigStore {
 
         let current = self.active.load_full();
         let Some(patch) = build_patch(&current)? else {
-            return Ok(current);
+            let prepared = preflight(&current)?;
+            return Ok((current, prepared));
         };
         let base_toml = self.read_current_toml_text()?;
         let mut document: DocumentMut = base_toml.parse()?;
@@ -246,11 +279,12 @@ impl ConfigStore {
         super::raw_toml::ensure_http_hot_reload_safe(&current, &parsed)?;
         parsed.validate()?;
         parsed.rebuild_compiled_indexes();
+        let prepared = preflight(&parsed)?;
         let contains_secrets = parsed.contains_inline_secrets();
         let validated = Arc::new(parsed);
         self.persist_toml_if_backed(&rendered, contains_secrets)?;
         self.publish_validated(Arc::clone(&validated));
-        Ok(validated)
+        Ok((validated, prepared))
     }
 
     /// Prepends an `"exempt"` route rule for 1-click false-positive allowlisting from the Admin UI.

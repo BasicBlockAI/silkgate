@@ -462,10 +462,70 @@ level = \"silent\"
     assert!(saved_toml.contains("target = \"http://127.0.0.1:8000\""));
     assert!(saved_toml.contains("host = \"blog.example.test\""));
 
-    // 4. Attempting to mutate `[[sites]]` upstream targets over HTTP `PUT /api/config/toml` is blocked:
-    let hijacked = saved_toml.replace("http://127.0.0.1:8000", "http://169.254.169.254");
-    let raw_payload = serde_json::json!({ "toml": hijacked }).to_string();
-    let (st_hijack, _, hijack_err) = send_http1_request(
+    // 4. Unauthenticated `PUT /api/config` is strictly rejected (`401 Unauthorized`), while an
+    //    authenticated admin CAN hot-add a new `[[sites]]` backend over `PUT /api/config` in `0ms`
+    //    without restarting or sending `SIGHUP`:
+    let (st_unauth, _, _) = send_http1_request(
+        addr,
+        Method::PUT,
+        &format!("{admin_slug}/api/config"),
+        &[
+            ("host", "127.0.0.1"),
+            ("x-silkgate-admin", "1"),
+            ("content-type", "application/json"),
+        ],
+        Bytes::from_static(
+            br#"{"sites":[{"host":"shop.example.test","target":"http://127.0.0.1:9999"}]}"#,
+        ),
+    )
+    .await?;
+    assert_eq!(st_unauth, StatusCode::UNAUTHORIZED);
+
+    let shop_origin = spawn_tagged_origin("shop", shutdown_tx.subscribe()).await?;
+    let patch_body = serde_json::json!({
+        "sites": [
+            { "host": "chat.example.test", "target": "http://127.0.0.1:8000" },
+            { "host": "shop.example.test", "target": format!("http://{shop_origin}") }
+        ],
+        "routes": [
+            { "host": "shop.example.test", "pattern": "/open", "level": "exempt" },
+            { "host": "blog.example.test", "pattern": "/hook/pay", "level": "exempt" },
+            { "host": "chat.example.test", "pattern": "/api/public", "level": "exempt" },
+            { "pattern": "/*", "level": "silent" }
+        ]
+    })
+    .to_string();
+    let (st_add_site, _, _) = send_http1_request(
+        addr,
+        Method::PUT,
+        &format!("{admin_slug}/api/config"),
+        &[
+            ("host", "127.0.0.1"),
+            ("authorization", &bearer),
+            ("x-silkgate-admin", "1"),
+            ("content-type", "application/json"),
+        ],
+        Bytes::from(patch_body),
+    )
+    .await?;
+    assert_eq!(st_add_site, StatusCode::OK);
+
+    let (st_shop_live, _, shop_body) = send_http1_request(
+        addr,
+        Method::GET,
+        "/open",
+        &[("host", "shop.example.test")],
+        Bytes::new(),
+    )
+    .await?;
+    assert_eq!(st_shop_live, StatusCode::OK);
+    assert_eq!(shop_body, "shop|host=shop.example.test|path=/open");
+
+    // Startup socket binding (`server.bind`) still requires a restart:
+    let latest_toml = fs::read_to_string(&cfg_path)?;
+    let mutated_bind = latest_toml.replace("127.0.0.1:8080", "0.0.0.0:8088");
+    let raw_payload = serde_json::json!({ "toml": mutated_bind }).to_string();
+    let (st_bind, _, bind_err) = send_http1_request(
         addr,
         Method::PUT,
         &format!("{admin_slug}/api/config/toml"),
@@ -478,8 +538,8 @@ level = \"silent\"
         Bytes::from(raw_payload),
     )
     .await?;
-    assert_eq!(st_hijack, StatusCode::BAD_REQUEST);
-    assert!(hijack_err.contains("`sites` is a startup listener"));
+    assert_eq!(st_bind, StatusCode::BAD_REQUEST);
+    assert!(bind_err.contains("`server.bind` is a startup listener"));
 
     let _ = shutdown_tx.send(true);
     let _ = fs::remove_dir_all(&dir);

@@ -107,7 +107,7 @@ Use `[[sites]]` to choose a backend for each domain. Use `host` in `[[routes]]` 
 
 In this example, only `chat.example.com` gets the webhook exemption. Each session can call its `/api/chat` endpoint 30 times per minute. Requests to `blog.example.com` skip those two rules and use the final `/*` rule.
 
-After editing `[[sites]]` on the server, run `sudo systemctl reload silkgate` to read the changes. This sends `SIGHUP` and keeps existing connections open.
+You can add these sites and rules directly in the Web Console (**Policy Studio → Route rules** or **silkgate.toml**) and apply them immediately. If you edit `/etc/silkgate/silkgate.toml` on the server instead, run `sudo systemctl reload silkgate` to send `SIGHUP` without closing existing connections.
 
 ```toml
 [[sites]]
@@ -175,9 +175,9 @@ When SilkGate chooses the backend, add a `[[sites]]` block for each domain you w
 
 For `[[sites]]`, exact domains take priority over wildcards. If several wildcards match, the longest suffix wins. Domains with no matching entry use `[server].target`.
 
-For direct HTTPS, SilkGate uses SNI to choose the site's certificate. After changing certificate files or paths, reload SilkGate with `SIGHUP`.
+For direct HTTPS, SilkGate uses SNI to choose the site's certificate. Updating certificate paths in the Web Console (on an active HTTPS listener) or replacing renewed certificate files and sending `SIGHUP` reloads certificates without dropping connections.
 
-The Web Console cannot change `[[sites]]`. This prevents someone with a stolen admin session from changing backends to reach internal services. To add, remove or edit a site, open `/etc/silkgate/silkgate.toml` on the server. Run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` to check and apply it. Existing connections stay open.
+You can add, edit or remove `[[sites]]` entries and the default `[server].target` backend directly in the Web Console (**Policy Studio → Route rules → Domains and backends** or **Policy Studio → silkgate.toml**). Changes take effect immediately. Only listener ports (`bind`, `unix_socket`), switching an active listener between HTTP and HTTPS, and startup credential file paths require restarting SilkGate.
 
 ### `[admin]` · Web Console
 

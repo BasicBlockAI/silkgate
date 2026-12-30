@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks";
-import type { RouteGateLevel, RouteRule, SiteView } from "../api/client";
+import type { RouteGateLevel, RouteRule, SiteRule, SiteView } from "../api/client";
 import type { AdminLocaleMessages } from "../i18n/types";
 import { resolveSimulatedBackend, simulatePathResolution } from "../utils/inspector-helpers";
 import {
@@ -15,6 +15,7 @@ import {
   upsertQuickRouteTemplate,
 } from "../utils/policy-helpers";
 import { CopyButton, HelpTip, Icon } from "./Controls";
+import { SitesEditor } from "./SitesEditor";
 import { SwitchToggle } from "./SwitchToggle";
 
 interface RoutesProps {
@@ -24,6 +25,8 @@ interface RoutesProps {
   defaultTarget?: string;
   exemptStaticAssets?: boolean;
   onChange: (rules: readonly RouteRule[]) => void;
+  onChangeSites?: (sites: readonly SiteRule[]) => void;
+  onChangeDefaultTarget?: (target: string) => void;
 }
 
 export function RoutesShieldCard({
@@ -33,6 +36,8 @@ export function RoutesShieldCard({
   defaultTarget,
   exemptStaticAssets = true,
   onChange,
+  onChangeSites,
+  onChangeDefaultTarget,
 }: RoutesProps) {
   const [path, setPath] = useState("");
   const [templateHost, setTemplateHost] = useState("");
@@ -99,47 +104,63 @@ export function RoutesShieldCard({
         </button>
       </div>
       <p>{copy.routesGuideSummary}</p>
-      {!!sites?.length && (
-        <div class="sites-overview">
-          <div class="between">
-            <strong>{copy.sitesOverviewTitle}</strong>
-            <small>{copy.sitesOverviewHint}</small>
-          </div>
-          <div class="sites-list">
-            {sites.map((site) => {
-              const normalizedSiteHost = canonicalizeRouteHostScope(site.host) ?? site.host;
-              const isSelected =
-                activeTemplateHost === normalizedSiteHost ||
-                result?.simulatedHost === normalizedSiteHost;
-              return (
-                <button
-                  type="button"
-                  class="site-chip interactive"
-                  key={site.host}
-                  aria-pressed={isSelected}
-                  onClick={() => {
-                    setTemplateHost(normalizedSiteHost);
-                    setPath((current) => applyHostToSimulatorInput(current, site.host));
-                  }}
-                >
-                  <code>{site.host}</code>
+      {onChangeSites && onChangeDefaultTarget ? (
+        <SitesEditor
+          messages={messages}
+          sites={sites ?? []}
+          defaultTarget={defaultTarget ?? ""}
+          activeSimulatedHost={result?.simulatedHost ?? null}
+          onChangeSites={onChangeSites}
+          onChangeDefaultTarget={onChangeDefaultTarget}
+          onSelectSiteHost={(siteHost) => {
+            const normalized = canonicalizeRouteHostScope(siteHost) ?? siteHost;
+            setTemplateHost(normalized);
+            setPath((current) => applyHostToSimulatorInput(current, siteHost));
+          }}
+        />
+      ) : (
+        !!sites?.length && (
+          <div class="sites-overview">
+            <div class="between">
+              <strong>{copy.sitesOverviewTitle}</strong>
+              <small>{copy.sitesOverviewHint}</small>
+            </div>
+            <div class="sites-list">
+              {sites.map((site) => {
+                const normalizedSiteHost = canonicalizeRouteHostScope(site.host) ?? site.host;
+                const isSelected =
+                  activeTemplateHost === normalizedSiteHost ||
+                  result?.simulatedHost === normalizedSiteHost;
+                return (
+                  <button
+                    type="button"
+                    class="site-chip interactive"
+                    key={site.host}
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      setTemplateHost(normalizedSiteHost);
+                      setPath((current) => applyHostToSimulatorInput(current, site.host));
+                    }}
+                  >
+                    <code>{site.host}</code>
+                    <Icon name="arrow" size={13} />
+                    <code>{site.target}</code>
+                    {(site.has_custom_tls || (site.cert_file && site.key_file)) && (
+                      <span class="badge badge-ok">{copy.sitesCustomTlsBadge}</span>
+                    )}
+                  </button>
+                );
+              })}
+              {defaultTarget && (
+                <div class="site-chip fallback">
+                  <span>{copy.sitesDefaultLabel}</span>
                   <Icon name="arrow" size={13} />
-                  <code>{site.target}</code>
-                  {site.has_custom_tls && (
-                    <span class="badge badge-ok">{copy.sitesCustomTlsBadge}</span>
-                  )}
-                </button>
-              );
-            })}
-            {defaultTarget && (
-              <div class="site-chip fallback">
-                <span>{copy.sitesDefaultLabel}</span>
-                <Icon name="arrow" size={13} />
-                <code>{defaultTarget}</code>
-              </div>
-            )}
+                  <code>{defaultTarget}</code>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        )
       )}
       {hasRootExemptSpaConflict(routes) && (
         <div class="notice warn" role="status">

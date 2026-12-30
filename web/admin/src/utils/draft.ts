@@ -4,12 +4,14 @@ import type {
   BotsConfig,
   ProtectionMode,
   RouteRule,
+  SiteRule,
 } from "../api/client";
 import {
   type AdvancedPolicyDraft,
   createAdvancedPolicyDraft,
   isValidBypassToken,
   isValidLogSize,
+  normalizeSiteRule,
   parseAsnCsvInput,
   splitIpCsvInput,
 } from "./policy-helpers";
@@ -22,6 +24,8 @@ import {
 
 export interface PolicyDraft {
   mode: ProtectionMode;
+  upstreamTarget?: string;
+  sites?: readonly SiteRule[];
   routes: readonly RouteRule[];
   bots: BotsConfig;
   advanced: AdvancedPolicyDraft;
@@ -30,6 +34,8 @@ export interface PolicyDraft {
 export function createDraft(config: AdminConfigResponse): PolicyDraft {
   return {
     mode: config.security.protection_mode,
+    upstreamTarget: config.upstream_target ?? "",
+    sites: (config.sites ?? []).map(normalizeSiteRule),
     routes: config.routes,
     bots: config.bots,
     advanced: createAdvancedPolicyDraft(config),
@@ -50,7 +56,10 @@ export function advancedInputErrors(config: AdminConfigResponse, draft: Advanced
 
 export type AdvancedInputErrors = ReturnType<typeof advancedInputErrors>;
 
-function toPatch(config: AdminConfigResponse, { mode, routes, bots, advanced }: PolicyDraft): AdminConfigPatch | null {
+function toPatch(
+  config: AdminConfigResponse,
+  { mode, upstreamTarget, sites, routes, bots, advanced }: PolicyDraft,
+): AdminConfigPatch | null {
   const escalate = parseAsnCsvInput(advanced.escalateAsnsInput);
   const deny = parseAsnCsvInput(advanced.denyAsnsInput);
   const { event_log, max_file_size_mb } = advanced.logging;
@@ -66,6 +75,8 @@ function toPatch(config: AdminConfigResponse, { mode, routes, bots, advanced }: 
 
   return {
     ...(bypassToken !== undefined && { bypass_token: bypassToken }),
+    upstream_target: (upstreamTarget ?? config.upstream_target ?? "").trim(),
+    sites: (sites ?? config.sites ?? []).map(normalizeSiteRule),
     logging: { event_log, max_file_size_mb },
     protection_mode: mode,
     expose_identity_headers: advanced.exposeIdentityHeaders,

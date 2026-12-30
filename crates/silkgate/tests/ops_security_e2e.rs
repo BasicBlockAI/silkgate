@@ -279,10 +279,8 @@ async fn admin_password_rotation_bypass_token_stripping_and_jsonl_event_stream_w
     assert!(!exported_toml.contains(bypass_secret));
     assert!(exported_toml.contains(REDACTED_TOML_SECRET));
 
-    let hijack_log_toml = exported_toml.replace(
-        &event_log_path.display().to_string(),
-        "/tmp/hijacked-events.jsonl",
-    );
+    let startup_only_toml =
+        format!("{exported_toml}\n[security]\nmaster_secret_file = \"/tmp/other-master.key\"\n");
     let hijack_res = client
         .request(
             Request::builder()
@@ -294,7 +292,7 @@ async fn admin_password_rotation_bypass_token_stripping_and_jsonl_event_stream_w
                 .header(header::CONTENT_TYPE, "application/json")
                 .header("x-silkgate-admin", "1")
                 .body(Full::new(Bytes::from(
-                    serde_json::json!({ "toml": hijack_log_toml }).to_string(),
+                    serde_json::json!({ "toml": startup_only_toml }).to_string(),
                 )))?,
         )
         .await?;

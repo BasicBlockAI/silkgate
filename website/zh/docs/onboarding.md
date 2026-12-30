@@ -70,6 +70,6 @@ level = "exempt"
 
 习惯直接改文件的话，打开**防护策略 → silkgate.toml**，先点**语法预检**，再点**保存并立即生效**。它和可视化配置改的是同一份文件。
 
-`[[sites]]` 和 `[server].target` 不能在浏览器里修改。新增域名后端时，请在服务器上编辑 `/etc/silkgate/silkgate.toml`。执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查通过后，SilkGate 会重载配置。
+要新增或修改站点的转发后端，可以直接在「**防护策略 → 路由规则 → 域名和后端**」中点「**新增站点**」，或在「**防护策略 → silkgate.toml**」中编辑 `[[sites]]`，保存后立即生效。只有修改监听端口、将运行中的监听在 HTTP 与 HTTPS 之间切换，或修改启动密钥路径时，才需要到服务器上重启 SilkGate。
 
 [查看五套常用配置](/zh/docs/configuration)。
