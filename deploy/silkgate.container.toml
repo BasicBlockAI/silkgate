@@ -18,6 +18,11 @@ expose_identity_headers = false
 # Add your Docker Compose / Kubernetes ingress reverse-proxy CIDR here when terminating TLS upstream:
 trusted_proxies = ["127.0.0.1/32", "::1/128"]
 
+# Optional multi-domain virtual hosts (`docker kill --signal=HUP silkgate` after editing):
+# [[sites]]
+# host = "chat.example.com"
+# target = "http://chat-app:8000"
+
 [admin]
 enabled = true
 default_locale = "auto"

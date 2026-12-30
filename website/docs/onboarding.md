@@ -21,7 +21,7 @@ In this mode a log entry saying a request *would* get `403` is a prediction. You
 
 ## 3. Exempt known paths and download GeoIP
 
-Open **Live Inspector → Observed**, search for a path you recognize, such as `/api/webhook/stripe`, and expand the row. Click **Exempt path**. This immediately puts that exact path first. A different callback needs its own rule.
+Open **Live Inspector → Observed**, search for a path you recognize, such as `/api/webhook/stripe`, and expand the row. Click **Exempt path**. This immediately puts that exact path first. A different callback needs its own rule. When multiple domains are configured (`[[sites]]` or domain-scoped `[[routes]]`), each event displays its domain and **Exempt path** scopes the new exemption to that domain automatically so other sites on the server stay protected (malformed requests without a valid `Host` omit the 1-click button; leave **Domain (optional)** blank in **Policy Studio → Route rules** if a rule should cover every domain).
 
 For a whole family of callbacks, use **Policy Studio → Route rules**. Add the following rules above `/api/*` and `/*` only if these are your real paths. Keep your app's login and signature checks.
 
@@ -39,7 +39,7 @@ pattern = "/healthz"
 level = "exempt"
 ```
 
-Try `/api/webhook/stripe` and `/api/chat` in **Route simulator**. The first should be exempt and the second should still be protected. Don't exempt every observed row. A browser's first page visit is supposed to appear here too. [If both clients share a URL, split the paths first.](/docs/configuration#shared-api)
+Try `/api/webhook/stripe` and `/api/chat` in **Route simulator** (or include a domain, such as `chat.example.com/api/chat`, to check both the matching rule and its `[[sites]]` backend). The first should be exempt and the second should still be protected. Don't exempt every observed row. A browser's first page visit is supposed to appear here too. [If both clients share a URL, split the paths first.](/docs/configuration#shared-api)
 
 Save any edits. In **Overview**, click **Download GeoIP DB** in the top notice if it appears. It adds country and network labels for new traffic. [See how cloud networks affect checks.](/docs/bots-and-geoip)
 
@@ -60,4 +60,4 @@ The **Observed** filter shows predictions. Clear it to see actual checks after s
 | Failed | The browser sent a result that didn't pass. | Expand the row and check the reason. |
 | Abandoned (Unverified · Blocked) | No result arrived in time. The visitor may have closed the tab. | Look for a pattern before blocking anyone. |
 
-For text edits, open **Policy Studio → silkgate.toml**, click **Validate**, then **Apply & hot-reload**. It edits the same file as the visual builder. [Browse four route recipes](/docs/configuration).
+For text edits, open **Policy Studio → silkgate.toml**, click **Validate**, then **Apply & hot-reload**. It edits the same file as the visual builder (upstream `[[sites]]` and `[server].target` addresses stay read-only in the browser; edit `/etc/silkgate/silkgate.toml` over SSH and run `sudo systemctl reload silkgate` when adding a new domain backend). [Browse five route recipes](/docs/configuration).

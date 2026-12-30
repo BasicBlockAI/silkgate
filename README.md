@@ -107,6 +107,7 @@ docker logs silkgate   # show the Web Console URL and initial password
 
 - **Docker Compose + Nginx:** Replace the `nginx:*` image in your Compose file with `ghcr.io/basicblockai/silkgate-nginx:latest` ([Compose example](./deploy/compose.nginx.yaml)). Keep your existing `nginx.conf`, certificates, and port mappings.
 - **Nginx, Caddy, or Traefik running on the host:** Run `silkgate init --nginx` (or `--caddy` / `--traefik`) to generate a ForwardAuth configuration snippet.
+- **Multiple domains on one server:** Map each domain to its own backend under `[[sites]]` (with optional per-domain certificates on `:443`) or add `host = "chat.example.com"` on `[[routes]]` rules ([multi-domain guide](https://silkgate.io/docs/modes#multi-site)).
 
 > [!IMPORTANT]
 > Payment webhook senders, native mobile apps, and health check clients can't complete browser verification. Before switching from `observe` to `enforce`, exempt the corresponding paths in the Web Console under **Live Inspector → Exempt path**. For containerized Compose origins, serving HTTPS directly on port `443`, or forwarding TLS headers from Nginx, see the **[5-Minute Deployment Guide](https://silkgate.io/docs/)**.

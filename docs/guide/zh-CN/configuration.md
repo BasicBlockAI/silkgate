@@ -4,7 +4,7 @@
 
 第一次使用请先看[安装与 5 分钟上手步骤](overview.md)。本页汇总[开启正式防护前的放行核对](#exemptions)以及 [systemd](#systemd)、[同机 Nginx](#nginx)、[直接监听 443](#https) 和 [Docker](#docker) 部署命令。
 
-**`silkgate.toml` 全字段参数字典与四套常用业务路由模板**（个人博客、AI 流式聊天、登录结账与支付回调、网页与 App/小程序共用域名）统一维护在仓库内的 [`website/zh/docs/configuration.md`](../../../website/zh/docs/configuration.md) 及带注释的示例配置 [`deploy/silkgate.example.toml`](../../../deploy/silkgate.example.toml) 中，避免多处重复维护。
+**`silkgate.toml` 全字段参数字典与五套常用业务路由模板**（个人博客、AI 流式聊天、登录结账与支付回调、网页与 App/小程序共用域名、多域名同机托管）统一维护在仓库内的 [`website/zh/docs/configuration.md`](../../../website/zh/docs/configuration.md) 及带注释的示例配置 [`deploy/silkgate.example.toml`](../../../deploy/silkgate.example.toml) 中，避免多处重复维护。
 
 <a id="exemptions"></a>
 
@@ -38,13 +38,13 @@ sudo systemctl enable --now silkgate
 sudo journalctl -u silkgate -n 30 --no-pager
 ```
 
-在 Web 控制台点保存后无需重启即可立即生效；在服务器上手动改完配置文件或续期证书后，执行以下命令不断连热重载：
+在 Web 控制台点保存后无需重启即可立即生效；在服务器上手动改完配置文件（包括增删 `[[sites]]` 多域名后端）或续期证书后，执行以下命令不断连热重载：
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate
 ```
 
-修改 `bind` 监听地址或证书文件路径后，则执行 `sudo systemctl restart silkgate`。
+修改 `bind` 监听地址或把纯 HTTP 监听首次切换为 HTTPS 后，则执行 `sudo systemctl restart silkgate`。
 
 <a id="nginx"></a>
 
@@ -68,6 +68,8 @@ location / {
     proxy_buffering off;
 
     proxy_set_header Host              $http_host;
+    proxy_set_header X-Forwarded-Host  $http_host;
+    proxy_set_header Forwarded         "";
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;

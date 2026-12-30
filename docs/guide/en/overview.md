@@ -162,6 +162,8 @@ location / {
     proxy_buffering off;
 
     proxy_set_header Host              $http_host;
+    proxy_set_header X-Forwarded-Host  $http_host;
+    proxy_set_header Forwarded         "";
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -213,6 +215,18 @@ sudo nginx -t && sudo systemctl reload nginx
 Look for `test is successful`. Once the reload completes without errors, open your usual site and check that it works.
 
 If the check fails, fix the file and line shown in the error. Reopen the file with `sudo nano "$site"` so you don't overwrite the backup.
+
+### 6. Hosting a second domain on this server?
+
+Skip this if you only run one site. To add another domain (such as `chat.example.com` on port `8000`), append a `[[sites]]` block in `/etc/silkgate/silkgate.toml`:
+
+```toml
+[[sites]]
+host = "chat.example.com"
+target = "http://127.0.0.1:8000"
+```
+
+Run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`, verify locally with `curl -i -H 'Host: chat.example.com' http://127.0.0.1:8080/`, and then update that second domain's Nginx `location /` to forward to `http://127.0.0.1:8080` with the same headers as in step 4.
 
 **Setup A is complete.** [Sign in and check your traffic](#login).
 
@@ -300,7 +314,7 @@ curl -i --resolve example.com:443:127.0.0.1 https://example.com/
 
 Check that you get your site's usual response.
 
-After each certificate renewal, repeat the two certificate copy commands above and run `sudo systemctl reload silkgate`.
+After each certificate renewal, repeat the two certificate copy commands above and run `sudo systemctl reload silkgate`. To serve additional domains and certificates on port `443`, copy each domain's certificate and key into `/etc/silkgate/` and add a `[[sites]]` block with `host`, `target`, `cert_file` and `key_file` (see [multi-domain setups](../../../website/docs/modes.md#multi-site)).
 
 **Setup B is complete.** [Sign in and check your traffic](#login).
 
@@ -401,6 +415,8 @@ location / {
     proxy_buffering off;
 
     proxy_set_header Host              $http_host;
+    proxy_set_header X-Forwarded-Host  $http_host;
+    proxy_set_header Forwarded         "";
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -605,8 +621,8 @@ Once you see the version number, configure and start the service using your chos
 | Find the console address | `sudo -u silkgate silkgate admin info --config /etc/silkgate/silkgate.toml` |
 | Reset the console password | `sudo -u silkgate silkgate admin reset-password --config /etc/silkgate/silkgate.toml` |
 | Download the IP database | `sudo -u silkgate silkgate geoip update --config /etc/silkgate/silkgate.toml` |
-| Reload after changing rules or resetting the password | `sudo systemctl reload silkgate` |
-| Restart after changing the listener or certificate paths | `sudo systemctl restart silkgate` |
+| Reload after changing rules, `[[sites]]`, renewed certificates or password resets | `sudo systemctl reload silkgate` |
+| Restart after changing `bind` or enabling HTTPS for the first time | `sudo systemctl restart silkgate` |
 
 Environment variables override the corresponding settings in the configuration file.
 

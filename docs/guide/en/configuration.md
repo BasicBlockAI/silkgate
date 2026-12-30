@@ -4,7 +4,7 @@ English | [简体中文](../zh-CN/configuration.md)
 
 New here? [Install and check the gateway first](overview.md). This guide covers [pre-Enforce exemptions](#exemptions), [systemd](#systemd), [Nginx](#nginx), [direct HTTPS](#https) and [Docker](#docker).
 
-For the **single authoritative `silkgate.toml` field-by-field reference and four route templates** (personal blog, streaming AI chat, login/checkout with webhooks, and web + mobile app sharing a domain), see [`website/docs/configuration.md`](../../../website/docs/configuration.md) and the commented starter template [`deploy/silkgate.example.toml`](../../../deploy/silkgate.example.toml).
+For the **single authoritative `silkgate.toml` field-by-field reference and five route templates** (personal blog, streaming AI chat, login/checkout with webhooks, web + mobile app sharing a domain, and multi-domain virtual hosts), see [`website/docs/configuration.md`](../../../website/docs/configuration.md) and the commented starter template [`deploy/silkgate.example.toml`](../../../deploy/silkgate.example.toml).
 
 <a id="exemptions"></a>
 
@@ -38,13 +38,13 @@ sudo systemctl enable --now silkgate
 sudo journalctl -u silkgate -n 30 --no-pager
 ```
 
-Console edits apply immediately without restarting. After manual edits on disk or certificate renewals, validate and reload without dropping open connections:
+Console edits apply immediately without restarting. After manual edits on disk (including adding `[[sites]]` virtual hosts) or certificate renewals, validate and reload without dropping open connections:
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate
 ```
 
-Changing `bind` or certificate file paths requires `sudo systemctl restart silkgate`.
+Changing `bind` or enabling HTTPS on a previously plain-HTTP listener requires `sudo systemctl restart silkgate`.
 
 <a id="nginx"></a>
 
@@ -68,6 +68,8 @@ location / {
     proxy_buffering off;
 
     proxy_set_header Host              $http_host;
+    proxy_set_header X-Forwarded-Host  $http_host;
+    proxy_set_header Forwarded         "";
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;

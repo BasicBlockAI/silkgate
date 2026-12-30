@@ -12,11 +12,11 @@ Read `[[routes]]` **from top to bottom and stop at the first match**. Put exempt
 | `silent` | Check a new browser in the background. Ask for a click if needed. | Posts, homepages, browser APIs |
 | `checkbox` | Ask for one click if the visitor hasn't passed this stronger check. | Login or checkout **pages** |
 
-Use `pattern = "/login"` for a single page. `/api/mobile/*` includes `/api/mobile` and its children, such as `/api/mobile/orders`. A path without a matching rule gets `silent`.
+Use `pattern = "/login"` for a single page. `/api/mobile/*` includes `/api/mobile` and its children, such as `/api/mobile/orders`. Add `host = "chat.example.com"` (or `"*.example.com"`) when a rule should apply only to one domain; omit `host` to match every domain. A path without a matching rule gets `silent`.
 
-## Four recipes to copy
+## Five recipes to copy
 
-Pick **one**. Edit the route list in your existing file. Keep the other sections and any exemptions you already need. Use your actual paths, remove duplicates and keep just one final `/*`. Test a matching and a neighboring path in **Route simulator**.
+Pick **one**. Edit the route list in your existing file. Keep the other sections and any exemptions you already need. Use your actual paths, remove duplicates and keep just one final `/*`. Test a matching and a neighboring path (or `domain/path` such as `chat.example.com/api/chat`) in **Route simulator**.
 
 ### 1. Personal blog or documentation
 
@@ -99,7 +99,7 @@ level = "silent"
 
 ### 5. Multiple domains on one server {#multi-site}
 
-One SilkGate process can route each domain (or `*.example.com` wildcard) to its own backend under `[[sites]]` and scope any `[[routes]]` rule with `host`. Reload with `sudo systemctl reload silkgate` (`SIGHUP`) after editing `[[sites]]` on disk.
+One SilkGate process can route each domain (or `*.example.com` wildcard) to its own backend under `[[sites]]` and scope any `[[routes]]` rule with `host`. Here `chat.example.com` exempts its own webhook path and caps `/api/chat` at 30 requests per minute, while `blog.example.com` skips both `chat.example.com` rules and falls through to `/*`. Reload with `sudo systemctl reload silkgate` (`SIGHUP`) after editing `[[sites]]` on disk.
 
 ```toml
 [[sites]]
@@ -109,6 +109,11 @@ target = "http://127.0.0.1:3000"
 [[sites]]
 host = "chat.example.com"
 target = "http://127.0.0.1:8000"
+
+[[routes]]
+host = "chat.example.com"
+pattern = "/api/webhook/*"
+level = "exempt"
 
 [[routes]]
 host = "chat.example.com"
@@ -147,11 +152,18 @@ Under `[tls]`, `cert_file` and `key_file` are both unset. Supply both for [direc
 
 ### `[[sites]]` · Multiple domains and per-site certificates
 
-Start with zero `[[sites]]` entries when one backend serves everything. Add one `[[sites]]` block per domain when one server hosts several sites:
+Leave `[[sites]]` out when one backend serves everything (or when Nginx/Caddy/Traefik handles upstream routing via [ForwardAuth](/docs/modes#forwardauth)). Add one `[[sites]]` block per domain when SilkGate forwards several sites:
 
-- `host` matches an exact domain (`"chat.example.com"`) or wildcard (`"*.example.com"`), without `https://` or `:port`. Exact matches take priority over wildcards; unmatched domains fall back to `[server].target`.
-- `target` sets that domain's backend (`http://`, `https://` or `unix://`). Optional `preserve_host`, `target_host` and `target_sni` override the outbound host or TLS server name for that site.
-- Optional `cert_file` and `key_file` attach a dedicated PEM certificate and private key for standalone HTTPS on `:443` (selected automatically via TLS SNI and reloadable with `SIGHUP`).
+| Key | Purpose |
+| --- | --- |
+| `host` | Exact domain (`"chat.example.com"`) or wildcard (`"*.example.com"`), without `https://`, `:port` or `/path`. Exact matches win over wildcards (longest suffix wins); unmatched domains fall back to `[server].target`. |
+| `target` | Backend address for this domain (`http://...`, `https://...`, or `unix:///run/app.sock`). |
+| `preserve_host` | Optional (`true` or `false`). Inherits `[server].preserve_host` when omitted. |
+| `target_host` | Optional outbound `Host` header sent to this site's backend (overrides `preserve_host`). |
+| `target_sni` | Optional TLS server name used when `target` is an `https://` backend reached by IP or internal hostname. |
+| `cert_file`, `key_file` | Optional PEM certificate chain and private key for [direct HTTPS on `:443`](/docs/#https-multi-site). Must be set together or omitted together; selected automatically via TLS SNI and hot-reloadable with `SIGHUP`. |
+
+Upstream targets and certificate paths under `[[sites]]` are read-only in the Web Console so a browser session cannot redirect traffic to internal services. Edit `/etc/silkgate/silkgate.toml` on the server and run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` to apply changes without dropping connections.
 
 ### `[admin]` · Web Console
 

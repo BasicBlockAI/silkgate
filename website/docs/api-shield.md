@@ -24,7 +24,7 @@ For SMS, also keep limits per phone number and account in your app. A browser se
 
 ## 2. Add the signing script only if needed
 
-The SDK is a small script that adds `X-Silkgate-Sig` to browser `fetch` and `XMLHttpRequest` calls on the **same origin**. This means the scheme, host and port match the page. A page at `https://example.com` can use `/api/chat`. Calls to `https://api.example.com`, server-side Next.js requests, ordinary form submissions and native `EventSource` connections don't get this header.
+The SDK is a small script that adds `X-Silkgate-Sig` to browser `fetch` and `XMLHttpRequest` calls on the **same origin**. This means the scheme, host and port match the page. A page at `https://example.com` can use `/api/chat`. Calls to `https://api.example.com`, server-side Next.js requests, ordinary form submissions and native `EventSource` connections don't get this header. (If your frontend at `https://www.example.com` calls `https://api.example.com`, set `cookie_domain = "example.com"` under `[security]` with `credentials: "include"` to share the pass cookie and `session_rpm` quota across both subdomains, or proxy `/api/*` under the main domain if you also want per-request `X-Silkgate-Sig` signing.)
 
 ### HTML or Vite with Vue or React
 

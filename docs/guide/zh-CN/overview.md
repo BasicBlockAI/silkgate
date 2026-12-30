@@ -162,6 +162,8 @@ location / {
     proxy_buffering off;
 
     proxy_set_header Host              $http_host;
+    proxy_set_header X-Forwarded-Host  $http_host;
+    proxy_set_header Forwarded         "";
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -213,6 +215,18 @@ sudo nginx -t && sudo systemctl reload nginx
 看到 `test is successful` 并且重载没有报错，打开自己的网站确认能正常访问。
 
 如果检查失败，按报错的文件名和行号修改。重新编辑用 `sudo nano "$site"`，不要重新覆盖备份。
+
+### 6. 这台服务器上还有第 2 个域名怎么接？
+
+只有一个网站可跳过。若还有第二个站点（例如跑在 `8000` 端口的 `chat.example.com`），在 `/etc/silkgate/silkgate.toml` 末尾加一段 `[[sites]]`：
+
+```toml
+[[sites]]
+host = "chat.example.com"
+target = "http://127.0.0.1:8000"
+```
+
+执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，先用 `curl -i -H 'Host: chat.example.com' http://127.0.0.1:8080/` 试通，再把第二个站点的 Nginx `location /` 按第 4 步同样改到 `http://127.0.0.1:8080` 即可。
 
 **路线 A 完成。** [登录控制台，验证流量](#login)。
 
@@ -300,7 +314,7 @@ curl -i --resolve example.com:443:127.0.0.1 https://example.com/
 
 看到网站正常响应就可以继续。
 
-每次证书续期后，重新执行上面的两条证书复制命令，再执行 `sudo systemctl reload silkgate`。
+每次证书续期后，重新执行上面的两条证书复制命令，再执行 `sudo systemctl reload silkgate`。若要在 `443` 端口同时托管多个域名和证书，将各域名的证书复制到 `/etc/silkgate/` 后在 `[[sites]]` 中填写 `host`、`target`、`cert_file` 和 `key_file` 即可（详见[多域名接入说明](../../../website/zh/docs/modes.md#multi-site)）。
 
 **路线 B 完成。** [登录控制台，验证流量](#login)。
 
@@ -401,6 +415,8 @@ location / {
     proxy_buffering off;
 
     proxy_set_header Host              $http_host;
+    proxy_set_header X-Forwarded-Host  $http_host;
+    proxy_set_header Forwarded         "";
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -605,8 +621,8 @@ silkgate version
 | 找回后台地址 | `sudo -u silkgate silkgate admin info --config /etc/silkgate/silkgate.toml` |
 | 重置后台密码 | `sudo -u silkgate silkgate admin reset-password --config /etc/silkgate/silkgate.toml` |
 | 下载 IP 归属库 | `sudo -u silkgate silkgate geoip update --config /etc/silkgate/silkgate.toml` |
-| 重新加载规则或重置后的密码 | `sudo systemctl reload silkgate` |
-| 修改监听地址或证书路径后重启 | `sudo systemctl restart silkgate` |
+| 手动修改规则、`[[sites]]`、续期证书或重置密码后重新加载 | `sudo systemctl reload silkgate` |
+| 修改 `bind` 监听地址或首次开启 HTTPS 后重启 | `sudo systemctl restart silkgate` |
 
 环境变量会覆盖配置文件中的对应设置。
 

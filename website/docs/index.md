@@ -47,7 +47,7 @@ To save, press **Ctrl+O** (the letter O), then **Enter** to confirm the filename
 
 Nginx keeps handling HTTPS and your certificate. You'll edit your site's configuration to send requests through SilkGate.
 
-This setup assumes Nginx and your app run on the same server. If Nginx runs in a container, use setup C. Hosting several domains on this server? Connect your first domain below, then add the others under [`[[sites]]`](/docs/modes#multi-site) (or use [ForwardAuth](/docs/modes#forwardauth) if Nginx serves static files directly).
+This setup assumes Nginx and your app run on the same server. If Nginx runs in a container, use setup C. Hosting several domains on this server? Connect your first domain below, then follow [step A6](#nginx-multi-site) to add the rest (or use [ForwardAuth](/docs/modes#forwardauth) if Nginx serves static files directly).
 
 ### A1. Find your site configuration and app port {#app-port}
 
@@ -191,6 +191,8 @@ location / {
     proxy_buffering off;
 
     proxy_set_header Host              $http_host;
+    proxy_set_header X-Forwarded-Host  $http_host;
+    proxy_set_header Forwarded         "";
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -242,6 +244,8 @@ Replace the entire `/k9m2p4x8q1w5n3r64t/` below with the `Secret Path` from your
 location ^~ /k9m2p4x8q1w5n3r64t/ {
     proxy_pass http://127.0.0.1:8080;
     proxy_set_header Host              $http_host;
+    proxy_set_header X-Forwarded-Host  $http_host;
+    proxy_set_header Forwarded         "";
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -264,11 +268,37 @@ If the configuration check fails, the reload won't run. Fix the file and line sh
 
 If the site stops working after the reload, [restore the original configuration](#rollback).
 
+### A6. Hosting a second or third domain on this server? {#nginx-multi-site}
+
+**Skip this section if this server runs only one site.**
+
+One SilkGate service can sit behind all of your Nginx `server` blocks (including sites managed in control panels such as 1Panel or aaPanel) and forward each domain to its own app port. Suppose `example.com` runs on `3000` (already set in `[server].target`) and a second site `chat.example.com` runs on `8000`:
+
+1. Open `/etc/silkgate/silkgate.toml` and add one `[[sites]]` block per additional domain (any domain not listed under `[[sites]]` uses `[server].target`):
+
+```toml
+[[sites]]
+host = "chat.example.com"
+target = "http://127.0.0.1:8000"
+```
+
+2. Check the configuration, reload SilkGate without dropping active traffic, and test the second domain locally before editing Nginx:
+
+```bash
+sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
+sudo systemctl reload silkgate
+curl -i -H 'Host: chat.example.com' http://127.0.0.1:8080/
+```
+
+3. Once you see the second app's normal response, back up that site's Nginx configuration file, point its `location /` to the same `http://127.0.0.1:8080` address with the headers from [step A4](#whole-site), and run `sudo nginx -t && sudo systemctl reload nginx`.
+
+To give one domain its own rate limit or path exemption later, fill in **Domain (optional)** on that rule in the Web Console (or add `host = "chat.example.com"` under `[[routes]]`). If Nginx serves static directories directly on one of the sites instead of proxying everything to an app port, see [multi-domain setups and ForwardAuth](/docs/modes#multi-site).
+
 **Setup A is complete.** [Sign in and check your traffic](#login).
 
 ## B · Let SilkGate serve HTTPS {#https}
 
-Use this setup if your app is running, you don't have Nginx and port `443` is free. SilkGate will use your certificate to serve the site over HTTPS (and can serve [multiple domains and certificates](/docs/modes#multi-site) via `[[sites]]`).
+Use this setup if your app is running, you don't have Nginx and port `443` is free. SilkGate will use your certificate to serve the site over HTTPS (and can serve [multiple domains and certificates](#https-multi-site) on port `443` via `[[sites]]`).
 
 ### B1. Check your domain, ports and app
 
@@ -383,6 +413,39 @@ sudo systemctl reload silkgate
 
 You can put all three commands in a Certbot deploy hook to run them automatically.
 :::
+
+### B5. Serving a second domain and certificate on port 443 {#https-multi-site}
+
+**Skip this section if this server serves only one domain.**
+
+SilkGate can select different HTTPS certificates automatically via TLS SNI and route each domain to its own backend port:
+
+1. Copy the second domain's certificate and private key into `/etc/silkgate/` so the `silkgate` account can read them:
+
+```bash
+sudo install -o silkgate -g silkgate -m 0644 \
+  /etc/letsencrypt/live/chat.example.com/fullchain.pem /etc/silkgate/chat-fullchain.pem
+sudo install -o silkgate -g silkgate -m 0600 \
+  /etc/letsencrypt/live/chat.example.com/privkey.pem /etc/silkgate/chat-privkey.pem
+```
+
+2. Add a `[[sites]]` entry in `/etc/silkgate/silkgate.toml` with that domain's backend and certificate files:
+
+```toml
+[[sites]]
+host = "chat.example.com"
+target = "http://127.0.0.1:8000"
+cert_file = "/etc/silkgate/chat-fullchain.pem"
+key_file = "/etc/silkgate/chat-privkey.pem"
+```
+
+3. Validate, reload SilkGate without dropping open connections, and test the new domain's certificate and backend locally:
+
+```bash
+sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
+sudo systemctl reload silkgate
+curl -i --resolve chat.example.com:443:127.0.0.1 https://chat.example.com/
+```
 
 **Setup B is complete.** [Sign in and check your traffic](#login).
 
@@ -515,6 +578,8 @@ location / {
     proxy_buffering off;
 
     proxy_set_header Host              $http_host;
+    proxy_set_header X-Forwarded-Host  $http_host;
+    proxy_set_header Forwarded         "";
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -592,7 +657,7 @@ https://example.com/k9m2p4x8q1w5n3r64t/
 
 Use your own domain and path, including the final slash. Sign in with the username and password from your log.
 
-The console shares your site's HTTPS port. You don't need to open a separate admin port.
+The console shares your site's HTTPS port. You don't need to open a separate admin port. If one SilkGate instance serves several domains, appending your `Secret Path` to any of those domains opens the same console for all of them.
 
 ### If you want to try it without a domain
 
@@ -790,8 +855,8 @@ sudo -u silkgate silkgate admin info --config /etc/silkgate/silkgate.toml
 | Check service status | `sudo systemctl status silkgate` |
 | Read the last 50 log lines | `sudo journalctl -u silkgate -n 50 --no-pager` |
 | Follow the log until you press Ctrl+C | `sudo journalctl -u silkgate -f` |
-| Reload after editing rules or resetting the password | `sudo systemctl reload silkgate` |
-| Restart after changing the listener or certificate paths | `sudo systemctl restart silkgate` |
+| Reload after editing rules, `[[sites]]`, renewed certificates or password resets | `sudo systemctl reload silkgate` |
+| Restart after changing `bind` or enabling HTTPS for the first time | `sudo systemctl restart silkgate` |
 | Stop the service | `sudo systemctl stop silkgate` |
 
 ## Environment variables

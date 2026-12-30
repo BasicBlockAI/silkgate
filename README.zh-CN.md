@@ -107,6 +107,7 @@ docker logs silkgate   # 查看 Web 控制台的访问路径和初始密码
 
 - **Docker Compose + Nginx**：把 Compose 文件里 Nginx 服务使用的镜像从 `nginx:*` 换成 `ghcr.io/basicblockai/silkgate-nginx:latest`（[Compose 示例](./deploy/compose.nginx.yaml)），原来的 `nginx.conf`、证书和端口都不用改。
 - **Nginx、Caddy 或 Traefik 直接运行在宿主机上**：运行 `silkgate init --nginx`（或 `--caddy` / `--traefik`）生成旁路鉴权所需的配置片段。
+- **一台服务器跑多个域名**：在 `[[sites]]` 里按域名分发到不同后端端口（直连 `443` 时可填各自证书），或在 `[[routes]]` 规则上加 `host = "chat.example.com"` 按域名单独限流（[多域名接入说明](https://silkgate.io/zh/docs/modes#multi-site)）。
 
 > [!IMPORTANT]
 > 发送支付回调（Webhook）的服务、原生 App 和健康检查程序都无法完成浏览器验证。切换到拦截模式（`enforce`）前，请在 Web 控制台打开「**实时日志 → 放行路径**」，把对应的路径设为免验。如果后端同样运行在 Docker Compose 网络内、需要让 SilkGate 直接监听 `443` 端口并配置 HTTPS 证书，或需要让 Nginx 转发 TLS 请求头，请参考 **[5 分钟安装与接入指南](https://silkgate.io/zh/docs/)**。

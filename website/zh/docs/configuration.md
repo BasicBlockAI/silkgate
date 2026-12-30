@@ -1,4 +1,4 @@
-# 路由怎么配，四套常用模板
+# 路由怎么配，五套常用模板
 
 先保持[观察模式](/zh/docs/onboarding)。**防护策略**里的可视化配置和 `silkgate.toml` 编辑器改的是同一份文件。先把下面的路径配好，其他选项用到时再查。
 
@@ -12,11 +12,11 @@
 | `silent` 无感验证 | 新访客打开页面时自动检查，必要时再请他点一下。 | 文章、首页、网页接口 |
 | `checkbox` 点击验证 | 还没通过这一档验证的访客需要点一下。 | 登录页、结账页 |
 
-只匹配登录页就写 `pattern = "/login"`。`/api/mobile/*` 包含 `/api/mobile` 本身以及 `/api/mobile/orders` 等下级路径。没有命中任何规则的路径按 `silent` 处理。
+只匹配登录页就写 `pattern = "/login"`。`/api/mobile/*` 包含 `/api/mobile` 本身以及 `/api/mobile/orders` 等下级路径。多域名场景下可加 `host = "chat.example.com"`（或 `"*.example.com"`）让规则只对指定域名生效，不写 `host` 则对全部域名生效。没有命中任何规则的路径按 `silent` 处理。
 
-## 四套可以直接改的模板
+## 五套可以直接改的模板
 
-**选一套**改现有文件的路由部分，其他配置段和原来需要的白名单都保留。换成自己网站的实际路径，删掉重复项，最后只留一条 `/*`。用**路径匹配测试**试一个应该命中的地址，再试一个不该命中的地址。
+**选一套**改现有文件的路由部分，其他配置段和原来需要的白名单都保留。换成自己网站的实际路径，删掉重复项，最后只留一条 `/*`。用**路径匹配测试**试一个应该命中的地址，再试一个不该命中的地址（多域名可直接填 `chat.example.com/api/chat`）。
 
 ### 1. 个人博客或文档站
 
@@ -99,7 +99,7 @@ level = "silent"
 
 ### 5. 一台服务器托管多个域名 {#multi-site}
 
-一个 SilkGate 进程可以用 `[[sites]]` 按域名（或 `*.example.com` 通配符）转发到不同后端，也能在 `[[routes]]` 里用 `host` 给某个域名单独设规则和限额。在服务器上修改 `[[sites]]` 后执行 `sudo systemctl reload silkgate`（`SIGHUP`）即可不断连生效。
+一个 SilkGate 进程可以用 `[[sites]]` 按域名（或 `*.example.com` 通配符）转发到不同后端，也能在 `[[routes]]` 里用 `host` 给某个域名单独设白名单和限额。下面只放行 `chat.example.com` 上的回调并对它的 `/api/chat` 限流每分钟 30 次，`blog.example.com` 会跳过这两条专属规则直接命中最后的 `/*`。在服务器上修改 `[[sites]]` 后执行 `sudo systemctl reload silkgate`（`SIGHUP`）即可不断连生效。
 
 ```toml
 [[sites]]
@@ -109,6 +109,11 @@ target = "http://127.0.0.1:3000"
 [[sites]]
 host = "chat.example.com"
 target = "http://127.0.0.1:8000"
+
+[[routes]]
+host = "chat.example.com"
+pattern = "/api/webhook/*"
+level = "exempt"
 
 [[routes]]
 host = "chat.example.com"
@@ -147,11 +152,18 @@ level = "silent"
 
 ### `[[sites]]` · 多域名转发与分站点证书
 
-只有一个后端时无需配置 `[[sites]]`。同一台服务器跑多个域名时，每个域名加一段 `[[sites]]`：
+只有一个后端（或使用 [ForwardAuth](/zh/docs/modes#forwardauth) 仍由 Nginx / Caddy / Traefik 分发后端）时无需配置 `[[sites]]`。由 SilkGate 转发多个站点时，每个域名加一段 `[[sites]]`：
 
-- `host` 填精确域名（如 `"chat.example.com"`）或通配符（如 `"*.example.com"`），不带 `https://` 和端口号。精确域名优先于通配符，未命中的域名走 `[server]` 的默认 `target`。
-- `target` 填该域名对应的后端（`http://`、`https://` 或 `unix://`）。可选填 `preserve_host`、`target_host` 和 `target_sni` 单独指定回源域名或上游 TLS 服务名。
-- 直接监听 `443` 端口时，还可在对应站点下选填 `cert_file` 和 `key_file`，按访客握手的 TLS SNI 自动切换证书，续期后支持 `SIGHUP` 无损热加载。
+| 字段 | 用途 |
+| --- | --- |
+| `host` | 精确域名（如 `"chat.example.com"`）或通配符（如 `"*.example.com"`），不要带 `https://`、端口号或路径。精确域名优先于通配符（后缀更长的优先），未命中的域名走 `[server].target`。 |
+| `target` | 该域名对应的后端地址（`http://...`、`https://...` 或 `unix:///run/app.sock`）。 |
+| `preserve_host` | 可选（`true` 或 `false`），省略时继承 `[server].preserve_host`。 |
+| `target_host` | 可选，发给该站点后端的 `Host` 请求头（优先于 `preserve_host`）。 |
+| `target_sni` | 可选，连接 `https://` 后端时指定的 TLS 服务名（例如通过内网 IP 连接 HTTPS 上游时使用）。 |
+| `cert_file`、`key_file` | 可选，[直连监听 `:443`](/zh/docs/#https-multi-site) 时该域名的 PEM 证书链与私钥。两项须同时填写或同时省略，按访客握手的 TLS SNI 自动切换，支持 `SIGHUP` 无损热加载。 |
+
+为防止后台会话泄露后被改成内网探测地址，`[[sites]]` 的后端地址和证书路径在浏览器控制台里只读展示。修改时请登录服务器编辑 `/etc/silkgate/silkgate.toml`，再执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` 即可不断连生效。
 
 ### `[admin]` · Web 控制台
 

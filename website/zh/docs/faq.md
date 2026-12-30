@@ -91,3 +91,9 @@ sudo systemctl reload silkgate
 - 验证通过了还反复提示，先允许站点使用 Cookie，再检查代理有没有传回 `Set-Cookie`，浏览器下一次请求有没有带上 `Cookie`。
 - 图片或脚本加载失败，检查完整路径和 `exempt_static_assets`，更具体的路由可以覆盖默认的静态资源放行。
 - 标准的跨域 `OPTIONS` 预检会自动放行，跨域权限仍由后端返回。预检成功后，还要单独检查真正的接口请求。
+
+## 10. 多域名常见问题：改不了 `[[sites]]`、子域名重复验证、或遇到 HTTP 421 {#multi-site}
+
+- **为什么在控制台的 `silkgate.toml` 编辑器里改不了 `[[sites]]`？** 为防止后台会话泄露后被改成内网探测地址，上游地址（`[server].target` 与 `[[sites]]`）和证书路径禁止通过网页修改。请通过 SSH 编辑 `/etc/silkgate/silkgate.toml`，再执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate` 不断连生效。分域名的 `[[routes]]` 规则（**限定域名（选填）**）仍可直接在控制台增删改。
+- **访客在 `www.example.com` 通过验证后，调 `api.example.com` 又被拦下？** 通行 Cookie 默认只对当前域名生效。确认 `example.com` 下的子域名都是自有可信服务后，在 `[security]` 下设置 `cookie_domain = "example.com"` 即可共用一次验证（同一台 SilkGate 上托管的其他无关主域名仍保持各自独立）。跨子域请求请关闭 `require_dynamic_sig`，或把 `/api/*` 反代到主域名同源后再开启 `sdk.js` 签名。
+- **为什么看到 `HTTP 421 Misdirected Request`？** 多个域名共用同一 IP 或泛域名证书时，浏览器可能会在已有 HTTP/2 连接上直接发另一个域名的请求。SilkGate 直连监听 `:443` 时，一旦发现请求的 `Host` 对应另一张证书（或 `Host` 缺失、格式非法），会按标准返回 `421 Misdirected Request`，让浏览器自动为该域名单独建立新 TLS 连接。用 `curl` 调试时，确认 `-H 'Host: ...'` 与访问网址中的域名一致即可。
