@@ -6,7 +6,8 @@ SilkGate sits directly in front of origin web applications and APIs, so we treat
 
 | Version | Supported |
 | :--- | :---: |
-| `0.1.x` | Yes |
+| `0.2.x` | Yes |
+| `< 0.2.0` | No |
 
 ## Reporting a Vulnerability Privately
 
@@ -26,11 +27,12 @@ We aim to acknowledge new private reports within **48 hours** and coordinate dis
 
 - Client IP spoofing or `X-Forwarded-*` / `X-Silkgate-TLS-*` trust-boundary bypasses when `server.trusted_proxies` is properly configured;
 - Cryptographic flaws in AEAD pass cookies, `challenge_token`, `X-Silkgate-Sig` dynamic API verification, `ReplayWindow` enforcement, or Web Admin `PBKDF2` / session authentication;
-- Web Admin authentication, CSRF, or path-traversal / configuration-injection vulnerabilities;
+- Web Admin authentication or session bypass, CSRF, or unauthenticated configuration-injection vulnerabilities;
 - HTTP request smuggling, URI normalization / route-matching bypasses, Web Cache Deception leaks across static-asset exemptions, or `FCrDNS` / remote-feed SSRF & CIDR-poisoning flaws;
 - Remote panic, crash, or unbounded memory growth (`OOM`) reachable over untrusted network input.
 
 ## Out of Scope
 
 - Volumetric L3/L4 bandwidth saturation DDoS floods (SilkGate is an L7 origin gateway designed to operate alongside network-layer DDoS mitigation);
-- Non-browser routes explicitly configured as `level = "exempt"` by the site operator without upstream authentication.
+- Non-browser routes explicitly configured as `level = "exempt"` by the site operator without upstream authentication;
+- Post-authentication Web Admin configuration and diagnostic capabilities (`PUT /api/config`, `PUT /api/config/toml`, `POST /api/bots/discover-origin`, including configuring `server.target`, `[[sites]]` HTTP/HTTPS or `unix://` origins, certificate/GeoIP/event-log paths, and probing configured or draft origin endpoints): authenticated Web Admin access is an intentional gateway operator privilege boundary, whereas authentication bypass or CSRF flaws remain strictly in scope.
