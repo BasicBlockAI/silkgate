@@ -1,4 +1,4 @@
-# 路由怎么配，五套常用模板
+# 路由配置与五套常用模板
 
 先保持[观察模式](/zh/docs/onboarding)。**防护策略**里的可视化配置和 `silkgate.toml` 编辑器改的是同一份文件。先把下面的路径配好，其他选项用到时再查。
 
@@ -14,13 +14,13 @@
 
 只匹配登录页就写 `pattern = "/login"`。`/api/mobile/*` 包含 `/api/mobile` 本身，以及 `/api/mobile/orders` 等下级路径。
 
-规则只想用于一个域名，就加 `host = "chat.example.com"`。想匹配子域名，可以填 `host = "*.example.com"`。不写 `host`，规则就对所有域名生效。没有命中规则的请求按 `silent` 处理。
+要让规则只对一个域名生效，加上 `host = "chat.example.com"`。要匹配子域名，可以使用 `host = "*.example.com"`。省略 `host` 时，规则对所有域名生效。没有命中规则的请求按 `silent` 处理。
 
-## 五套可以直接改的模板
+## 五套常用路由模板
 
-**选一套**改现有文件的路由部分，其他配置段和原来需要的白名单都保留。换成自己网站的实际路径，删掉重复项，最后只留一条 `/*`。
+**选择一套模板**，按网站的实际路径修改现有路由。保留其他配置段和仍需使用的白名单，删除重复规则，最后只留一条 `/*`。
 
-用**路径匹配测试**试一个应该命中的地址，再试一个不该命中的地址。规则里填了 `host` 时，测试地址也要带上域名，例如 `chat.example.com/api/chat`。
+在**路径匹配测试**中分别输入一个应当命中的地址和一个不应命中的地址。如果规则设置了 `host`，测试地址也要包含域名，例如 `chat.example.com/api/chat`。
 
 ### 1. 个人博客或文档站
 
@@ -103,7 +103,7 @@ level = "silent"
 
 ### 5. 一台服务器托管多个域名 {#multi-site}
 
-用 `[[sites]]` 指定各域名的后端。某条防护规则只想用于指定域名，就在 `[[routes]]` 里加 `host`。两处都能填写完整域名，也支持 `*.example.com` 这样的通配符。
+用 `[[sites]]` 为各域名指定后端。要让防护规则只对指定域名生效，在 `[[routes]]` 中加上 `host`。两处都支持完整域名和 `*.example.com` 这样的通配符。
 
 下面只放行 `chat.example.com` 的回调。访问它的 `/api/chat` 时，每个会话每分钟最多请求 30 次。`blog.example.com` 会跳过这两条规则，使用最后的 `/*`。
 
@@ -162,7 +162,7 @@ level = "silent"
 
 只有一个后端时，不用配 `[[sites]]`。使用 [ForwardAuth](/zh/docs/modes#forwardauth)，仍由 Nginx、Caddy 或 Traefik 选择后端时，也不用配。
 
-由 SilkGate 选择后端时，为需要指定后端的域名各加一段 `[[sites]]`：
+如果由 SilkGate 选择后端，请为每个需要单独配置的域名添加一段 `[[sites]]`：
 
 | 字段 | 用途 |
 | --- | --- |
@@ -175,9 +175,9 @@ level = "silent"
 
 `[[sites]]` 先匹配完整域名，再匹配通配符。多个通配符都匹配时，选后缀最长的一个。没有匹配项时，转给 `[server].target`。
 
-由 SilkGate 提供 HTTPS 时，程序通过 SNI 选择对应的证书。更换证书文件或修改路径后，发送 `SIGHUP` 就能重新读取。
+由 SilkGate 直接提供 HTTPS 时，SilkGate 会通过 SNI 选择证书。更换证书文件或修改路径后，发送 `SIGHUP` 即可重载证书。
 
-控制台不能修改 `[[sites]]`。这样即使后台账号被盗，也不能从网页把请求改发到内网服务。新增、删除或修改站点，请在服务器上编辑 `/etc/silkgate/silkgate.toml`。执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查通过后会重新读取配置。已有连接不会断开。
+控制台不能修改 `[[sites]]`。这样即使有人盗用了管理员会话，也无法通过控制台把请求转发到内网服务。新增、删除或修改站点，请在服务器上编辑 `/etc/silkgate/silkgate.toml`。执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查通过后，SilkGate 会重载配置，已有连接不会断开。
 
 ### `[admin]` · Web 控制台
 
@@ -247,4 +247,4 @@ level = "silent"
 
 只用于一个域名时，加上 `host = "chat.example.com"`。匹配子域名可以填 `"*.example.com"`。不写 `host` 就对所有域名生效。
 
-`silent` 和 `checkbox` 可以用 `session_rpm` 限制每个会话每分钟命中这条规则的次数。范围是 1–100000，不填就不限。`require_dynamic_sig` 默认是 `false`。`exempt` 规则不要加 `session_rpm` 和 `require_dynamic_sig`。
+`silent` 和 `checkbox` 可以用 `session_rpm` 限制每个会话每分钟命中这条规则的次数。范围是 1 到 10 万，不填就不限。`require_dynamic_sig` 默认是 `false`。`exempt` 规则不要加 `session_rpm` 和 `require_dynamic_sig`。

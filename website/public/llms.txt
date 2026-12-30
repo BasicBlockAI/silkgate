@@ -27,7 +27,7 @@ SilkGate starts in `observe` (dry-run) mode by default so operators can inspect 
 - [5 分钟快速安装与部署](https://silkgate.io/zh/docs/index.md): 保留现有 Nginx、直接监听 `443`、Docker 部署的直线步骤及 10 秒回退与卸载说明 (`https://silkgate.io/zh/docs/`)。
 - [我的网站适合哪种接入方式？](https://silkgate.io/zh/docs/modes.md): 同机反代、多域名转发与多证书（`[[sites]]`）、容器网络、`ForwardAuth` 旁路鉴权与 CDN 真实 IP 配置 (`https://silkgate.io/zh/docs/modes`)。
 - [第一天用控制台，四步开启防护](https://silkgate.io/zh/docs/onboarding.md): 从 `observe` 观察模式平稳切换到 `enforce` 正式防护 (`https://silkgate.io/zh/docs/onboarding`)。
-- [路由怎么配，五套常用模板](https://silkgate.io/zh/docs/configuration.md): 五套常用业务路由与多域名模板及 `silkgate.toml` 全字段说明 (`https://silkgate.io/zh/docs/configuration`)。
+- [路由配置与五套常用模板](https://silkgate.io/zh/docs/configuration.md): 五套常用路由模板、多域名转发示例及 `silkgate.toml` 各字段说明 (`https://silkgate.io/zh/docs/configuration`)。
 - [聊天、搜索和短信接口怎么防刷](https://silkgate.io/zh/docs/api-shield.md): 按会话限流 (`session_rpm`) 与前端一行脚本开启请求签名防重放 (`https://silkgate.io/zh/docs/api-shield`)。
 - [搜索收录、IP 归属和网站过载](https://silkgate.io/zh/docs/bots-and-geoip.md): 搜索引擎与 AI 爬虫身份核验、离线 GeoIP 库与过载保护 (`https://silkgate.io/zh/docs/bots-and-geoip`)。
 - [部署和使用中的常见问题](https://silkgate.io/zh/docs/faq.md): 后台访问、端口冲突、支付回调与小程序放行、密码找回排查 (`https://silkgate.io/zh/docs/faq`)。

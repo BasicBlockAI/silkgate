@@ -23,11 +23,11 @@ protection_mode = "observe"
 
 打开**实时日志 → 仅观察**，搜刚才确认过的路径，例如 `/api/webhook/stripe`。展开记录，点**放行路径**。这条具体路径会立即排到最前面，另一个回调地址还要单独处理。
 
-配置了 `[[sites]]`，或有规则填写了 `host` 时，先看日志里显示的域名。点**放行路径**只会放行这个域名下的对应路径。
+先确认记录中的域名。记录带有域名时，点**放行路径**只会放行该域名下的对应路径。
 
-请求没有提供有效域名时，不显示这个按钮。确实要让规则用于所有域名，就打开**防护策略 → 路由规则**，把「**限定域名（选填）**」留空。
+配置了 `[[sites]]` 或限定域名的路由规则后，没有有效域名的记录不会显示**放行路径**按钮。要让所有域名都放行同一路径，请打开**防护策略 → 路由规则**，将「**限定域名（选填）**」留空。
 
-如果一整个目录都是回调，可以在**防护策略**里直接加规则。下面只保留你实际使用的路径，放在 `/api/*` 和 `/*` 上面。后端照常验证登录和回调签名。下面的示例对所有域名生效。某条规则只想用于一个域名，就给它加上 `host`。
+如果整个目录都用于接收回调，可以在**防护策略 → 路由规则**中批量放行。从示例中选出实际使用的路径，把对应规则放在 `/api/*` 和 `/*` 之前。后端仍需验证登录状态和回调签名。示例中的规则默认对所有域名生效。要限定域名，请加上 `host`。
 
 ```toml
 [[routes]]
@@ -70,6 +70,6 @@ level = "exempt"
 
 习惯直接改文件的话，打开**防护策略 → silkgate.toml**，先点**语法预检**，再点**保存并立即生效**。它和可视化配置改的是同一份文件。
 
-`[[sites]]` 和 `[server].target` 不能在浏览器里修改。新增域名后端时，请在服务器上编辑 `/etc/silkgate/silkgate.toml`。执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查通过后会重新读取。
+`[[sites]]` 和 `[server].target` 不能在浏览器里修改。新增域名后端时，请在服务器上编辑 `/etc/silkgate/silkgate.toml`。执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查通过后，SilkGate 会重载配置。
 
 [查看五套常用配置](/zh/docs/configuration)。

@@ -4,7 +4,7 @@
 
 第一次使用请先看[安装与 5 分钟上手步骤](overview.md)。本页汇总[开启正式防护前的放行核对](#exemptions)以及 [systemd](#systemd)、[同机 Nginx](#nginx)、[直接监听 443](#https) 和 [Docker](#docker) 部署命令。
 
-完整字段说明和五套示例见[配置参考](../../../website/zh/docs/configuration.md)。示例包括博客、AI 聊天、登录与支付回调、网页与 App，以及多个域名。[初始配置文件](../../../deploy/silkgate.example.toml)里也有注释可供查看。
+完整字段说明和五套示例见[配置参考](../../../website/zh/docs/configuration.md)。示例包括博客、AI 聊天、登录与支付回调、网页与 App，以及多个域名。[初始配置文件](../../../deploy/silkgate.example.toml)也附有各项设置的说明。
 
 <a id="exemptions"></a>
 
@@ -38,7 +38,7 @@ sudo systemctl enable --now silkgate
 sudo journalctl -u silkgate -n 30 --no-pager
 ```
 
-在控制台保存后，修改会立即生效。在服务器上改了配置、增删站点或换好续期证书后，执行下面的命令。检查通过后，程序会重新读取配置，已有连接不会断开：
+在控制台保存的修改会立即生效。如果直接在服务器上修改了配置文件（包括 `[[sites]]`）或换上了续期后的证书，请执行以下命令。检查通过后，SilkGate 会重载配置，现有连接不会中断：
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate
@@ -87,7 +87,7 @@ location / {
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-有多个域名时，可以让各站点的 Nginx `server` 都转给 `http://127.0.0.1:8080`，再用 `[[sites]]` 填好各域名对应的后端。
+有多个域名时，在各站点的 Nginx `server` 块中将请求转发到 `http://127.0.0.1:8080`，再用 `[[sites]]` 为各域名指定后端。
 
 想保留 Nginx 原来的转发规则，就运行 `silkgate init --nginx`，生成 ForwardAuth 示例。使用 Caddy 或 Traefik 时，分别运行 `silkgate init --caddy` 或 `silkgate init --traefik`。后台的随机路径也要单独转给 SilkGate。
 
@@ -120,9 +120,9 @@ key_file = "/etc/silkgate/privkey.pem"
 
 接着[检查配置并启动服务](#systemd)。
 
-还要接入其他 HTTPS 域名时，在 `[[sites]]` 里填上它的 `host` 和 `target`。需要单独的证书，就一起填好 `cert_file` 和 `key_file`。SilkGate 会通过 SNI 选择对应证书。
+要接入其他 HTTPS 域名，在 `[[sites]]` 里指定域名（`host`）和后端地址（`target`）。如果该站点需要单独的证书，请同时设置 `cert_file` 和 `key_file`。SilkGate 会通过 SNI 选择证书。
 
-每次证书续期后，重新执行这个域名的复制命令，再运行 `sudo systemctl reload silkgate`。
+每次证书续期后，重新复制该域名的证书和私钥，再运行 `sudo systemctl reload silkgate`。
 
 <a id="docker"></a>
 

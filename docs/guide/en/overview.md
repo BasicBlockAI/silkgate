@@ -319,7 +319,7 @@ Check that you get your site's usual response.
 
 After each certificate renewal, repeat the two copy commands for that domain and run `sudo systemctl reload silkgate`.
 
-To add another HTTPS domain, prepare its certificate and private key, then copy both into `/etc/silkgate/` with the permissions shown above. Add a `[[sites]]` entry with `host`, `target`, `cert_file` and `key_file`. Follow the [second-domain HTTPS steps](../../../website/docs/index.md#https-multi-site) to check, reload and test it.
+To add another HTTPS domain, prepare its certificate and private key, then copy both into `/etc/silkgate/` with the permissions shown above. Add a `[[sites]]` entry with `host`, `target`, `cert_file` and `key_file`. Follow the [instructions for adding a second HTTPS domain](../../../website/docs/index.md#https-multi-site) to validate and reload the configuration, then test the new site.
 
 **Setup B is complete.** [Sign in and check your traffic](#login).
 

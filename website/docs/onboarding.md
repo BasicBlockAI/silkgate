@@ -23,11 +23,11 @@ In this mode a log entry saying a request *would* get `403` is a prediction. You
 
 Open **Live Inspector → Observed**, search for a path you recognize, such as `/api/webhook/stripe`, and expand the row. Click **Exempt path**. This puts an exact-path rule first. A different callback needs its own rule.
 
-If you use `[[sites]]` or set `host` on a route, check the domain shown in the event. **Exempt path** limits the new rule to that domain.
+Check the domain shown in the event. When a domain is available, **Exempt path** applies only to that domain.
 
-If the request has no valid domain, the button is hidden. To create a rule for every domain, open **Policy Studio → Route rules** and leave **Domain (optional)** blank.
+If you use `[[sites]]` or host-specific routes, events without a valid domain have no **Exempt path** button. To exempt a path on every domain, open **Policy Studio → Route rules** and leave **Domain (optional)** blank.
 
-For a whole family of callbacks, use **Policy Studio → Route rules**. Add the following rules above `/api/*` and `/*` only if these are your real paths. Keep your app's login and signature checks. The example below applies to all domains. To limit a rule to one domain, add its `host` field.
+To exempt a group of callbacks, open **Policy Studio → Route rules**. Keep only the paths your app uses and place those rules above `/api/*` and `/*`. Your app must still check logins and callback signatures. The example applies to all domains unless you add `host` to a rule.
 
 ```toml
 [[routes]]

@@ -228,7 +228,7 @@ target = "http://127.0.0.1:8000"
 
 1. 执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查并重新读取配置。
 2. 在服务器上运行 `curl -i -H 'Host: chat.example.com' http://127.0.0.1:8080/`，确认看到第二个后端的正常响应。
-3. 备份第二个站点的 Nginx 配置。按第 4 步修改它的 `location /`，转给 `http://127.0.0.1:8080`，请求头也照样填上。
+3. 备份第二个站点的 Nginx 配置。按第 4 步配置 `location /`，将请求转发到 `http://127.0.0.1:8080`，并设置相同的请求头。
 4. 执行 `sudo nginx -t && sudo systemctl reload nginx`，再用浏览器打开第二个网站。
 
 **路线 A 完成。** [登录控制台，验证流量](#login)。
@@ -319,7 +319,7 @@ curl -i --resolve example.com:443:127.0.0.1 https://example.com/
 
 每次证书续期后，重新执行这个域名的两条复制命令，再运行 `sudo systemctl reload silkgate`。
 
-还要添加其他 HTTPS 域名时，先准备它的证书和私钥，再按上面的权限复制到 `/etc/silkgate/`。在 `[[sites]]` 里填好 `host`、`target`、`cert_file` 和 `key_file`。然后按[第二个 HTTPS 域名的接入步骤](../../../website/zh/docs/index.md#https-multi-site)检查、重新读取并测试。
+要添加第二个 HTTPS 域名，先准备证书和私钥，按上面的权限要求复制到 `/etc/silkgate/`。在 `[[sites]]` 中设置 `host`、`target`、`cert_file` 和 `key_file`，然后按[第二个 HTTPS 域名的接入步骤](../../../website/zh/docs/index.md#https-multi-site)检查并重载配置，再测试新站点。
 
 **路线 B 完成。** [登录控制台，验证流量](#login)。
 
@@ -626,7 +626,7 @@ silkgate version
 | 找回后台地址 | `sudo -u silkgate silkgate admin info --config /etc/silkgate/silkgate.toml` |
 | 重置后台密码 | `sudo -u silkgate silkgate admin reset-password --config /etc/silkgate/silkgate.toml` |
 | 下载 IP 归属库 | `sudo -u silkgate silkgate geoip update --config /etc/silkgate/silkgate.toml` |
-| 修改规则或 `[[sites]]`、更换证书、重置密码后重新读取 | `sudo systemctl reload silkgate` |
+| 修改规则或 `[[sites]]`、更换证书、重置密码后重载配置 | `sudo systemctl reload silkgate` |
 | 修改 `bind` 或从 HTTP 改为 HTTPS 后重启 | `sudo systemctl restart silkgate` |
 
 环境变量会覆盖配置文件中的对应设置。

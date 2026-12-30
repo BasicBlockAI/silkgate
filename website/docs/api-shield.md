@@ -24,9 +24,7 @@ For SMS, also keep limits per phone number and account in your app. A browser se
 
 ## 2. Add the signing script only if needed
 
-The SDK adds `X-Silkgate-Sig` to browser `fetch` and `XMLHttpRequest` calls on the **same origin**. The protocol, domain and port must match the page. A page at `https://example.com` can call `/api/chat`.
-
-Calls to `https://api.example.com` do not get this signature. Neither do server-side Next.js requests, ordinary form submissions or native `EventSource` connections.
+The SDK adds `X-Silkgate-Sig` to browser `fetch` and `XMLHttpRequest` calls on the **same origin**. The protocol, domain and port must match the page. For example, on `https://example.com`, the SDK signs a `fetch` request to `/api/chat` but skips requests to `https://api.example.com`. It also skips server-side Next.js requests, ordinary form submissions and native `EventSource` connections.
 
 If your page is at `https://www.example.com` and your API is at `https://api.example.com`, you can share the pass cookie:
 

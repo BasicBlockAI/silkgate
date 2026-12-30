@@ -102,7 +102,7 @@ Edit `/etc/silkgate/silkgate.toml` on the server. Run `sudo -u silkgate silkgate
 
 You can still edit `[[routes]]` rules in the console. Use **Domain (optional)** to limit a rule to one domain.
 
-### Why does api.example.com ask for verification after www.example.com?
+### Why does api.example.com ask me to verify again after I’ve already verified on www.example.com?
 
 Pass cookies apply only to the current host by default. If you trust every subdomain under `example.com`, set `cookie_domain = "example.com"` under `[security]`. Other domains served by the same SilkGate instance keep separate cookies.
 
@@ -110,7 +110,7 @@ For browser calls from `www.example.com` to `api.example.com`, also configure cr
 
 ### Why do I see HTTP 421 Misdirected Request?
 
-A browser may reuse an HTTP/2 connection for another domain when the connection is eligible for reuse. If SilkGate handles HTTPS directly and the requested domain is configured for a different certificate, it returns `421 Misdirected Request`. The browser can open a separate TLS connection and retry.
+Browsers can sometimes reuse one HTTP/2 connection for several domains. If SilkGate handles HTTPS directly and the requested domain is configured for a different certificate, it returns `421 Misdirected Request`. The browser can open a separate TLS connection and retry.
 
 In a multi-domain setup, a missing or invalid request host can also cause `421`. Opening a new connection does not repair an invalid host.
 

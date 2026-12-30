@@ -286,7 +286,7 @@ host = "chat.example.com"
 target = "http://127.0.0.1:8000"
 ```
 
-2. Run the commands below one at a time. Continue only if the configuration check succeeds. Reload SilkGate, then test the second domain on the server. Leave Nginx unchanged until you get the second app's normal response.
+2. Run these commands one at a time. If the configuration check succeeds, reload SilkGate and test the second domain locally. Wait until you see the second app’s usual response before changing Nginx.
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
@@ -426,9 +426,9 @@ You can put all three commands in a Certbot deploy hook to run them automaticall
 
 SilkGate uses the domain sent by the browser during the TLS handshake to choose a certificate. This is called SNI. Each domain can also use a different backend.
 
-First point the new domain at this server and obtain its certificate, following B1 and B2. The example below uses `chat.example.com` and a backend on port `8000`.
+Point the new domain at this server and obtain its certificate using the certificate request instructions in B2. SilkGate is already listening on port `443`. Use the separate filenames below for the new certificate and private key. This example uses `chat.example.com` and a backend on port `8000`.
 
-1. Copy the new domain's certificate and private key to `/etc/silkgate/`. These commands let the `silkgate` account read them while keeping the private key private:
+1. Copy the new domain's certificate and private key to `/etc/silkgate/`. These commands let the `silkgate` account read both files and set the private key’s permissions to `0600`:
 
 ```bash
 sudo install -o silkgate -g silkgate -m 0644 \
@@ -447,7 +447,7 @@ cert_file = "/etc/silkgate/chat-fullchain.pem"
 key_file = "/etc/silkgate/chat-privkey.pem"
 ```
 
-3. Run the commands below one at a time. Continue only if the configuration check succeeds. Reload SilkGate, then test the new domain's certificate and response on the server:
+3. Run these commands one at a time. If the configuration check succeeds, reload SilkGate and test the new domain’s certificate and response locally:
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
@@ -455,7 +455,7 @@ sudo systemctl reload silkgate
 curl -i --resolve chat.example.com:443:127.0.0.1 https://chat.example.com/
 ```
 
-Check that the certificate is accepted and the new app returns its usual response. After this domain's certificate renews, repeat its two copy commands and reload SilkGate again.
+Check that `curl` accepts the certificate and the new app returns its usual response. After each renewal, repeat the two copy commands for this domain and reload SilkGate.
 
 **Setup B is complete.** [Sign in and check your traffic](#login).
 
@@ -667,7 +667,7 @@ https://example.com/k9m2p4x8q1w5n3r64t/
 
 Use your own domain and path, including the final slash. Sign in with the username and password from your log.
 
-The console shares your site's HTTPS port. You don't need a separate admin port. Domains served by the same SilkGate service share one console. Add the same `Secret Path` to any domain that forwards this path to SilkGate.
+All domains on one SilkGate instance share a console on the site’s HTTPS port. Append `Secret Path` to any domain that forwards console requests to SilkGate.
 
 ### If you want to try it without a domain
 

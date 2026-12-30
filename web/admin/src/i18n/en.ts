@@ -78,7 +78,8 @@ export const enMessages = {
     cookieDomain: "Enter a parent domain such as example.com without a scheme, port, path or IP address. Leave blank for this host only.",
     contactEmail: "Enter an email address such as ops@example.com without spaces, or leave it blank.",
     legalUrl: "Use a path such as /legal or a full https:// or http:// URL without spaces. Leave blank to hide the link.",
-    immutable: "Edit silkgate.toml on the server. Restart the gateway for listener, TLS certificate, secret or log path changes. Use SIGHUP only for reloadable settings.",
+    immutable:
+      "Edit this setting in silkgate.toml on the server. Reload SilkGate after changing backends or replacing certificates. Restart it for listener or startup-only settings.",
     bodyTooLarge: "The request is too large. Shorten the configuration or lists and try again.",
     csrf: "The admin request header is missing. Reload the console and check that the proxy forwards X-Silkgate-Admin.",
     csrfOrigin:
@@ -157,7 +158,7 @@ export const enMessages = {
     backingFileLabel: "Config File",
     inMemoryBadge: "In-Memory Runtime",
     immutableNotice:
-      "Edit listeners, backends, certificates, and key or data file paths on the server. Reload after changing backends or replacing certificates; restart after changing listeners, switching HTTP to HTTPS, or changing key or data paths.",
+      "Edit listeners, backends, certificates and file paths on the server. Reload SilkGate after changing backends or replacing certificates. Restart it after changing listeners, switching from HTTP to HTTPS, or changing secret or data file paths.",
     validateButton: "Validate",
     validating: "Validating…",
     reloadFromActiveButton: "Discard changes",
@@ -195,7 +196,7 @@ export const enMessages = {
       "The first matching rule wins. Place Exempt routes for webhooks, mobile apps, and partner APIs above /api/* and /*.",
     sitesOverviewTitle: "Domains and backends",
     sitesOverviewHint:
-      "Edit [[sites]] in silkgate.toml on the server. After saving, reload SilkGate with SIGHUP. Domains with no matching entry use the default backend.",
+      "Edit [[sites]] in silkgate.toml on the server, then send SIGHUP to reload SilkGate. Unmatched domains use the default backend.",
     sitesDefaultLabel: "Other domains",
     sitesCustomTlsBadge: "Site certificate",
     rootExemptSpaWarning:
@@ -388,7 +389,7 @@ export const enMessages = {
     sectionNav: "Policy sections",
     invalidField: "Check the highlighted field before applying.",
     badPattern: "Start with / and use * only at the end.",
-    badHostPattern: "Enter chat.example.com or *.example.com. Leave out the protocol, port and path.",
+    badHostPattern: "Enter a domain such as chat.example.com or *.example.com without the protocol, port or path.",
     path: "Path",
     trend: "Recent samples in this tab",
     volume: "Volume",

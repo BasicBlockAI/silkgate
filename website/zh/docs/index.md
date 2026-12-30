@@ -286,7 +286,7 @@ host = "chat.example.com"
 target = "http://127.0.0.1:8000"
 ```
 
-2. 在服务器上逐条执行下面的命令。配置检查通过后，再重新读取配置并测试第二个域名。看到第二个后端的正常响应后，才继续修改 Nginx。
+2. 在服务器上逐条执行以下命令。配置检查通过后，重载 SilkGate 并测试第二个域名。确认第二个后端响应正常后，再修改 Nginx。
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
@@ -294,9 +294,9 @@ sudo systemctl reload silkgate
 curl -i -H 'Host: chat.example.com' http://127.0.0.1:8080/
 ```
 
-3. 备份第二个站点的 Nginx 配置。按 [A4 步骤](#whole-site)修改它的 `location /`，转给 `http://127.0.0.1:8080`，请求头也照样填上。执行 `sudo nginx -t && sudo systemctl reload nginx`，再用浏览器打开第二个网站。
+3. 备份第二个站点的 Nginx 配置。按 [A4 步骤](#whole-site)配置 `location /`，将请求转发到 `http://127.0.0.1:8080`，并设置相同的请求头。执行 `sudo nginx -t && sudo systemctl reload nginx`，再用浏览器打开第二个网站。
 
-想给某个域名单独限流或放行路径，就在控制台规则的「**限定域名（选填）**」里填上它。直接改配置文件时，在对应的 `[[routes]]` 里加上 `host = "chat.example.com"`。
+要为某个域名单独限流或放行路径，在控制台的「**限定域名（选填）**」中输入该域名。直接修改配置文件时，在对应的 `[[routes]]` 里加上 `host = "chat.example.com"`。
 
 如果某个网站由 Nginx 直接提供静态文件，请看 [ForwardAuth 接入步骤](/zh/docs/modes#forwardauth)。
 
@@ -426,9 +426,9 @@ sudo systemctl reload silkgate
 
 浏览器建立 HTTPS 连接时，会通过 SNI 告诉 SilkGate 要访问哪个域名。SilkGate 据此选择证书，再把请求转给对应的后端。
 
-先按 B1、B2 为新域名设置解析并准备证书。下面以 `chat.example.com` 为例，它的后端在 `8000` 端口。
+先把新域名解析到这台服务器，再按 B2 中的证书申请步骤取得证书。此时 SilkGate 已经在监听 `443` 端口。新域名的证书和私钥请使用下面的独立文件名。这里以 `chat.example.com` 为例，后端在 `8000` 端口。
 
-1. 把新域名的证书和私钥复制到 `/etc/silkgate/`。下面的命令会让 `silkgate` 账号能够读取文件，并限制私钥的读取权限：
+1. 把新域名的证书和私钥复制到 `/etc/silkgate/`。以下命令会将两个文件交给 `silkgate` 账号管理，并将私钥权限设为 `0600`：
 
 ```bash
 sudo install -o silkgate -g silkgate -m 0644 \
@@ -447,7 +447,7 @@ cert_file = "/etc/silkgate/chat-fullchain.pem"
 key_file = "/etc/silkgate/chat-privkey.pem"
 ```
 
-3. 在服务器上逐条执行下面的命令。配置检查通过后，再让 SilkGate 重新读取配置，然后测试新域名：
+3. 在服务器上逐条执行以下命令。配置检查通过后，重载 SilkGate，再测试新域名的证书和后端响应：
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
@@ -455,7 +455,7 @@ sudo systemctl reload silkgate
 curl -i --resolve chat.example.com:443:127.0.0.1 https://chat.example.com/
 ```
 
-确认没有证书报错，并能看到新后端的正常响应。这个域名的证书续期后，也要重新执行对应的两条复制命令，再让 SilkGate 重新读取。
+确认 `curl` 没有报告证书错误，且新后端响应正常。每次证书续期后，重新复制该域名的证书和私钥，再重载 SilkGate 配置。
 
 **路线 B 到这里就装好了。** [登录 Web 控制台，验证网站流量](#login)。
 
@@ -667,7 +667,7 @@ https://example.com/k9m2p4x8q1w5n3r64t/
 
 换成自己的域名和随机路径，末尾的 `/` 别漏。输入日志里的用户名和密码登录。
 
-控制台和网站共用 HTTPS 端口，不需要额外开放后台端口。同一个 SilkGate 服务下的多个域名，共用一个控制台。把 `Secret Path` 接在已将后台路径转给 SilkGate 的域名后面，就能打开。
+同一个 SilkGate 服务下的所有域名共用一个控制台，无需另开端口。只要该域名的后台请求会转发给 SilkGate，就可以在域名后加上 `Secret Path` 打开控制台。
 
 ### 还没有域名，想先在电脑上试试
 
@@ -865,7 +865,7 @@ sudo -u silkgate silkgate admin info --config /etc/silkgate/silkgate.toml
 | 查看运行状态 | `sudo systemctl status silkgate` |
 | 查看最近 50 行日志 | `sudo journalctl -u silkgate -n 50 --no-pager` |
 | 持续查看日志，按 Ctrl+C 退出 | `sudo journalctl -u silkgate -f` |
-| 修改规则或 `[[sites]]`、更换证书、重置密码后重新读取 | `sudo systemctl reload silkgate` |
+| 修改规则或 `[[sites]]`、更换证书、重置密码后重载配置 | `sudo systemctl reload silkgate` |
 | 修改 `bind` 或从 HTTP 改为 HTTPS 后重启 | `sudo systemctl restart silkgate` |
 | 停止服务 | `sudo systemctl stop silkgate` |
 

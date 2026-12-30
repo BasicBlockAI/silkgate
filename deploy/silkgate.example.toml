@@ -28,7 +28,7 @@ trusted_proxies = ["127.0.0.1/32", "::1/128"]
 # Domains with no matching entry use [server].target.
 # If SilkGate serves HTTPS directly, set both cert_file and key_file for a site's certificate.
 # Edit this file on the server, then run `sudo systemctl reload silkgate`.
-# This sends SIGHUP to read the changes without closing existing connections.
+# This sends SIGHUP so SilkGate reloads the configuration without closing existing connections.
 # [[sites]]
 # host = "blog.example.com"
 # target = "http://127.0.0.1:3000"
@@ -143,7 +143,7 @@ level = "checkbox"
 # - host = "chat.example.com" applies the rule to that domain. "*.example.com" also works.
 #   Omit host to match all domains.
 # For silent or checkbox rules only:
-# - session_rpm = 30 allows each session 30 requests per minute on this rule.
+# - session_rpm = 30 limits each session to 30 matching requests per minute.
 #   Excess requests receive HTTP 429. Other sessions sharing the same IP keep their own quota.
 # - require_dynamic_sig = true requires X-Silkgate-Sig on each request.
 #   First add <script src="/__silkgate/sdk.js"></script> before your app scripts in <head>.

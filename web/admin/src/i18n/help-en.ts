@@ -96,12 +96,12 @@ export const help = {
         max_file_size_mb: "1–100 MB per file, default 10. Allow twice that space for the current file and backup.",
       },
       "[[sites]]": {
-        host: 'Use "blog.example.com" or "*.example.com". Leave out the protocol, port and path.',
-        target: 'The backend for this domain. Use an http:// or https:// URL, or a local socket such as unix:///run/app.sock.',
-        "cert_file, key_file": "Paths to this site's PEM certificate chain and private key when SilkGate serves HTTPS. Set both or omit both. SNI selects the certificate.",
+        host: 'Enter a domain such as "blog.example.com" or "*.example.com". Leave out the protocol, port and path.',
+        target: "Enter the backend’s HTTP or HTTPS URL, or a local socket address such as unix:///run/app.sock.",
+        "cert_file, key_file": "For HTTPS, SilkGate uses SNI to select this site’s certificate. Supply the paths to both the PEM certificate chain and private key, or omit both.",
       },
       "[[routes]]": {
-        host: 'Use "chat.example.com" or "*.example.com" to limit this rule to selected domains. Omit it to match all domains.',
+        host: 'Limit this rule to a domain such as "chat.example.com" or a wildcard such as "*.example.com". Omit this field to match all domains.',
         pattern: 'First match wins. Put "/login*" before "/*".',
         level: '"silent", "checkbox" or "exempt". Omit both options below for "exempt".',
         session_rpm: "1–100000 requests per session per minute. Omit for unlimited.",

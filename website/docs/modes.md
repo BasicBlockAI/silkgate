@@ -90,7 +90,7 @@ level = "silent"
 
 - **Choosing a backend:** An exact domain such as `"chat.example.com"` takes priority over a wildcard. If several wildcards match, the one with the longest suffix wins. If no `[[sites]]` entry matches, SilkGate uses `[server].target`. Protection rules in `[[routes]]` still run from top to bottom and stop at the first match.
 - **Choosing a certificate:** For direct HTTPS, a wildcard certificate for `*.example.com` covers `chat.example.com`. It does not cover `a.b.example.com` or `example.com`. If a request arrives on a TLS connection configured for a different certificate, SilkGate returns `HTTP 421`. The browser can retry using a separate connection.
-- **Sharing verification across subdomains:** By default, `www.example.com` and `chat.example.com` each need their own pass. To share a pass with `api.example.com`, set `cookie_domain = "example.com"` under `[security]`. Do this only if you trust every subdomain under `example.com`. Edit your existing `[security]` section:
+- **Sharing verification across subdomains:** By default, visitors verify separately on `www.example.com` and `chat.example.com`. If you trust every subdomain under `example.com`, add `cookie_domain = "example.com"` to your existing `[security]` section to share the pass across those sites and `api.example.com`. Keep your current `protection_mode` unless you also intend to change how SilkGate handles traffic:
 
 ```toml
 [security]

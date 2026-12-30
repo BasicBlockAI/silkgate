@@ -119,7 +119,7 @@ export default defineConfig({
             {
               text: "场景化防护方案",
               items: [
-                { text: "路由怎么配，五套常用模板", link: "/zh/docs/configuration" },
+                { text: "路由配置与五套常用模板", link: "/zh/docs/configuration" },
                 { text: "聊天、搜索和短信接口怎么防刷", link: "/zh/docs/api-shield" },
                 { text: "搜索收录、IP 归属和网站过载", link: "/zh/docs/bots-and-geoip" },
               ],

@@ -75,7 +75,7 @@ The first request is typical of scanners looking for exposed files and directori
   - **Users sharing a public IP:** Each verified browser session has its own quota. Only the session that exceeds its limit receives `HTTP 429`; other users on the same office or campus network are unaffected.
   - **Switching from Wi-Fi to cellular:** Pass cookies bind to the client's TLS handshake characteristics, so the session stays valid even when the client's IP address changes.
   - **Copied cookies and replayed requests:** If someone copies a browser cookie into `curl` or a Python script, SilkGate rejects the request when the TLS profile doesn't match. Adding the `1.98 KiB` signing SDK to your frontend enables per-request signatures and replay protection without any backend code changes.
-- **Run one site or several with a single binary:** Use `[[sites]]` to send each domain to its backend. SilkGate supports TLS 1.3 and uses SNI to choose each domain's certificate. You can also set protection rules for individual domains. Written entirely in Rust with Tokio, Rustls and Hyper 1.x, it includes an English and Chinese Web Console. Keep your existing DNS and CDN. No Redis or PostgreSQL is needed.
+- **Run one site or several with a single binary:** Use `[[sites]]` to route requests by domain and `[[routes]]` to set protection rules for each domain. SilkGate supports TLS 1.3 and selects certificates using SNI. Built entirely in Rust with Tokio, Rustls and Hyper 1.x, SilkGate includes a Web Console in English and Chinese. You can keep your existing DNS and CDN settings, and you don’t need Redis or PostgreSQL.
 
 ---
 

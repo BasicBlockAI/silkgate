@@ -24,9 +24,7 @@ session_rpm = 30
 
 ## 2. 需要每次验签时，再给网页加脚本
 
-SDK 会给浏览器里的**同源** `fetch` 和 `XMLHttpRequest` 请求加上 `X-Silkgate-Sig`。同源指协议、域名和端口都相同。比如在 `https://example.com` 上调用 `/api/chat`。
-
-发给 `https://api.example.com` 的请求不会带这个签名。Next.js 服务端请求、普通表单和原生 `EventSource` 连接也不会带。
+SDK 会给浏览器里的**同源** `fetch` 和 `XMLHttpRequest` 请求加上 `X-Silkgate-Sig`。同源指协议、域名和端口都相同。例如，在 `https://example.com` 页面上用 `fetch` 调用 `/api/chat` 时，SDK 会给请求签名。调用 `https://api.example.com` 时则不会签名。Next.js 服务端请求、普通表单提交和原生 `EventSource` 连接也不带签名。
 
 如果网页在 `https://www.example.com`，接口在 `https://api.example.com`，可以让它们共用通行 Cookie：
 
@@ -37,7 +35,7 @@ SDK 会给浏览器里的**同源** `fetch` 和 `XMLHttpRequest` 请求加上 `X
 
 共用 Cookie 后，请求会使用同一个会话。只有在同一个 SilkGate 服务里命中同一条规则，才会共用 `session_rpm` 额度。不同规则仍分别计数。
 
-这些跨域请求要保留 `require_dynamic_sig = false`。如果需要签名，就把 `/api/*` 转发到网页所在的域名下，让前端调用同源地址。
+这些跨域请求要保留 `require_dynamic_sig = false`。需要签名时，请在网页所在域名下将 `/api/*` 反向代理到 API 后端，让前端调用同源地址。
 
 ### 普通 HTML、Vite 的 Vue 或 React 项目
 

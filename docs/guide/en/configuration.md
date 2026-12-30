@@ -38,7 +38,7 @@ sudo systemctl enable --now silkgate
 sudo journalctl -u silkgate -n 30 --no-pager
 ```
 
-Changes saved in the Web Console apply immediately. After editing the file on the server, changing `[[sites]]` or replacing renewed certificates, run the command below. It checks the configuration and reloads it without closing existing connections:
+Changes saved in the Web Console take effect immediately. If you edit the configuration file on the server, including `[[sites]]`, or install renewed certificates, run the following command to check and reload the configuration without closing existing connections:
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate
@@ -89,7 +89,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 For several domains, point each site's Nginx `server` block at `http://127.0.0.1:8080`. Then use `[[sites]]` to map each domain to its backend.
 
-To keep Nginx choosing the backends, generate a ForwardAuth example with `silkgate init --nginx`. For Caddy or Traefik, use `silkgate init --caddy` or `silkgate init --traefik`. Forward the secret console path to SilkGate too.
+If you want Nginx to keep routing requests to your backends, run `silkgate init --nginx` to generate a ForwardAuth example. For Caddy or Traefik, use `silkgate init --caddy` or `silkgate init --traefik`. Forward the secret console path to SilkGate too.
 
 In either setup, add `host = "chat.example.com"` to a `[[routes]]` entry when the rule should apply only to that domain. See the [deployment guide](../../../website/docs/modes.md#multi-site).
 

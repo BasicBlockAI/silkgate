@@ -18,7 +18,7 @@ To limit a rule to one domain, add `host = "chat.example.com"`. Use `host = "*.e
 
 ## Five recipes to copy
 
-Pick **one**. Edit the route list in your existing file. Keep the other sections and any exemptions you already need. Use your actual paths, remove duplicates and keep just one final `/*`.
+Choose **one** recipe and adapt the paths to your site. Keep your other configuration sections and any exemptions you need. Remove duplicate rules and end the list with a single `/*`.
 
 In **Route simulator**, test a path that should match and one that should not. For a rule with `host`, include the domain, for example `chat.example.com/api/chat`.
 
@@ -168,9 +168,9 @@ When SilkGate chooses the backend, add a `[[sites]]` block for each domain you w
 | --- | --- |
 | `host` | A domain such as `"chat.example.com"` or a wildcard such as `"*.example.com"`. Leave out the protocol, port and path. |
 | `target` | This domain's backend address. Accepts `http://`, `https://` or a local socket such as `unix:///run/app.sock`. |
-| `preserve_host` | Optional. Use `true` to keep the visitor's `Host`. If omitted, uses `[server].preserve_host`. |
+| `preserve_host` | Optional. Set to `true` to preserve the visitor’s `Host` header. Defaults to `[server].preserve_host`. |
 | `target_host` | Optional `Host` value to send to this backend. Takes priority over `preserve_host`. |
-| `target_sni` | Optional TLS server name for an HTTPS backend. Use it when connecting by IP or an internal hostname requires a different server name. |
+| `target_sni` | Optional TLS server name for an HTTPS backend. Set this if you connect by IP address or internal hostname and the backend expects a different TLS server name. |
 | `cert_file`, `key_file` | Optional paths to this site's PEM certificate chain and private key for [direct HTTPS](/docs/#https-multi-site). Set both or leave both out. |
 
 For `[[sites]]`, exact domains take priority over wildcards. If several wildcards match, the longest suffix wins. Domains with no matching entry use `[server].target`.
@@ -247,4 +247,4 @@ Each rule needs `pattern` and `level`.
 
 Add `host = "chat.example.com"` to apply it to one domain. Use `"*.example.com"` for subdomains, or omit `host` to match every domain.
 
-For `silent` and `checkbox`, `session_rpm` allows 1–100000 requests per session per minute on that rule. Omit it for no quota. `require_dynamic_sig` defaults to `false`. Leave both `session_rpm` and `require_dynamic_sig` out of `exempt` rules.
+For `silent` and `checkbox`, `session_rpm` allows 1–100,000 requests per session per minute on that rule. Omit it for no quota. `require_dynamic_sig` defaults to `false`. Leave both `session_rpm` and `require_dynamic_sig` out of `exempt` rules.

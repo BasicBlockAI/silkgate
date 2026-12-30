@@ -79,7 +79,7 @@ export const zhCnMessages = {
     cookieDomain: "只填父域名，如 example.com，不要带协议、端口或路径，也不能填 IP 地址。留空则仅限当前主机。",
     contactEmail: "请填写有效邮箱，如 ops@example.com，不能有空格。无需展示时可留空。",
     legalUrl: "请填写 /legal 这样的站内路径，或以 https://、http:// 开头的完整网址，不能有空格。留空则隐藏链接。",
-    immutable: "请在服务器上修改 silkgate.toml。更改监听地址、TLS 证书、密钥或日志路径后需重启网关。仅支持热加载的配置可用 SIGHUP 重新载入。",
+    immutable: "请在服务器上修改 silkgate.toml 中的这项设置。更改后端或更换证书后，可以重载配置。更改监听地址或仅在启动时读取的设置后，需要重启 SilkGate。",
     bodyTooLarge: "提交内容过大，请精简配置或缩短列表后重试。",
     csrf: "请求缺少管理端校验头。请刷新控制台，并检查代理是否转发了 X-Silkgate-Admin。",
     csrfOrigin:
@@ -157,7 +157,7 @@ export const zhCnMessages = {
     subtitle: "保存时会保留文件注释。管理员令牌和免验密钥已脱敏，保留脱敏占位符即可沿用原值。",
     backingFileLabel: "配置文件路径",
     inMemoryBadge: "纯内存运行模式",
-    immutableNotice: "监听地址、后端、证书、密钥和数据文件路径，请在服务器上修改。改后端或换证书后重新读取配置；改监听地址、从 HTTP 改为 HTTPS、或改密钥和数据路径后重启 SilkGate。",
+    immutableNotice: "监听地址、后端、证书及文件路径请在服务器上修改。更改后端或更换证书后，请重载配置。更改监听地址、将 HTTP 切换为 HTTPS，或修改主密钥及数据文件路径后，请重启 SilkGate。",
     validateButton: "语法预检",
     validating: "正在校验…",
     reloadFromActiveButton: "还原修改",
@@ -195,7 +195,7 @@ export const zhCnMessages = {
       "自上而下按序匹配，首条命中即生效；请将 Webhook、原生 App、小程序与对外接口设为「直接放行」，并排在 /api/* 和 /* 上方。",
     sitesOverviewTitle: "域名和后端",
     sitesOverviewHint:
-      "请在服务器上修改 silkgate.toml 的 [[sites]]。保存后发送 SIGHUP，让 SilkGate 重新读取配置。没有匹配项的域名使用默认后端。",
+      "请在服务器上修改 silkgate.toml 中的 [[sites]]，然后发送 SIGHUP 重载配置。未匹配的域名使用默认后端。",
     sitesDefaultLabel: "其他域名",
     sitesCustomTlsBadge: "站点证书",
     rootExemptSpaWarning:
@@ -388,7 +388,7 @@ export const zhCnMessages = {
     sectionNav: "配置导航",
     invalidField: "请先修正标红的配置项。",
     badPattern: "路径须以 / 开头，且通配符 * 仅支持放在末尾。",
-    badHostPattern: "填 chat.example.com 或 *.example.com。不要带协议、端口号或路径。",
+    badHostPattern: "请输入域名（如 chat.example.com 或 *.example.com），不要附带协议、端口号或路径。",
     path: "路径",
     trend: "当前页面打开期间的近期变化趋势",
     volume: "占比",

@@ -96,22 +96,22 @@ sudo systemctl reload silkgate
 
 ### 为什么在控制台改不了站点？
 
-控制台不能修改 `[[sites]]`、`[server].target` 和证书路径。这样即使后台账号被盗，也不能从网页把请求改发到内网服务。
+控制台不能修改 `[[sites]]`、`[server].target` 和证书路径。这样即使有人盗用了管理员会话，也无法通过控制台把请求转发到内网服务。
 
-请在服务器上编辑 `/etc/silkgate/silkgate.toml`。执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查通过后会重新读取。
+请在服务器上编辑 `/etc/silkgate/silkgate.toml`。执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`，检查通过后，SilkGate 会重载配置。
 
-`[[routes]]` 仍可以在控制台修改。某条规则只想用于一个域名，就填上「**限定域名（选填）**」。
+`[[routes]]` 仍可在控制台修改。要让某条规则只对一个域名生效，在「**限定域名（选填）**」中输入该域名。
 
 ### www.example.com 验证过了，为什么 api.example.com 还要验证？
 
 通行 Cookie 默认只对当前域名生效。如果确认 `example.com` 下的所有子域名都可信，可以在 `[security]` 里填 `cookie_domain = "example.com"`。同一个 SilkGate 服务上的其他域名仍使用各自的 Cookie。
 
-网页从 `www.example.com` 调用 `api.example.com` 时，还要按[接口指南](/zh/docs/api-shield)设置 Cookie 发送方式和跨域权限。这些请求保留 `require_dynamic_sig = false`。需要 SDK 签名时，把 `/api/*` 转发到网页所在的域名下。
+网页从 `www.example.com` 调用 `api.example.com` 时，还要按[接口指南](/zh/docs/api-shield)设置 Cookie 发送方式和跨域权限。这些请求保留 `require_dynamic_sig = false`。需要 SDK 签名时，请在网页所在域名下将 `/api/*` 反向代理到 API 后端，让前端调用同源地址。
 
 ### 为什么看到 HTTP 421 Misdirected Request？
 
 条件允许时，浏览器可能用同一条 HTTP/2 连接访问另一个域名。由 SilkGate 直接提供 HTTPS 时，如果新域名配置的是另一张证书，就会返回 `421 Misdirected Request`。浏览器可以为这个域名单独建新连接，再次请求。
 
-配置多个域名后，请求没有提供有效域名，也可能收到 `421`。这种情况需要修正请求里的域名，重新连接本身不能解决。
+配置多个域名后，如果请求中缺少有效的域名，也可能收到 `421`。此时需要修正请求中的域名，仅重新连接无法解决问题。
 
 用 `curl` 测试时，访问网址中的域名要与手动设置的 `Host` 一致。需要连接指定 IP 时，按 [HTTPS 测试示例](/zh/docs/#https-multi-site)使用 `--resolve`。
