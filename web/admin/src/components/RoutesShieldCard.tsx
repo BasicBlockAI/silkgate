@@ -10,6 +10,7 @@ import {
   collectKnownRouteHosts,
   findFirstShadowedRoute,
   hasAnyDynamicSigRoute,
+  hasMultiDomainPolicy,
   hasRootExemptSpaConflict,
   isValidRouteHostPattern,
   upsertQuickRouteTemplate,
@@ -41,7 +42,10 @@ export function RoutesShieldCard({
 }: RoutesProps) {
   const [path, setPath] = useState("");
   const [templateHost, setTemplateHost] = useState("");
+  const [domainColumnExpanded, setDomainColumnExpanded] = useState(false);
   const { pathSimulator: simulator, policyEditor: copy, ui } = messages;
+  const multiDomainActive = hasMultiDomainPolicy(sites, routes);
+  const showDomainColumn = multiDomainActive || domainColumnExpanded;
   const knownHosts = collectKnownRouteHosts(sites, routes);
   const activeTemplateHost = knownHosts.includes(templateHost) ? templateHost : "";
   const shadowed = findFirstShadowedRoute(routes);
@@ -109,9 +113,25 @@ export function RoutesShieldCard({
           messages={messages}
           sites={sites ?? []}
           defaultTarget={defaultTarget ?? ""}
+          multiDomainActive={multiDomainActive}
+          domainColumnExpanded={domainColumnExpanded}
           activeSimulatedHost={result?.simulatedHost ?? null}
-          onChangeSites={onChangeSites}
+          onChangeSites={(nextSites) => {
+            if (nextSites.length === 0 && !routes.some((rule) => Boolean(rule.host?.trim()))) {
+              setDomainColumnExpanded(false);
+            }
+            onChangeSites(nextSites);
+          }}
           onChangeDefaultTarget={onChangeDefaultTarget}
+          onToggleDomainColumn={() => {
+            const nextExpanded = !domainColumnExpanded;
+            setDomainColumnExpanded(nextExpanded);
+            if (nextExpanded) {
+              requestAnimationFrame(() =>
+                document.querySelector<HTMLInputElement>("#rule-0 .host-filter")?.focus(),
+              );
+            }
+          }}
           onSelectSiteHost={(siteHost) => {
             const normalized = canonicalizeRouteHostScope(siteHost) ?? siteHost;
             setTemplateHost(normalized);
@@ -188,7 +208,7 @@ export function RoutesShieldCard({
           class="mono"
           id="simulation"
           value={path}
-          placeholder={simulator.inputPlaceholder}
+          placeholder={showDomainColumn ? simulator.inputPlaceholder : simulator.singleSitePlaceholder}
           spellcheck={false}
           onInput={(event) => setPath(event.currentTarget.value)}
         />
@@ -269,9 +289,9 @@ export function RoutesShieldCard({
       )}
       <div class="rules">
         <div class="rule-grid column-names">
-          <div class="target-cell">
+          <div class={`target-cell ${showDomainColumn ? "" : "single-domain"}`}>
             <span>{copy.colRoutePattern}</span>
-            <span>{copy.colRouteHost}</span>
+            {showDomainColumn && <span>{copy.colRouteHost}</span>}
           </div>
           <span>
             {copy.colRouteTier}
@@ -297,7 +317,7 @@ export function RoutesShieldCard({
               data-match={index === matched}
               aria-current={index === matched ? "true" : undefined}
             >
-              <div class="target-cell">
+              <div class={`target-cell ${showDomainColumn ? "" : "single-domain"}`}>
                 <label class="pattern">
                   <span>{index + 1}</span>
                   <input
@@ -312,20 +332,22 @@ export function RoutesShieldCard({
                     onInput={(event) => update(index, { pattern: event.currentTarget.value })}
                   />
                 </label>
-                <input
-                  class="mono host-filter"
-                  aria-label={copy.colRouteHost}
-                  placeholder={copy.hostPlaceholder}
-                  list={knownHosts.length ? "known-route-hosts" : undefined}
-                  value={rule.host ?? ""}
-                  aria-invalid={rule.host && !isValidRouteHostPattern(rule.host) ? "true" : undefined}
-                  title={ui.badHostPattern}
-                  spellcheck={false}
-                  onInput={(event) => {
-                    const raw = event.currentTarget.value;
-                    update(index, { host: raw.trim() ? raw : undefined });
-                  }}
-                />
+                {showDomainColumn && (
+                  <input
+                    class="mono host-filter"
+                    aria-label={copy.colRouteHost}
+                    placeholder={copy.hostPlaceholder}
+                    list={knownHosts.length ? "known-route-hosts" : undefined}
+                    value={rule.host ?? ""}
+                    aria-invalid={rule.host && !isValidRouteHostPattern(rule.host) ? "true" : undefined}
+                    title={ui.badHostPattern}
+                    spellcheck={false}
+                    onInput={(event) => {
+                      const raw = event.currentTarget.value;
+                      update(index, { host: raw.trim() ? raw : undefined });
+                    }}
+                  />
+                )}
               </div>
               <select
                 aria-label={copy.colRouteTier}

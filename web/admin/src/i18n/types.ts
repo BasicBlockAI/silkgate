@@ -178,6 +178,7 @@ export interface AdminLocaleMessages {
   };
   readonly pathSimulator: {
     readonly title: string;
+    readonly singleSitePlaceholder: string;
     readonly inputPlaceholder: string;
     readonly matchedRouteTemplate: string;
     readonly matchedInternal: string;
@@ -232,6 +233,9 @@ export interface AdminLocaleMessages {
     readonly sitesOverviewTitle: string;
     readonly sitesOverviewHint: string;
     readonly addSiteButton: string;
+    readonly perDomainRulesButton: string;
+    readonly hideDomainRulesButton: string;
+    readonly perDomainForwardAuthHint: string;
     readonly removeSite: string;
     readonly siteHostLabel: string;
     readonly siteHostPlaceholder: string;

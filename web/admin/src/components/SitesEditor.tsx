@@ -12,9 +12,12 @@ interface SitesEditorProps {
   messages: AdminLocaleMessages;
   sites: readonly SiteRule[];
   defaultTarget: string;
+  multiDomainActive: boolean;
+  domainColumnExpanded: boolean;
   activeSimulatedHost: string | null;
   onChangeSites: (nextSites: readonly SiteRule[]) => void;
   onChangeDefaultTarget: (nextTarget: string) => void;
+  onToggleDomainColumn: () => void;
   onSelectSiteHost: (hostPattern: string) => void;
 }
 
@@ -22,9 +25,12 @@ export function SitesEditor({
   messages,
   sites,
   defaultTarget,
+  multiDomainActive,
+  domainColumnExpanded,
   activeSimulatedHost,
   onChangeSites,
   onChangeDefaultTarget,
+  onToggleDomainColumn,
   onSelectSiteHost,
 }: SitesEditorProps) {
   const { policyEditor: copy, ui } = messages;
@@ -67,18 +73,59 @@ export function SitesEditor({
   }
 
   const defaultTargetValid = isValidUpstreamTarget(defaultTarget);
+  const compactSingleSite = !multiDomainActive && !domainColumnExpanded;
+
+  if (compactSingleSite) {
+    return (
+      <div class="sites-overview compact-single">
+        <div class="site-default-row">
+          <label for="default-upstream-target">{copy.defaultBackendLabel}</label>
+          <Icon name="arrow" size={14} />
+          <input
+            id="default-upstream-target"
+            class="mono default-target-input"
+            value={defaultTarget}
+            required
+            aria-invalid={!defaultTargetValid ? "true" : undefined}
+            title={copy.badUpstreamTarget}
+            placeholder="http://127.0.0.1:3000"
+            spellcheck={false}
+            onInput={(event) => onChangeDefaultTarget(event.currentTarget.value)}
+          />
+          <div class="tools">
+            <button type="button" class="btn small" onClick={onToggleDomainColumn}>
+              {copy.perDomainRulesButton}
+            </button>
+            <button type="button" class="btn small" onClick={addSite}>
+              <Icon name="plus" />
+              {copy.addSiteButton}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div class="sites-overview">
       <div class="between">
         <div>
           <strong>{copy.sitesOverviewTitle}</strong>
-          <small class="setting-caption">{copy.sitesOverviewHint}</small>
+          <small class="setting-caption">
+            {sites.length > 0 ? copy.sitesOverviewHint : copy.perDomainForwardAuthHint}
+          </small>
         </div>
-        <button type="button" class="btn small" onClick={addSite}>
-          <Icon name="plus" />
-          {copy.addSiteButton}
-        </button>
+        <div class="tools">
+          {!multiDomainActive && domainColumnExpanded && (
+            <button type="button" class="btn small" onClick={onToggleDomainColumn}>
+              {copy.hideDomainRulesButton}
+            </button>
+          )}
+          <button type="button" class="btn small" onClick={addSite}>
+            <Icon name="plus" />
+            {copy.addSiteButton}
+          </button>
+        </div>
       </div>
 
       {sites.length > 0 && (

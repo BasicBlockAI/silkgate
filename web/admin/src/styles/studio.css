@@ -65,6 +65,8 @@
 .choice .badge { font-size: 11px; padding: 2px 8px; }
 .simulator { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px 14px; background: var(--bg); border-radius: 11px; padding: 13px; margin: 16px 0; }
 .sites-overview { margin-top: 14px; padding: 13px 15px; border: 1px solid var(--border); border-radius: 11px; background: var(--bg); display: grid; gap: 11px; font-size: 13px; }
+.sites-overview.compact-single { padding: 10px 13px; }
+.sites-overview.compact-single .site-default-row { grid-template-columns: auto auto minmax(160px, 1fr) auto; padding-top: 0; }
 .sites-overview .between { gap: 8px 14px; align-items: start; }
 .sites-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .site-rows { display: grid; gap: 8px; }
@@ -102,6 +104,7 @@
 .rule-grid + .rule-grid { border-top: 1px solid var(--border); }
 .rule-grid:last-child { border-radius: 0 0 10px 10px; }
 .rule-grid .target-cell { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(148px, 1.1fr); gap: 8px; align-items: center; }
+.rule-grid .target-cell.single-domain { grid-template-columns: minmax(0, 1fr); }
 .rule-grid .pattern { display: flex; align-items: center; gap: 9px; }
 .rule-grid .host-filter { font-size: 12.5px; }
 .pattern span { color: var(--muted); font-size: 12px; min-width: 15px; }
@@ -232,7 +235,7 @@
 }
 @container editor (max-width: 660px) {
   .choices, .setting-field, .simulator, .reference-grid, .site-row-options { grid-template-columns: minmax(0,1fr); }
-  .site-row-main, .site-default-row { grid-template-columns: minmax(0,1fr); }
+  .site-row-main, .site-default-row, .sites-overview.compact-single .site-default-row { grid-template-columns: minmax(0,1fr); }
   .site-row-main > svg, .site-default-row > svg { display: none; }
   .dispositions .seg-group { width: 100%; }
   .choice { gap: 4px; padding: 13px; }

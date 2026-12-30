@@ -275,3 +275,300 @@ async fn rejects_malformed_unclosed_variable_and_include_cycles_cleanly() -> Tes
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn silkgate_nginx_multi_vhost_weave_and_unix_socket_enforce_per_domain_routes() -> TestResult
+{
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use http::{HeaderMap, Method, Request, StatusCode};
+    use http_body_util::{BodyExt, Full};
+    use hyper_util::rt::TokioIo;
+    use silkgate::admin::credentials::AdminCredentialManager;
+    use silkgate::config::{ConfigStore, MasterSecret};
+    use silkgate::core::metrics::GatewayMetrics;
+    use silkgate::proxy::fcrdns::FcrDnsVerifier;
+    use silkgate::proxy::handlers::ProxyRuntime;
+    use silkgate::proxy::listener::{bind_unix_socket_with_mode, serve_bound_unix_listener};
+    use tokio::net::UnixStream;
+    use tokio::sync::watch;
+
+    async fn send_unix_request(
+        sock_path: &Path,
+        method: Method,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: Bytes,
+    ) -> TestResult<(StatusCode, HeaderMap, String)> {
+        let stream = UnixStream::connect(sock_path).await?;
+        let (mut sender, conn) =
+            hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let mut builder = Request::builder().method(method).uri(uri);
+        for &(name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        let response = sender.send_request(builder.body(Full::new(body))?).await?;
+        let status = response.status();
+        let resp_headers = response.headers().clone();
+        let payload = response.into_body().collect().await?.to_bytes();
+        Ok((
+            status,
+            resp_headers,
+            String::from_utf8_lossy(&payload).into_owned(),
+        ))
+    }
+
+    let dir = common::TempTestDir::new("nginx-multi-vhost")?;
+    let conf_dir = dir.path().join("etc-nginx");
+    let conf_d = conf_dir.join("conf.d");
+    fs::create_dir_all(&conf_d)?;
+
+    let root_conf = conf_dir.join("nginx.conf");
+    fs::write(
+        &root_conf,
+        "events { worker_connections 512; }\nhttp {\n    include conf.d/*.conf;\n}\n",
+    )?;
+    fs::write(
+        conf_d.join("10-blog.conf"),
+        "server {\n    listen 80;\n    server_name blog.example.test;\n    location / { proxy_pass http://127.0.0.1:3001; }\n}\n",
+    )?;
+    fs::write(
+        conf_d.join("20-chat.conf"),
+        "server {\n    listen 80;\n    server_name chat.example.test;\n    location / { proxy_pass http://127.0.0.1:8001; }\n}\n",
+    )?;
+
+    // 1. Bootstrap default `silkgate-nginx` config + weave multi-domain Nginx virtual hosts:
+    assert_eq!(
+        run_weave(dir.path(), &root_conf, None).await,
+        ExitCode::SUCCESS
+    );
+    let out_dir = dir.path().join("out/nginx");
+    let http_guard = fs::read_to_string(out_dir.join("http-guard.conf"))?;
+    let server_guard = fs::read_to_string(out_dir.join("server-guard.conf"))?;
+    assert!(http_guard.contains("map $http_host $__sg_authority"));
+    assert!(server_guard.contains("proxy_set_header X-Original-Host $host;"));
+    assert!(server_guard.contains("proxy_set_header X-Forwarded-Host $__sg_authority;"));
+    assert!(server_guard.contains("proxy_set_header Host $__sg_authority;"));
+
+    for expected_file in ["0000-10-blog.conf", "0001-20-chat.conf"] {
+        let woven_vhost = fs::read_to_string(out_dir.join("includes").join(expected_file))?;
+        assert!(
+            woven_vhost.contains("server-guard.conf"),
+            "missing server-guard.conf in {expected_file}"
+        );
+    }
+
+    // 2. Boot the SilkGate Unix-socket listener exactly as `silkgate nginx supervise` does:
+    let config_path = dir.path().join("state/silkgate.toml");
+    let store = Arc::new(ConfigStore::from_file(config_path)?);
+    let initial_cfg = store.load();
+    let cred_file = initial_cfg.admin_credentials_file();
+    let reset_report = AdminCredentialManager::reset_on_disk(&cred_file, false)?;
+    let password = reset_report
+        .one_time_password
+        .as_deref()
+        .ok_or("missing reset password")?
+        .to_owned();
+    let (admin_creds, _) = AdminCredentialManager::load_or_create(&cred_file)?;
+    let admin_slug = admin_creds.entry_path();
+    drop(initial_cfg);
+
+    let sock_path = dir.path().join("out/silkgate.sock");
+    let runtime = Arc::new(
+        ProxyRuntime::new(
+            Arc::clone(&store),
+            MasterSecret::from_bytes([0x5A; 32]),
+            Arc::new(FcrDnsVerifier::new_system_or_fallback()),
+            Arc::new(GatewayMetrics::new()),
+        )
+        .with_admin_credentials(admin_creds),
+    );
+    let unix_listener = bind_unix_socket_with_mode(&sock_path, 0o600)?;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let sock_path_bg = sock_path.clone();
+    let listener_task = tokio::spawn(async move {
+        let _ = serve_bound_unix_listener(unix_listener, &sock_path_bg, runtime, shutdown_rx).await;
+    });
+
+    // 3. Authenticate to the Web Console on `chat.example.test` and hot-update per-domain routes over Unix socket:
+    let login_payload = format!(r#"{{"username":"sgadmin","password":"{password}"}}"#);
+    let (login_status, login_hdrs, login_body) = send_unix_request(
+        &sock_path,
+        Method::POST,
+        &format!("{admin_slug}/api/auth/login"),
+        &[
+            ("host", "chat.example.test"),
+            ("x-forwarded-host", "chat.example.test"),
+            ("x-forwarded-proto", "https"),
+            ("origin", "https://chat.example.test"),
+            ("x-silkgate-admin", "1"),
+            ("content-type", "application/json"),
+        ],
+        Bytes::from(login_payload),
+    )
+    .await?;
+    assert_eq!(
+        login_status,
+        StatusCode::OK,
+        "admin login over Unix socket failed: {login_body}"
+    );
+    let set_cookie = login_hdrs
+        .get(http::header::SET_COOKIE)
+        .and_then(|val| val.to_str().ok())
+        .ok_or("missing admin Set-Cookie")?;
+    let admin_cookie = set_cookie
+        .split(';')
+        .next()
+        .ok_or("empty admin Set-Cookie")?
+        .to_owned();
+
+    let patch_body = Bytes::from_static(
+        br#"{
+            "protection_mode": "enforce",
+            "routes": [
+                {"host": "blog.example.test", "pattern": "/public/*", "level": "exempt"},
+                {"host": "chat.example.test", "pattern": "/api/*", "level": "checkbox"},
+                {"pattern": "/*", "level": "silent"}
+            ]
+        }"#,
+    );
+    let (put_status, _, put_json) = send_unix_request(
+        &sock_path,
+        Method::PUT,
+        &format!("{admin_slug}/api/config"),
+        &[
+            ("host", "chat.example.test"),
+            ("x-forwarded-host", "chat.example.test"),
+            ("x-forwarded-proto", "https"),
+            ("origin", "https://chat.example.test"),
+            ("cookie", &admin_cookie),
+            ("x-silkgate-admin", "1"),
+            ("content-type", "application/json"),
+        ],
+        patch_body,
+    )
+    .await?;
+    assert_eq!(
+        put_status,
+        StatusCode::OK,
+        "PUT /api/config failed: {put_json}"
+    );
+
+    // 4. Verify Nginx `auth_request` subrequests isolate `blog.example.test` vs `chat.example.test`:
+    let (blog_public_status, _, _) = send_unix_request(
+        &sock_path,
+        Method::GET,
+        "/__silkgate/auth",
+        &[
+            ("host", "blog.example.test"),
+            ("x-forwarded-host", "blog.example.test"),
+            ("x-original-host", "blog.example.test"),
+            ("x-original-uri", "/public/article"),
+            ("x-original-method", "GET"),
+            ("x-real-ip", "198.51.100.44"),
+            ("x-forwarded-for", "198.51.100.44"),
+            ("x-forwarded-proto", "https"),
+            ("accept", "text/html"),
+            ("user-agent", "Mozilla/5.0"),
+        ],
+        Bytes::new(),
+    )
+    .await?;
+    assert_eq!(blog_public_status, StatusCode::OK);
+
+    let (chat_public_status, chat_public_hdrs, _) = send_unix_request(
+        &sock_path,
+        Method::GET,
+        "/__silkgate/auth",
+        &[
+            ("host", "chat.example.test"),
+            ("x-forwarded-host", "chat.example.test"),
+            ("x-original-host", "chat.example.test"),
+            ("x-original-uri", "/public/article"),
+            ("x-original-method", "GET"),
+            ("x-real-ip", "198.51.100.44"),
+            ("x-forwarded-for", "198.51.100.44"),
+            ("x-forwarded-proto", "https"),
+            ("accept", "text/html"),
+            ("user-agent", "Mozilla/5.0"),
+        ],
+        Bytes::new(),
+    )
+    .await?;
+    assert_eq!(chat_public_status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        chat_public_hdrs
+            .get("x-silkgate-challenge-url")
+            .and_then(|v| v.to_str().ok()),
+        Some("/__silkgate/challenge?return_to=/public/article")
+    );
+
+    // 5. Verify `/__silkgate/challenge` honors `chat.example.test`'s `checkbox` tier vs `blog.example.test`'s `silent`:
+    let (_, _, chat_chal_html) = send_unix_request(
+        &sock_path,
+        Method::GET,
+        "/__silkgate/challenge?return_to=/api/completions",
+        &[
+            ("host", "chat.example.test"),
+            ("x-forwarded-host", "chat.example.test"),
+            ("x-real-ip", "198.51.100.45"),
+            ("x-forwarded-for", "198.51.100.45"),
+            ("x-forwarded-proto", "https"),
+            ("user-agent", "Mozilla/5.0"),
+        ],
+        Bytes::new(),
+    )
+    .await?;
+    let (_, _, blog_chal_html) = send_unix_request(
+        &sock_path,
+        Method::GET,
+        "/__silkgate/challenge?return_to=/api/completions",
+        &[
+            ("host", "blog.example.test"),
+            ("x-forwarded-host", "blog.example.test"),
+            ("x-real-ip", "198.51.100.45"),
+            ("x-forwarded-for", "198.51.100.45"),
+            ("x-forwarded-proto", "https"),
+            ("user-agent", "Mozilla/5.0"),
+        ],
+        Bytes::new(),
+    )
+    .await?;
+    assert!(
+        chat_chal_html.contains("\"level\":2"),
+        "expected checkbox level 2 on chat.example.test, got: {chat_chal_html}"
+    );
+    assert!(
+        blog_chal_html.contains("\"level\":1"),
+        "expected silent level 1 on blog.example.test, got: {blog_chal_html}"
+    );
+
+    // 6. Verify Live Inspector (`GET /api/intercepts`) captures the exact Nginx `server_name` domain:
+    let (events_status, _, events_json) = send_unix_request(
+        &sock_path,
+        Method::GET,
+        &format!("{admin_slug}/api/intercepts"),
+        &[
+            ("host", "chat.example.test"),
+            ("x-forwarded-host", "chat.example.test"),
+            ("cookie", &admin_cookie),
+            ("x-silkgate-admin", "1"),
+        ],
+        Bytes::new(),
+    )
+    .await?;
+    assert_eq!(events_status, StatusCode::OK);
+    assert!(
+        events_json.contains("\"host\":\"chat.example.test\""),
+        "expected chat.example.test host tag in Live Inspector events: {events_json}"
+    );
+
+    let _ = shutdown_tx.send(true);
+    let _ = listener_task.await;
+    Ok(())
+}

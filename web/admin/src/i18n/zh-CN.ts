@@ -144,6 +144,7 @@ export const zhCnMessages = {
   },
   pathSimulator: {
     title: "路径匹配测试",
+    singleSitePlaceholder: "如 /api/chat 或 /robots.txt",
     inputPlaceholder: "如 /api/chat 或 chat.example.com/api/chat",
     matchedRouteTemplate: "命中第 {index} 条规则",
     matchedInternal: "网关内置端点",
@@ -202,6 +203,10 @@ export const zhCnMessages = {
     sitesOverviewHint:
       "将不同域名转发到各自的后端服务；未单独列出的域名走下方默认后端，保存后立即生效。",
     addSiteButton: "新增站点",
+    perDomainRulesButton: "按域名设规则",
+    hideDomainRulesButton: "收起域名列",
+    perDomainForwardAuthHint:
+      "使用 silkgate-nginx 或 ForwardAuth 时，仍由原有反代负责转发后端；直接在下方填写「限定域名」即可按站点区分规则。",
     removeSite: "删除站点",
     siteHostLabel: "站点域名",
     siteHostPlaceholder: "chat.example.com 或 *.blog.example.com",

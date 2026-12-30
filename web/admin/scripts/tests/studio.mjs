@@ -337,6 +337,35 @@ describe("Advanced setting interactions", () => {
     assert.equal(root.find("#rule-1 .pattern input").value, "/llms.txt");
   });
 
+  it("keeps single-site route tables clutter-free and reveals per-domain rules on demand for silkgate-nginx", async (context) => {
+    const root = mount(context, PolicyEditorPanel, studio);
+
+    // 1. Single-site default: compact backend bar, single-site simulator placeholder, zero `.host-filter` inputs:
+    assert.ok(root.find(".compact-single"));
+    assert.equal(root.querySelectorAll(".host-filter").length, 0);
+    assert.equal(
+      root.find("#simulation").getAttribute("placeholder"),
+      messages.pathSimulator.singleSitePlaceholder,
+    );
+
+    // 2. Clicking "Per-domain rules" (`silkgate-nginx` / `ForwardAuth`) reveals the Domain column and guidance:
+    await act(() => root.button(messages.policyEditor.perDomainRulesButton).click());
+    assert.equal(root.querySelector(".compact-single"), null);
+    assert.ok(root.querySelectorAll(".host-filter").length > 0);
+    assert.ok(
+      root.find(".sites-overview").textContent.includes(messages.policyEditor.perDomainForwardAuthHint),
+    );
+    assert.equal(
+      root.find("#simulation").getAttribute("placeholder"),
+      messages.pathSimulator.inputPlaceholder,
+    );
+
+    // 3. Clicking "Hide domain column" while no domains are set returns cleanly to single-site simplicity:
+    await act(() => root.button(messages.policyEditor.hideDomainRulesButton).click());
+    assert.ok(root.find(".compact-single"));
+    assert.equal(root.querySelectorAll(".host-filter").length, 0);
+  });
+
   it("adds, configures, simulates, and hot-saves multi-domain sites and default backend in Visual Builder", async (context) => {
     const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
     const root = mount(context, PolicyEditorPanel, studio);

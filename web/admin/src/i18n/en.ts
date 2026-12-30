@@ -143,6 +143,7 @@ export const enMessages = {
   },
   pathSimulator: {
     title: "Route simulator",
+    singleSitePlaceholder: "Try /api/chat or /robots.txt",
     inputPlaceholder: "Try /api/chat or chat.example.com/api/chat",
     matchedRouteTemplate: "Rule #{index}",
     matchedInternal: "Internal gateway path",
@@ -201,6 +202,10 @@ export const enMessages = {
     sitesOverviewHint:
       "Route each domain to its own backend, or use the default backend below. Changes apply immediately.",
     addSiteButton: "Add site",
+    perDomainRulesButton: "Per-domain rules",
+    hideDomainRulesButton: "Hide domain column",
+    perDomainForwardAuthHint:
+      "With silkgate-nginx or ForwardAuth, your existing proxy still chooses backends—set Domain on rules below to apply them to specific sites.",
     removeSite: "Remove site",
     siteHostLabel: "Site domain",
     siteHostPlaceholder: "chat.example.com or *.blog.example.com",
