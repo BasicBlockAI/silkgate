@@ -1,14 +1,15 @@
 #!/usr/bin/env sh
-# SilkGate Linux static binary installer (`https://silkgate.io/install.sh`)
-# Usage:
+# SilkGate Linux static binary installer & zero-loss updater (`https://silkgate.io/install.sh`)
+# Usage (install or upgrade in place):
 #   curl -fsSL https://silkgate.io/install.sh | sudo sh
 
 set -eu
 
 BASE_URL="${SILKGATE_DOWNLOAD_BASE:-https://silkgate.io/downloads}"
 BIN_DIR="${SILKGATE_BIN_DIR:-/usr/local/bin}"
-CONF_DIR="/etc/silkgate"
-DATA_DIR="/var/lib/silkgate/data"
+CONF_DIR="${SILKGATE_CONF_DIR:-/etc/silkgate}"
+DATA_DIR="${SILKGATE_DATA_DIR:-/var/lib/silkgate/data}"
+SYSTEMD_DIR="${SILKGATE_SYSTEMD_DIR:-/etc/systemd/system}"
 
 log() {
   printf '%s\n' "==> [silkgate] $*"
@@ -37,7 +38,11 @@ esac
 
 ARCHIVE="silkgate-${PKG_ARCH}.tar.gz"
 TMP_DIR="$(mktemp -d)"
+STAGED_NEW_BIN=""
 cleanup() {
+  if [ -n "$STAGED_NEW_BIN" ] && [ -f "$STAGED_NEW_BIN" ]; then
+    rm -f "$STAGED_NEW_BIN"
+  fi
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT INT TERM
@@ -75,8 +80,44 @@ log "SHA-256 checksum verified (${ACTUAL_SUM})."
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
 
 mkdir -p "$BIN_DIR"
-install -m 0755 "${TMP_DIR}/silkgate" "${BIN_DIR}/silkgate"
-log "Installed binary to ${BIN_DIR}/silkgate ($("${BIN_DIR}/silkgate" version))"
+TARGET_BIN="${BIN_DIR}/silkgate"
+PREV_BIN="${BIN_DIR}/silkgate.prev"
+OLD_VERSION=""
+HAD_PREV_BIN=0
+
+if [ -x "$TARGET_BIN" ]; then
+  OLD_VERSION="$("$TARGET_BIN" version 2>/dev/null || echo "previous")"
+  STAGED_PREV="${BIN_DIR}/.silkgate.prev.$$"
+  cp -p "$TARGET_BIN" "$STAGED_PREV"
+  chmod 0755 "$STAGED_PREV"
+  mv -f "$STAGED_PREV" "$PREV_BIN"
+  HAD_PREV_BIN=1
+fi
+
+# Stage inside BIN_DIR and atomically rename to avoid Linux ETXTBSY ("Text file busy") on live upgrades.
+STAGED_NEW_BIN="${BIN_DIR}/.silkgate.new.$$"
+install -m 0755 "${TMP_DIR}/silkgate" "$STAGED_NEW_BIN"
+mv -f "$STAGED_NEW_BIN" "$TARGET_BIN"
+STAGED_NEW_BIN=""
+NEW_VERSION="$("$TARGET_BIN" version)"
+
+if [ "$HAD_PREV_BIN" -eq 1 ]; then
+  log "Updated binary at ${TARGET_BIN} (${OLD_VERSION} -> ${NEW_VERSION}; backup saved at ${PREV_BIN})"
+else
+  log "Installed binary to ${TARGET_BIN} (${NEW_VERSION})"
+fi
+
+run_config_check() {
+  owner_user="$1"
+  cfg_path="$2"
+  if [ "$owner_user" != "root" ] && command -v runuser >/dev/null 2>&1; then
+    runuser -u "$owner_user" -- "$TARGET_BIN" check --config "$cfg_path"
+  elif [ "$owner_user" != "root" ] && command -v su >/dev/null 2>&1; then
+    su -s /bin/sh "$owner_user" -c "\"$TARGET_BIN\" check --config \"$cfg_path\""
+  else
+    "$TARGET_BIN" check --config "$cfg_path"
+  fi
+}
 
 if [ "$(id -u)" -eq 0 ]; then
   if ! id -u silkgate >/dev/null 2>&1; then
@@ -95,37 +136,95 @@ if [ "$(id -u)" -eq 0 ]; then
     SG_GROUP="silkgate"
   fi
 
-  install -d -m 0750 -o "$SG_OWNER" -g "$SG_GROUP" "$CONF_DIR" /var/lib/silkgate
+  DATA_PARENT="$(dirname "$DATA_DIR")"
+  install -d -m 0750 -o "$SG_OWNER" -g "$SG_GROUP" "$CONF_DIR" "$DATA_PARENT"
   install -d -m 0700 -o "$SG_OWNER" -g "$SG_GROUP" "$DATA_DIR"
 
-  if [ ! -f "${CONF_DIR}/silkgate.toml" ]; then
-    sed 's|\./data/|/var/lib/silkgate/data/|g' "${TMP_DIR}/silkgate.example.toml" > "${TMP_DIR}/silkgate.installed.toml"
-    install -m 0640 -o "$SG_OWNER" -g "$SG_GROUP" "${TMP_DIR}/silkgate.installed.toml" "${CONF_DIR}/silkgate.toml"
-    log "Created starter config at ${CONF_DIR}/silkgate.toml (default: protection_mode = \"observe\")"
+  CONF_FILE="${CONF_DIR}/silkgate.toml"
+  IS_UPGRADE=0
+  if [ -f "$CONF_FILE" ]; then
+    IS_UPGRADE=1
+    log "Preserved existing config at ${CONF_FILE} (credentials, master.key, trends, and GeoIP data untouched)"
   else
-    log "Preserved existing config at ${CONF_DIR}/silkgate.toml"
+    sed "s|\\./data/|${DATA_DIR}/|g" "${TMP_DIR}/silkgate.example.toml" > "${TMP_DIR}/silkgate.installed.toml"
+    install -m 0640 -o "$SG_OWNER" -g "$SG_GROUP" "${TMP_DIR}/silkgate.installed.toml" "$CONF_FILE"
+    log "Created starter config at ${CONF_FILE} (default: protection_mode = \"observe\")"
   fi
 
-  if [ -d /etc/systemd/system ] && [ -f "${TMP_DIR}/silkgate.service" ]; then
-    sed "s|/usr/local/bin/silkgate|${BIN_DIR}/silkgate|g" "${TMP_DIR}/silkgate.service" > "${TMP_DIR}/silkgate.installed.service"
-    install -m 0644 "${TMP_DIR}/silkgate.installed.service" /etc/systemd/system/silkgate.service
+  if [ -d "$SYSTEMD_DIR" ] && [ -f "${TMP_DIR}/silkgate.service" ]; then
+    sed \
+      -e "s|/usr/local/bin/silkgate|${TARGET_BIN}|g" \
+      -e "s|/etc/silkgate|${CONF_DIR}|g" \
+      -e "s|/var/lib/silkgate|${DATA_PARENT}|g" \
+      "${TMP_DIR}/silkgate.service" > "${TMP_DIR}/silkgate.installed.service"
+    install -m 0644 "${TMP_DIR}/silkgate.installed.service" "${SYSTEMD_DIR}/silkgate.service"
     if command -v systemctl >/dev/null 2>&1; then
       systemctl daemon-reload >/dev/null 2>&1 || true
     fi
-    log "Installed systemd unit at /etc/systemd/system/silkgate.service"
+    log "Installed systemd unit at ${SYSTEMD_DIR}/silkgate.service"
   fi
 
-  printf '\n%s\n' "Next steps:"
-  printf '%s\n' "  1. Point target to your origin in /etc/silkgate/silkgate.toml (default: http://127.0.0.1:3000)"
-  printf '%s\n' "  2. Validate config : sudo -u ${SG_OWNER} silkgate check --config /etc/silkgate/silkgate.toml"
-  printf '%s\n' "  3. Start service   : sudo systemctl enable --now silkgate"
-  printf '%s\n' "  4. Console URL & sgadmin password (first run): sudo journalctl -u silkgate -n 30 --no-pager"
-  printf '%s\n' "  5. Sign in to the Web Console to manage routes, GeoIP and policies visually (0ms hot reload)."
-else
-  if [ ! -f "./silkgate.toml" ] && [ -f "${TMP_DIR}/silkgate.example.toml" ]; then
-    install -m 0600 "${TMP_DIR}/silkgate.example.toml" "./silkgate.toml"
-    log "Created starter config at ./silkgate.toml (default: protection_mode = \"observe\")"
+  if [ "$IS_UPGRADE" -eq 1 ]; then
+    log "Validating existing configuration against ${NEW_VERSION} ..."
+    if ! run_config_check "$SG_OWNER" "$CONF_FILE"; then
+      if [ "$HAD_PREV_BIN" -eq 1 ] && [ -x "$PREV_BIN" ]; then
+        STAGED_RESTORE="${BIN_DIR}/.silkgate.restore.$$"
+        cp -p "$PREV_BIN" "$STAGED_RESTORE"
+        chmod 0755 "$STAGED_RESTORE"
+        mv -f "$STAGED_RESTORE" "$TARGET_BIN"
+        log "Rolled back ${TARGET_BIN} to ${OLD_VERSION}; running service was NOT restarted."
+      fi
+      fail "configuration check failed under ${NEW_VERSION}; fix ${CONF_FILE} before upgrading"
+    fi
+
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet silkgate 2>/dev/null; then
+      log "Restarting running silkgate.service ..."
+      if ! systemctl restart silkgate || ! systemctl is-active --quiet silkgate; then
+        printf '\n%s\n' "warning: silkgate.service failed to restart cleanly. Check logs with:" >&2
+        printf '%s\n' "  sudo journalctl -u silkgate -n 40 --no-pager" >&2
+        if [ "$HAD_PREV_BIN" -eq 1 ]; then
+          printf '%s\n' "To roll back immediately:" >&2
+          printf '%s\n' "  sudo install -m 0755 ${PREV_BIN} ${TARGET_BIN} && sudo systemctl restart silkgate" >&2
+        fi
+        exit 1
+      fi
+      log "Upgrade complete (${OLD_VERSION:-previous} -> ${NEW_VERSION}); service is active and existing visitor sessions remain valid."
+      if [ "$HAD_PREV_BIN" -eq 1 ]; then
+        printf '%s\n' "  Rollback if ever needed: sudo install -m 0755 ${PREV_BIN} ${TARGET_BIN} && sudo systemctl restart silkgate"
+      fi
+    else
+      log "Configuration validated for ${NEW_VERSION} (silkgate.service is not currently running)."
+      printf '%s\n' "  Start service when ready: sudo systemctl enable --now silkgate"
+    fi
+  else
+    printf '\n%s\n' "Next steps:"
+    printf '%s\n' "  1. Point target to your origin in ${CONF_FILE} (default: http://127.0.0.1:3000)"
+    printf '%s\n' "  2. Validate config : sudo -u ${SG_OWNER} silkgate check --config ${CONF_FILE}"
+    printf '%s\n' "  3. Start service   : sudo systemctl enable --now silkgate"
+    printf '%s\n' "  4. Console URL & sgadmin password (first run): sudo journalctl -u silkgate -n 30 --no-pager"
+    printf '%s\n' "  5. Sign in to the Web Console to manage routes, GeoIP and policies visually (0ms hot reload)."
   fi
-  printf '\n%s\n' "Binary installed without root service setup. Run with:"
-  printf '%s\n' "  ${BIN_DIR}/silkgate check --config ./silkgate.toml && ${BIN_DIR}/silkgate serve --config ./silkgate.toml"
+else
+  LOCAL_CONF="./silkgate.toml"
+  if [ -f "$LOCAL_CONF" ]; then
+    log "Preserved existing config at ${LOCAL_CONF}"
+    if ! "$TARGET_BIN" check --config "$LOCAL_CONF"; then
+      if [ "$HAD_PREV_BIN" -eq 1 ] && [ -x "$PREV_BIN" ]; then
+        STAGED_RESTORE="${BIN_DIR}/.silkgate.restore.$$"
+        cp -p "$PREV_BIN" "$STAGED_RESTORE"
+        chmod 0755 "$STAGED_RESTORE"
+        mv -f "$STAGED_RESTORE" "$TARGET_BIN"
+        log "Rolled back ${TARGET_BIN} to ${OLD_VERSION}."
+      fi
+      fail "configuration check failed under ${NEW_VERSION}"
+    fi
+    printf '\n%s\n' "Binary upgraded (${OLD_VERSION:-previous} -> ${NEW_VERSION}). Restart your running process to apply."
+  else
+    if [ -f "${TMP_DIR}/silkgate.example.toml" ]; then
+      install -m 0600 "${TMP_DIR}/silkgate.example.toml" "$LOCAL_CONF"
+      log "Created starter config at ${LOCAL_CONF} (default: protection_mode = \"observe\")"
+    fi
+    printf '\n%s\n' "Binary installed without root service setup. Run with:"
+    printf '%s\n' "  ${TARGET_BIN} check --config ./silkgate.toml && ${TARGET_BIN} serve --config ./silkgate.toml"
+  fi
 fi
