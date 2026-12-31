@@ -46,9 +46,10 @@ non_target_action = "escalate"
 deny_countries = []
 ```
 
-- **`non_target_action = "escalate"`（推荐）**：`target_countries` 里的地区沿用现有路由与网络规则；其他国家在无感路由上改为点一下勾选框（出国或使用异地网络的访客点一下就能进），已认证爬虫仍按 `[bots]` 规则处理。
-- **单独指定某个国家**：`escalate_countries` 和 `deny_countries` 填两位 ISO 国家代码（如 `"US"`、`"DE"`，英国填 `"GB"`），优先级高于 `non_target_action`，也可在**流量总览 → 来源国家**列表里一键切换。
-- **不会受影响的请求**：排在前面的 `exempt` 回调路径（如支付 Webhook）、`allow_ips`、`X-Silkgate-Bypass`、Let's Encrypt 证书校验路径以及控制台本身都会在国家规则之前处理。若把 `non_target_action` 设为 `"deny"`，除 `escalate_countries` 外，非目标地区的浏览器和搜索引擎节点都会收到 `403`。
+- **`non_target_action = "escalate"`（推荐）**：`target_countries` 里的地区沿用现有路由与网络规则；其他国家在无感路由上改为勾选验证（出国或使用异地网络的访客点一下就能进），已核实的爬虫仍按 `[bots]` 规则处理。
+- **为单个国家设规则**：`escalate_countries` 和 `deny_countries` 填两位 ISO 国家代码（如 `"US"`、`"DE"`，英国填 `"GB"`），优先级高于 `non_target_action`，也可在**流量总览 → 来源国家**列表里切换。
+- **未知公网 IP 与内网地址**：未加载国家数据库，或访客使用内网、回环、CGNAT 地址时，国家规则不改变原有验证方式。已加载国家库且启用 `target_countries` 地区规则时，查不到归属的公网 IP 会在 `silent` 路由上改为勾选验证，不会仅因归属未知而返回 `403`。
+- **不会受影响的请求**：排在前面的 `exempt` 回调路径（如支付 Webhook）、`allow_ips`、`X-Silkgate-Bypass`、Let's Encrypt 证书验证路径以及控制台本身都会在国家规则之前处理。国家封禁（`deny_countries` 和 `non_target_action = "deny"`）在爬虫识别之前执行，除列入 `escalate_countries` 的国家外，被封禁地区的浏览器和搜索引擎节点都会收到 `403`。
 
 ### 云机房 ASN
 

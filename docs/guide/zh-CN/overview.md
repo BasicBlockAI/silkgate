@@ -24,7 +24,7 @@ SilkGate 装在网站后端前面，访客继续使用原来的网址。
 只做其中一条。下面以 Ubuntu 或 Debian 为例，假设网站后端已经在运行。已经装过旧版本？直接看[平滑升级（不丢配置、密码和访客会话）](#upgrade)。
 
 > [!TIP]
-> **网站前面已经套了 Cloudflare、阿里云 CDN 或腾讯云 EdgeOne？** 可以直接用，不会误拦正常访客——套了 CDN 后网关会自动切换连接特征绑定层级，无感 WASM 验证、点击兜底、按会话限流、接口验签与国家策略照常生效。登录控制台后，在「**防护策略 → 高级设置 → CDN 与可信反向代理**」点选 **Cloudflare** 预设（国内 CDN 填入回源网段）即可显示真实访客 IP。
+> **网站前面已经套了 Cloudflare、阿里云 CDN 或腾讯云 EdgeOne？** 可以继续保留 CDN。登录控制台后，打开「**防护策略 → 高级设置 → CDN 与可信反向代理**」，点选 **Cloudflare** 预设（国内 CDN 填入回源网段和访客 IP 请求头），让 SilkGate 识别真实访客 IP。由 CDN 负责 HTTPS 时，SilkGate 会利用可获得的浏览器请求特征核对 Cookie。
 
 先在**自己电脑上**打开终端。Windows 可以用 PowerShell，macOS 可以用“终端”。把 `user` 和 `SERVER_IP` 换成服务器的登录账号和公网 IP。
 
@@ -265,7 +265,7 @@ curl -fsSL https://silkgate.io/install.sh | sudo sh
 sudo nano /etc/silkgate/silkgate.toml
 ```
 
-- **推荐 · 内置自动签发 Let's Encrypt（`acme_enabled = true`，免装 Certbot）**：把 `example.com` 换成你的公网域名，`target` 换成自己的后端地址：
+- **自动申请 Let's Encrypt 证书（`acme_enabled = true`，免装 Certbot）**：把 `example.com` 换成你的公网域名，`target` 换成自己的后端地址。只要公网 `443` 请求直接到达 SilkGate（前面没有另一层 CDN 或代理先解开 HTTPS），只开放 `443` 端口也可通过 `TLS-ALPN-01` 完成签发：
 
 ```toml
 [server]
@@ -277,7 +277,14 @@ acme_enabled = true
 acme_domains = ["example.com"]
 ```
 
-- **使用已有 PEM 证书（或泛域名证书）**：用 `sudo install` 把证书链（`0644`）和私钥（`0600`）复制为 `silkgate:silkgate` 可读后，在 `[tls]` 下改为填 `cert_file = "/etc/silkgate/fullchain.pem"` 与 `key_file = "/etc/silkgate/privkey.pem"`。
+- **使用已有 PEM 证书（或泛域名 `*.example.com` 证书）**：先把证书链和私钥复制给 `silkgate` 服务账号读取：
+
+```bash
+sudo install -o silkgate -g silkgate -m 0644 /你的证书路径/fullchain.pem /etc/silkgate/fullchain.pem
+sudo install -o silkgate -g silkgate -m 0600 /你的私钥路径/privkey.pem /etc/silkgate/privkey.pem
+```
+
+然后在 `[tls]` 下改为填 `cert_file = "/etc/silkgate/fullchain.pem"` 与 `key_file = "/etc/silkgate/privkey.pem"`。手动管理的证书每次续期后，需要重新执行上面两条 `sudo install` 命令并运行 `sudo systemctl reload silkgate`。
 
 ### 3. 检查并启动 HTTPS
 
@@ -289,7 +296,7 @@ sudo systemctl enable --now silkgate
 sudo journalctl -u silkgate -n 30 --no-pager
 ```
 
-保存日志中的 **`Secret Path`、`Username` 和 `Password`**。开启 `acme_enabled = true` 后，SilkGate 启动时会自动申请 90 天证书（支持 `:443` `TLS-ALPN-01` 与 `:80` `HTTP-01`），并在到期前 30 天后台自动续期热替换。签发完成后测试 HTTPS：
+保存日志中的 **`Secret Path`、`Username` 和 `Password`**。开启 `acme_enabled = true` 后，首次启动会向证书机构发起验证（可用 `sudo journalctl -u silkgate -f` 查看进度，也可在控制台「**防护策略 → 高级设置 → 直连 HTTPS 与自动证书**」查看剩余天数、报错原因并点击「**立即重试**」），后续续期会自动加载，无需重启。签发完成后测试 HTTPS：
 
 ```bash
 curl -i --resolve example.com:443:127.0.0.1 https://example.com/
@@ -491,7 +498,7 @@ ssh -N -L 8080:127.0.0.1:8080 user@SERVER_IP
 
 **网站能正常使用，刚才产生的请求也能在控制台里看到，说明这条访问路径已经接入成功。**
 
-统计卡片下方的**分时流量趋势**以柱状图展示过去 `1 小时`、`6 小时`、`24 小时` 或 `7 天` 的流量，重启或升级后也不会清零。控制台保留最近 200 条事件记录，并随流量统计一起保存到 `telemetry.json`；如果想把更长时间的请求日志存到硬盘上，方便日后按时间检索或导出 CSV / JSONL，去「**防护策略 → 高级设置 → 请求审计与安全事件日志（JSONL）**」把**输出方式**改成「**本地定量轮转文件（.jsonl / .gz，推荐）**」即可。
+统计卡片下方的**分时流量趋势**可以查看全站或某个域名过去 `1 小时`、`6 小时`、`24 小时`、`7 天` 的流量，重启后也不会清空；点击任意一根柱子可查询对应时段已保存的请求日志。日志文件默认关闭，需要保留超过最近 200 条的历史记录并导出 CSV / JSONL 时，到「**防护策略 → 高级设置 → 请求审计与安全事件日志（JSONL）**」开启本地轮转文件（保存在硬盘上的日志在控制台中显示为「**落盘请求审计**」）。
 
 如果数字没变，试一个没有被缓存的页面，再检查 Nginx 实际使用的 `location`。通过 SSH 隧道测试时，只能确认本机转发正常，公网接入还要用实际域名验证。
 
@@ -509,7 +516,16 @@ ssh -N -L 8080:127.0.0.1:8080 user@SERVER_IP
 
 ## 平滑升级（不丢配置、密码和访客会话）
 
-Linux 直接重跑 `curl -fsSL https://silkgate.io/install.sh | sudo sh`（Docker 执行 `docker compose pull && docker compose up -d`）即可原地升级。原有的 `silkgate.toml`、`admin.cred`、`master.key`（老访客通行 Cookie 继续有效）、`telemetry.json` 趋势图、离线 `.mmdb` 归属库与 `acme/` 证书全部保留。脚本会把旧版可执行文件备份为 `/usr/local/bin/silkgate.prev`，并在重启前自动执行 `silkgate check` 预检（需回退旧版本时执行 `sudo install -m 0755 /usr/local/bin/silkgate.prev /usr/local/bin/silkgate && sudo systemctl restart silkgate`）。
+升级会保留原有的 `silkgate.toml`、`admin.cred`、`master.key`（尚未过期的访客 Cookie 继续有效）、`telemetry.json` 趋势数据、离线 `.mmdb` 归属库与 `acme/` 证书：
+
+- **Linux（`install.sh`）**：重新运行 `curl -fsSL https://silkgate.io/install.sh | sudo sh`。脚本会先把旧程序备份为 `/usr/local/bin/silkgate.prev`，并用新版程序检查现有配置；检查未通过会自动恢复旧程序、不重启运行中的服务，检查通过后才重启已运行的 `silkgate` 服务（现有长连接可能需要重连）。
+- **Docker**：拉取新镜像后，继续挂载原来的 `/etc/silkgate` 和 `/var/lib/silkgate` 数据卷重建容器即可。
+
+需要退回上一版 Linux 可执行文件时，执行：
+
+```bash
+sudo install -m 0755 /usr/local/bin/silkgate.prev /usr/local/bin/silkgate && sudo systemctl restart silkgate
+```
 
 <a id="rollback"></a>
 

@@ -21,10 +21,10 @@ After   Browser → Nginx :443 → SilkGate :8080 → App :3000
 
 **Follow just one setup.** Each one takes you through to signing in. Already running SilkGate? Jump to [upgrading without losing settings or sessions](#upgrade).
 
-::: tip Already behind Cloudflare, Alibaba Cloud CDN or Tencent EdgeOne?
-Keep your CDN turned on—you don't need to disable it or worry about false blocks. When a CDN terminates HTTPS in front, SilkGate adapts pass-cookie binding automatically, while browser WASM verification, Checkbox fallback, per-session rate limits, signed APIs and country rules all continue to work.
+::: tip Using Cloudflare, Alibaba Cloud CDN or Tencent EdgeOne?
+You can keep your CDN enabled. Once you sign in to the console, open **Policy Studio → Advanced settings → CDN & trusted reverse proxies** and select **Cloudflare** (or add your CDN's origin-facing CIDRs and visitor-IP header) so SilkGate sees each visitor's real IP. When the CDN terminates HTTPS, SilkGate verifies pass cookies using the browser traits available to it.
 
-Once you sign in to the console, open **Policy Studio → Advanced settings → CDN & trusted reverse proxies** and select **Cloudflare** (or paste your CDN's origin-pull CIDRs) so visitor IPs resolve accurately. `/__silkgate/*` and the console path already send `Cache-Control: no-store`; only add a CDN cache-bypass rule for `/__silkgate/*` if you force full-site caching that ignores origin `Cache-Control` headers. See [CDN setup](/docs/modes#cdn).
+Requests served directly from a CDN cache do not reach SilkGate, so bypass shared CDN caching for pages that require verification, protected APIs and personalized responses. Do not force-cache `/__silkgate/*` or the console path; preserve SilkGate's cache headers. See [CDN setup](/docs/modes#cdn).
 :::
 
 The examples use Ubuntu or Debian. Setups A and B use systemd. We'll assume your app is already running, your domain is `example.com` and your app listens on port `3000`. Substitute your own domain and port throughout.
@@ -343,7 +343,7 @@ curl -fsSL https://silkgate.io/install.sh | sudo sh
 
 ### B2. Choose automatic Let's Encrypt or existing certificate files
 
-- **Option 1 (Recommended — automatic Let's Encrypt, no Certbot):** Skip straight to **B3**! SilkGate requests a 90-day certificate automatically on startup (works over port `443` `TLS-ALPN-01` even when port `80` is closed, and uses port `80` for `HTTP-01` + `http://` → `https://` redirects when port `80` is free) and renews 30 days before expiry without restarting.
+- **Option 1 (Automatic Let's Encrypt, no Certbot):** Continue to **B3** and enable Let's Encrypt. SilkGate requests and renews the certificate without Certbot. Port `443` alone is sufficient (`TLS-ALPN-01`) as long as public HTTPS validation connections reach SilkGate directly without another CDN or proxy terminating TLS in front; when port `80` is also open, SilkGate answers `HTTP-01` and redirects `http://` to `https://`.
 - **Option 2 (Use your own PEM certificate or a wildcard `*.example.com` certificate):** Copy your fullchain and private key to `/etc/silkgate/` so the unprivileged `silkgate` service account can read them:
 
 ```bash
@@ -373,7 +373,7 @@ acme_enabled = true
 acme_domains = ["example.com"]
 ```
 
-To receive Let's Encrypt expiry notices, you can also add `acme_email = "ops@example.com"` under `[tls]`.
+`acme_email = "ops@example.com"` is optional under `[tls]`. It is submitted as ACME account contact information; Let's Encrypt no longer sends expiry reminder emails, so check certificate status and remaining validity in the Web Console.
 
 **If using Option 2 (manual PEM files):** point `cert_file` and `key_file` to the files you copied in B2 instead:
 
@@ -408,7 +408,7 @@ sudo journalctl -u silkgate -n 30 --no-pager
 
 Save the **`Secret Path`, `Username` and `Password`** from the log. The initial password is printed only when the account is created.
 
-If you enabled `acme_enabled = true`, wait a few seconds for Let's Encrypt to complete the first certificate check (you can watch progress with `sudo journalctl -u silkgate -f` or in the Web Console under **Advanced settings → Standalone HTTPS**). Then test HTTPS from the server:
+If you enabled `acme_enabled = true`, initial certificate issuance waits for validation by Let's Encrypt. Follow progress with `sudo journalctl -u silkgate -f`. Make sure DNS points to this server (including IPv6 if you publish an `AAAA` record) and public port `443` reaches SilkGate directly. Once the console is reachable, you can inspect certificate status, remaining validity and any error—or click **Retry now**—under **Policy Studio → Advanced settings → Standalone HTTPS** ([troubleshooting](/docs/faq#acme)). Test HTTPS from the server once issued:
 
 ```bash
 curl -i --resolve example.com:443:127.0.0.1 https://example.com/
@@ -417,7 +417,7 @@ curl -i --resolve example.com:443:127.0.0.1 https://example.com/
 If you get the same response as in B1, SilkGate is serving your app over HTTPS.
 
 ::: tip Automatic vs. manual certificate renewals
-With `acme_enabled = true`, SilkGate saves certificates under `/var/lib/silkgate/data/acme/` (`0600`) and renews them automatically 30 days before expiry with `0 ms` hot swap—nothing to run by hand.
+With `acme_enabled = true`, SilkGate stores certificates under `/var/lib/silkgate/data/acme/` and renews them automatically before expiry without restarting.
 
 If you used manual `cert_file` and `key_file` copies (Option 2), repeat the two `sudo install` copy commands in B2 after renewing your certificate and run `sudo systemctl reload silkgate`.
 :::
@@ -426,7 +426,7 @@ If you used manual `cert_file` and `key_file` copies (Option 2), repeat the two 
 
 **Skip this section if this server serves only one domain.**
 
-SilkGate uses SNI during the TLS handshake to pick the right certificate and backend for each domain. Point the new domain's DNS A record at this server first. This example adds `chat.example.com` backed by port `8000`.
+During the HTTPS handshake, SilkGate uses SNI to choose a certificate. After receiving the HTTP request, it matches the request's domain against `[[sites]]` to choose the backend. Point the new domain's DNS A record at this server first. This example adds `chat.example.com` backed by port `8000`.
 
 - **With `acme_enabled = true`:** You don't need to edit `acme_domains` or copy certificate files. Add the new domain in the Web Console (**Policy Studio → Route rules → Add site**) or add a `[[sites]]` entry in `/etc/silkgate/silkgate.toml`:
 
@@ -696,7 +696,7 @@ Press **Ctrl+C** when you're done to close the tunnel.
 
 **If the site works and you can see the traffic you just generated, those requests are going through SilkGate.**
 
-Below the top counters, the **Traffic trends** chart shows traffic over the past `1h`, `6h`, `24h` or `7d` and keeps it across restarts. **Live Inspector** keeps the latest 200 events and saves them with the traffic statistics; to retain longer request logs on disk and search or export CSV/JSONL, open **Policy Studio → Advanced settings → Request Audit & Event Logs (JSONL)** and set **Destination** to **Rotating local file (.jsonl / .gz)**.
+Below the top counters, the **Traffic trends** chart shows traffic for all sites or one domain over `1h`, `6h`, `24h` or `7d` and keeps it across restarts. Select a bar to search saved request logs for that period. File logging is off by default; enable rotating `.jsonl` / `.gz` files under **Policy Studio → Advanced settings → Request Audit & Event Logs (JSONL)** when you need searchable history or CSV/JSONL exports.
 
 If the counter stays flat, try a page your browser or CDN hasn't cached. If it still doesn't move, check which Nginx `location` actually handles that page.
 
@@ -718,7 +718,7 @@ Upgrading preserves all five local state files automatically:
 
 - `silkgate.toml` (sites, routes, crawler rules and comments)
 - `admin.cred` (your `Secret Path` and console password)
-- `master.key` (verified visitors keep their active pass cookies—no re-verification storm)
+- `master.key` (preserves existing visitor passes that have not expired)
 - `telemetry.json` and `events.jsonl` (`24h` / `7d` traffic charts and request logs)
 - `silkgate-*.mmdb` and `acme/` (offline GeoIP databases and issued HTTPS certificates)
 
@@ -730,7 +730,7 @@ Re-run the same installer command **on the server**:
 curl -fsSL https://silkgate.io/install.sh | sudo sh
 ```
 
-When an existing installation is detected, `install.sh` leaves `/etc/silkgate/silkgate.toml` untouched, backs up the previous executable to `/usr/local/bin/silkgate.prev`, runs `silkgate check` against your configuration before restarting (rolling back automatically if the check fails), and restarts `silkgate` if the service is active.
+When an existing installation is detected, `install.sh` leaves `/etc/silkgate/silkgate.toml` untouched, backs up the previous executable to `/usr/local/bin/silkgate.prev`, and checks your configuration with the new binary first. A failed check restores the previous binary without restarting the running service; a successful check restarts `silkgate` if the service is active (existing connections may need to reconnect).
 
 To roll back to the previous binary version in one command:
 

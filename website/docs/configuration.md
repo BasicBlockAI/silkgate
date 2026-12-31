@@ -153,20 +153,20 @@ The tables describe the Linux starter file. The installer uses `/var/lib/silkgat
 | `target_ca_cert_file` | Optional certificate authority file for a privately issued backend certificate. |
 | `target_insecure_skip_verify` | `false` keeps backend certificate checks on. |
 | `trusted_proxies` | `["127.0.0.1/32", "::1/128"]` trusts local proxies. Add only proxies or CDN origin-pull CIDRs you control. |
-| `trust_cloudflare_ips` | `false`. Turn on to trust Cloudflare's published IPv4 and IPv6 origin-pull CIDRs automatically (active offline immediately, and refreshed when `bots.auto_sync_official_feeds = true`). |
-| `real_ip_header` | Optional visitor IP header for a [trusted CDN](/docs/modes#cdn), such as `"CF-Connecting-IP"`, `"Ali-CDN-Real-IP"` or `"EO-Connecting-IP"`. |
+| `trust_cloudflare_ips` | `false`. Turn on to trust Cloudflare's published IPv4 and IPv6 edge CIDRs for visitor IP (`CF-Connecting-IP`) and scheme (active offline immediately, and refreshed when `bots.auto_sync_official_feeds = true`). Does not trust arbitrary `Forwarded`, `X-Forwarded-Host` or `X-Silkgate-TLS-*` headers. |
+| `real_ip_header` | Optional visitor IP header for a [trusted CDN](/docs/modes#cdn), such as `"Ali-CDN-Real-IP"`, `"EO-Connecting-IP"`, or `"CF-Connecting-IP"` behind local Nginx. |
 | `expose_identity_headers` | `false`. Turn on to send traffic type, session and available network details to the app in `X-Silkgate-*` headers. |
 
 Leave `[tls]` alone when Nginx or Caddy handles HTTPS in front. When SilkGate [serves HTTPS directly on port `443`](/docs/#https), either enable built-in Let's Encrypt issuance or point to your own PEM files:
 
 | `[tls]` key | Default and purpose |
 | --- | --- |
-| `acme_enabled` | `false`. Set to `true` on standalone `:443` to request and renew Let's Encrypt certificates automatically (30 days before expiry, `0 ms` hot swap, using `TLS-ALPN-01` on `:443` and `HTTP-01` when `:80` is bound). |
-| `acme_domains` | `[]`. Public domains to certify on single-site setups (for example `["example.com", "www.example.com"]`). Exact public domains in `[[sites]]` without custom `cert_file` / `key_file` are included automatically. |
-| `acme_email` | Unset. Optional contact address for Let's Encrypt notices (email-less RFC 8555 accounts are supported). |
-| `http_redirect_bind` | Unset. When `server.bind` listens on `:443` and `acme_enabled = true`, SilkGate binds `:80` on the same IP if available to answer `HTTP-01` checks and `308`-redirect configured HTTP hosts to HTTPS. Set an explicit `"0.0.0.0:80"` or `"off"` (port `443`-only `TLS-ALPN-01` still works). |
+| `acme_enabled` | `false`. Set to `true` on standalone `:443` to request and renew Let's Encrypt certificates automatically. Certificate updates do not require a restart. |
+| `acme_domains` | `[]`. Public domains to certify on single-site setups (for example `["example.com", "www.example.com"]`). Exact public site domains in `[[sites]]` without manual certificates are included automatically. |
+| `acme_email` | Unset. Optional ACME account contact address. Let's Encrypt no longer sends expiry reminder emails; check certificate status and remaining validity in the console. |
+| `http_redirect_bind` | Unset. When `server.bind` listens on `:443` and `acme_enabled = true`, SilkGate binds `:80` on the same IP if available to answer `HTTP-01` checks and `308`-redirect configured HTTP hosts to HTTPS. Set an explicit `"0.0.0.0:80"` or `"off"` (port `443` alone still works via `TLS-ALPN-01` when public `:443` reaches SilkGate directly). |
 | `acme_directory_url` | Unset (uses Let's Encrypt v2 production). Override for Let's Encrypt Staging or another RFC 8555 CA. |
-| `acme_storage_dir` | Unset (uses `<data_dir>/acme` with `0600` key permissions). |
+| `acme_storage_dir` | Unset (uses `<data_dir>/acme` with `0700` directory and `0600` key/certificate permissions). |
 | `cert_file`, `key_file` | Unset. Optional manual fallback PEM certificate chain and private key paths (take priority over ACME when both are set; also used for wildcard certificates). |
 
 ### `[[sites]]` · Domains, backends and certificates
@@ -193,7 +193,7 @@ You can add, edit or remove `[[sites]]` entries and the default `[server].target
 ### `[admin]` · Web Console
 
 - `enabled = true` makes the console available under the secret path on the site port. `default_locale = "auto"` follows the browser. You can choose `en` or `zh-CN`.
-- `credentials_file` and `telemetry_file` default to `admin.cred` and `telemetry.json` beside the master key. `admin.cred` stores the login details (password hash only). `telemetry_file` saves cumulative totals, `24h` (`1m`) and `7d` (`1h`) global and per-site traffic trend bars, and the latest 200 events across restarts and upgrades.
+- `credentials_file` and `telemetry_file` default to `admin.cred` and `telemetry.json` beside the master key. `admin.cred` stores the login details (password hash only). `telemetry_file` saves cumulative totals, `24h` (`1m`) and `7d` (`1h`) global and per-site traffic trend bars, and the latest 200 events across restarts and upgrades. Statistics are normally written every 30 seconds when updated and on graceful shutdown; a sudden crash or forced termination can lose the latest unsaved updates.
 - `auth_token` gives scripts full admin access. `metrics_token` only reads metrics and recent events. Both are unset. Use separate random values, 24–256 printable ASCII characters without spaces.
 
 ### `[security]` · Observe, browser passes and exceptions
@@ -206,7 +206,7 @@ You can add, edit or remove `[[sites]]` entries and the default `[server].target
 | `cookie_name` | `__sg_pass` is the browser cookie that remembers verification. |
 | `cookie_domain` | Unset. Only this host gets the cookie. Set a parent like `example.com` when trusted subdomains (such as `www.example.com` and `api.example.com`) share passes and `sdk.js` API signatures. |
 | `api_sig_domains` | `[]`. Optional parent domains (such as `["example.com"]`) allowed to share `sdk.js` API signatures across subdomains without sharing the `__sg_pass` cookie. |
-| `auto_inject_sdk` | `false`. In reverse-proxy mode and `silkgate-nginx`, turn on to automatically insert `<script src="/__silkgate/sdk.js"></script>` into `200 OK` HTML `<head>` responses on sites with `require_dynamic_sig = true` (carries over any `Content-Security-Policy` script `'nonce-...'`). In external Caddy/Traefik `ForwardAuth`, add the `<script>` tag in your frontend template instead. |
+| `auto_inject_sdk` | `false`. On sites with `require_dynamic_sig = true`, reuses any `Content-Security-Policy` script `'nonce-...'` and skips injection when CSP disallows the SDK. Native reverse-proxy mode inserts `<script src="/__silkgate/sdk.js"></script>` before app `<script>` and `<base>` tags on uncompressed `200 OK` HTML navigations; `silkgate-nginx` inserts an absolute SDK URL before `</head>`. In external Caddy/Traefik `ForwardAuth`, add the `<script>` tag in your frontend template instead. |
 | `cookie_ttl_secs` | `14400` (4 hours). Allowed range 60–604800 seconds. |
 | `spa_grace_secs` | `300` (5 minutes) of extra time for eligible calls from idle pages. Range 0–3600. |
 | `strict_ip_binding` | `false` lets phones change networks. `true` ties the pass to an IPv4 `/24` or IPv6 `/48` network. |
@@ -246,7 +246,7 @@ Optional `[[bots.remote_feeds]]` entries start empty. Each needs a `name` and `u
 - `escalate_datacenter_asn = true` can ask new cloud visitors for one click after the network database is installed.
 - `escalate_asns` and `deny_asns` both start as `[]`. The first adds networks for click verification. The second blocks entire networks in Enforce.
 - `target_countries = []` and `non_target_action = "none"` set regional defaults: when `non_target_action` is `"escalate"` or `"deny"`, `target_countries` must contain at least one 2-letter ISO code (for example `["CN", "HK", "MO", "TW"]`). Target countries follow existing route and network rules; `"escalate"` requires a checkbox on `silent` routes for other countries (while verified crawlers still follow `[bots]` rules), and `"deny"` returns `HTTP 403`.
-- `escalate_countries` and `deny_countries` both start as `[]` (`ISO 3166-1 alpha-2` codes such as `["US", "DE"]`; use `"GB"` for the United Kingdom). The three country lists cannot overlap. Explicit `deny_countries` and `escalate_countries` take priority over `non_target_action` (so a country in `escalate_countries` receives a checkbox even when `non_target_action = "deny"`). Unmapped or private IPs fall back to the route's normal rule.
+- `escalate_countries` and `deny_countries` both start as `[]` (`ISO 3166-1 alpha-2` codes such as `["US", "DE"]`; use `"GB"` for the United Kingdom). The three country lists cannot overlap. Explicit `deny_countries` and `escalate_countries` take priority over `non_target_action` (so a country in `escalate_countries` receives a checkbox even when `non_target_action = "deny"`). Country rules leave the route unchanged when the country database is unavailable or the address is private, loopback or CGNAT; with the database loaded and a `target_countries` policy active, an unidentified public IP gets a checkbox on `silent` routes, even when `non_target_action = "deny"`.
 
 ### `[gearbox]` · Busy servers
 
@@ -254,13 +254,15 @@ This experimental feature starts with `enabled = false` and `sensitivity = "bala
 
 ### `[logging]` · Request logs and export {#logging}
 
-`event_log = "off"` disables request logging while leaving **Overview** trend charts (`1h / 6h / 24h / 7d`) and the latest 200 events in **Live Inspector** active. Set `event_log = "file"` to write rotating JSONL logs on disk (searchable and exportable as CSV or JSONL under **Live Inspector → Disk audit logs**), or `"stdout"` for container log collectors. The console displays up to 150 records and exports up to 5,000 per download; each scan reads at most 64 MiB of decompressed data. If an older rotated `.gz` backup on disk is ever damaged, search and export still return readable matching records within their normal limits and show a warning rather than failing the download.
+`event_log = "off"` disables request logging while leaving **Overview** trend charts (`1h / 6h / 24h / 7d`) and the latest 200 events in **Live Inspector** active. Set `event_log = "file"` to write rotating JSONL logs on disk (searchable and exportable as CSV or JSONL under **Live Inspector → Disk audit logs**), or `"stdout"` for container log collectors.
+
+Each console search displays up to 150 records and each export downloads up to 5,000, scanning at most 64 MiB of decompressed data. If an old `.gz` backup is damaged, readable records are still returned with a warning that the results are incomplete.
 
 | Key | Default and purpose |
 | --- | --- |
 | `event_log` | `"off"`. Choose `"file"` for local rotating files or `"stdout"` for standard output. |
 | `scope` | `"security"` logs challenges, blocks and origin `5xx` errors. Use `"blocked"` for blocks and `5xx` only, or `"all"` to include passed browser visits, exempt routes and `ForwardAuth` checks in the access log; the `exclude_*` settings still apply. |
-| `detail` | `"standard"` records client IP, country/ASN, domain, method, path, status, upstream target/status, total and origin latency, bytes in/out and user agent. `"minimal"` omits user agent, network and byte fields; `"forensic"` adds `request_id`, URL query, `Referer`, HTTP/TLS tier and a keyed 12-character `session_tag` (correlating a session without exposing raw cookies). |
+| `detail` | `"minimal"` records core status and timings; `"standard"` (default) adds client IP, country/ASN, domain, method, path, upstream status, byte counts and user agent; `"forensic"` adds `request_id`, query string, `Referer`, protocol/TLS tier and `session_tag` (groups records from one session without logging raw cookies). |
 | `file` | `"./data/events.jsonl"` (`0600` permissions). |
 | `max_file_size_mb` | `10` (range `0`–`1024` MiB). Set `0` when external `logrotate` manages rotation (`systemctl reload silkgate` or `SIGHUP` reopens the file without dropping connections). |
 | `max_files` | `5` (range `1`–`30` rotated backup files kept beside the active `.jsonl` file). |

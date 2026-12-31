@@ -1,9 +1,13 @@
 # SilkGate
 
-> SilkGate is a self-hosted bot protection and per-session rate-limiting reverse proxy for websites and APIs, written in pure Rust (`Tokio + Rustls + Hyper 1.x`, Apache-2.0). It ships as a single `10.5 MiB` static Linux binary (`13.1 MiB` idle RSS) with TLS 1.3 & automatic Let's Encrypt (`ACME`) certificate management, a `< 15 ms` in-browser WebAssembly probe, TLS-bound pass cookies, optional API request signing (`X-Silkgate-Sig`, including cross-subdomain `www -> api` and `<head>` auto-injection) that requires no backend changes, DNS/IP crawler verification, ISO country & regional step-up policies, persistent `24h` / `7d` traffic trend charts, optional rotating JSONL/gzip request logs, and a built-in bilingual (`en` / `zh-CN`) Web Console.
+> SilkGate is a self-hosted reverse proxy for browser verification, crawler policies, and per-session API rate limits, written in pure Rust (`Tokio + Rustls + Hyper 1.x`, Apache-2.0). It ships as a single `10.5 MiB` static Linux binary (`13.1 MiB` idle RSS) with a built-in bilingual (`en` / `zh-CN`) Web Console and starts in `observe` (dry-run) mode by default.
 
-SilkGate starts in `observe` (dry-run) mode by default so operators can inspect live traffic and exempt non-browser endpoints (payment webhooks, native mobile apps, health checks) in the Web Console before switching to `enforce`.
+Key capabilities:
+- **Browser & API protection:** `< 15 ms` local WebAssembly browser check (`200 ms` delayed card, closed-Shadow-DOM checkbox fallback), TLS/HTTP-bound pass cookies, per-session route quotas (`session_rpm`), and single-use `X-Silkgate-Sig` API request signing (`2.8 KiB` gzipped `sdk.js`, supporting cross-subdomain `www -> api` calls and optional `<head>` `auto_inject_sdk`).
+- **Multi-site, CDN & standalone HTTPS:** Virtual-host routing (`[[sites]]` and per-domain `[[routes]].host`), built-in Let's Encrypt (`ACME`) automatic HTTPS on `:443` (`TLS-ALPN-01` and `HTTP-01`), `ForwardAuth` (`Nginx`, `Caddy`, `Traefik`), and trusted CDN presets (`Cloudflare`, `Alibaba Cloud CDN`, `Tencent EdgeOne`).
+- **Crawlers, GeoIP & observability:** `FCrDNS` and official CIDR crawler verification, offline `.mmdb` Country/ASN lookups with regional step-up rules (`target_countries`, `escalate_countries`, `deny_countries`), persistent `24h` / `7d` traffic trend charts (`telemetry.json`), and optional rotating `.jsonl` / `.gz` request logs with CSV/JSONL export.
 
+Distribution:
 - Source repository: https://github.com/BasicBlockAI/silkgate
 - Complete single-file LLM documentation & config schema: [llms-full.txt](https://silkgate.io/llms-full.txt)
 - Linux static binary installer (`x86_64` / `aarch64`): `curl -fsSL https://silkgate.io/install.sh | sudo sh`
@@ -12,23 +16,23 @@ SilkGate starts in `observe` (dry-run) mode by default so operators can inspect 
 
 ## Documentation (English — Raw Markdown & Web)
 
-- [5-Minute Quickstart & Setup](https://silkgate.io/docs/index.md): Linear step-by-step installation for host Nginx, standalone `:443` HTTPS, and Docker/Compose, including console login and 10-second rollback (`https://silkgate.io/docs/`).
-- [Where SilkGate Fits on Your Server](https://silkgate.io/docs/modes.md): Deployment topologies, multi-domain virtual hosts (`[[sites]]` & SNI TLS), container networking, `ForwardAuth` (`Nginx`, `Caddy`, `Traefik`), and CDN real-IP configuration (`https://silkgate.io/docs/modes`).
+- [5-Minute Quickstart & Setup](https://silkgate.io/docs/index.md): Step-by-step installation for host Nginx, standalone `:443` HTTPS (automatic Let's Encrypt or PEM files), and Docker/Compose, plus smooth upgrades and 10-second rollback (`https://silkgate.io/docs/`).
+- [Where SilkGate Fits on Your Server](https://silkgate.io/docs/modes.md): Deployment topologies, multi-domain virtual hosts (`[[sites]]` & SNI TLS), container networking, `ForwardAuth` (`Nginx`, `Caddy`, `Traefik`), and CDN real-IP setup (`https://silkgate.io/docs/modes`).
 - [Your First Day in the Web Console](https://silkgate.io/docs/onboarding.md): Safe 4-step transition from `observe` mode to `enforce` mode (`https://silkgate.io/docs/onboarding`).
-- [Route Recipes and Settings](https://silkgate.io/docs/configuration.md): Five copy-ready `[[routes]]` / `[[sites]]` templates and full `silkgate.toml` field reference (`https://silkgate.io/docs/configuration`).
-- [Limit and Sign Browser API Calls](https://silkgate.io/docs/api-shield.md): Per-session quotas (`session_rpm`) and `<script src="/__silkgate/sdk.js"></script>` dynamic anti-replay request signing (`https://silkgate.io/docs/api-shield`).
-- [Search Crawlers, GeoIP and Busy Servers](https://silkgate.io/docs/bots-and-geoip.md): `FCrDNS` + official CIDR crawler rules, offline Country/ASN `.mmdb` databases, and Auto-Gearbox (`https://silkgate.io/docs/bots-and-geoip`).
-- [Troubleshooting Common Problems](https://silkgate.io/docs/faq.md): Fixes for `404`/`403` console access, port conflicts, webhook exemptions, CDN IPs, `SSE`/`WebSocket`, and password resets (`https://silkgate.io/docs/faq`).
-- [How Browser Checks Work](https://silkgate.io/docs/security-model.md): WASM micro-VM checks, 3-tier TLS cookie binding, and `RFC 6479` sliding replay windows (`https://silkgate.io/docs/security-model`).
+- [Route Recipes and Settings](https://silkgate.io/docs/configuration.md): Five copy-ready `[[routes]]` / `[[sites]]` templates and full `silkgate.toml` reference (`https://silkgate.io/docs/configuration`).
+- [Limit and Sign Browser API Calls](https://silkgate.io/docs/api-shield.md): Per-session quotas (`session_rpm`), `<head>` auto-injection or `<script>` setup for `sdk.js`, and cross-subdomain (`www -> api`) request signing (`https://silkgate.io/docs/api-shield`).
+- [Search Crawlers, GeoIP and Busy Servers](https://silkgate.io/docs/bots-and-geoip.md): `FCrDNS` + official CIDR crawler rules, offline Country/ASN `.mmdb` databases, regional/country rules, and Auto-Gearbox (`https://silkgate.io/docs/bots-and-geoip`).
+- [Troubleshooting Common Problems](https://silkgate.io/docs/faq.md): Fixes for console `404`/`403`, port conflicts, webhooks, CDN IPs, `SSE`/`WebSocket`, multi-site/ACME certificates, country rules, request logs, and upgrades (`https://silkgate.io/docs/faq`).
+- [How Browser Checks Work](https://silkgate.io/docs/security-model.md): WASM micro-VM checks, 3-tier TLS/HTTP cookie binding, and `RFC 6479` sliding replay windows (`https://silkgate.io/docs/security-model`).
 - [Architecture & Wire Format](https://silkgate.io/docs/architecture.md): Complete technical specification and cryptographic wire layouts.
 
 ## 中文文档 (Simplified Chinese — Raw Markdown & Web)
 
-- [5 分钟快速安装与部署](https://silkgate.io/zh/docs/index.md): 保留现有 Nginx、直接监听 `443`、Docker 部署的直线步骤及 10 秒回退与卸载说明 (`https://silkgate.io/zh/docs/`)。
+- [5 分钟快速安装与部署](https://silkgate.io/zh/docs/index.md): 保留现有 Nginx、直接监听 `443`（内置 Let's Encrypt 自动证书或手动证书）、Docker 部署的步骤，以及平滑升级与 10 秒回退说明 (`https://silkgate.io/zh/docs/`)。
 - [我的网站适合哪种接入方式？](https://silkgate.io/zh/docs/modes.md): 同机反代、多域名转发与多证书（`[[sites]]`）、容器网络、`ForwardAuth` 旁路鉴权与 CDN 真实 IP 配置 (`https://silkgate.io/zh/docs/modes`)。
 - [第一天用控制台，四步开启防护](https://silkgate.io/zh/docs/onboarding.md): 从 `observe` 观察模式平稳切换到 `enforce` 正式防护 (`https://silkgate.io/zh/docs/onboarding`)。
 - [路由配置与五套常用模板](https://silkgate.io/zh/docs/configuration.md): 五套常用路由模板、多域名转发示例及 `silkgate.toml` 各字段说明 (`https://silkgate.io/zh/docs/configuration`)。
-- [聊天、搜索和短信接口怎么防刷](https://silkgate.io/zh/docs/api-shield.md): 按会话限流 (`session_rpm`) 与前端一行脚本开启请求签名防重放 (`https://silkgate.io/zh/docs/api-shield`)。
-- [搜索收录、IP 归属和网站过载](https://silkgate.io/zh/docs/bots-and-geoip.md): 搜索引擎与 AI 爬虫身份核验、离线 GeoIP 库与过载保护 (`https://silkgate.io/zh/docs/bots-and-geoip`)。
-- [部署和使用中的常见问题](https://silkgate.io/zh/docs/faq.md): 后台访问、端口冲突、支付回调与小程序放行、密码找回排查 (`https://silkgate.io/zh/docs/faq`)。
-- [浏览器验证是怎么工作的？](https://silkgate.io/zh/docs/security-model.md): 本地 WASM 校验、TLS 特征绑定与滑动防重放窗口原理 (`https://silkgate.io/zh/docs/security-model`)。
+- [聊天、搜索和短信接口怎么防刷](https://silkgate.io/zh/docs/api-shield.md): 按会话限流 (`session_rpm`)、自动注入或手动引入 `sdk.js`，以及跨子域名（`www -> api`）接口验签 (`https://silkgate.io/zh/docs/api-shield`)。
+- [搜索收录、IP 归属和网站过载](https://silkgate.io/zh/docs/bots-and-geoip.md): 搜索引擎与 AI 爬虫身份核验、离线 GeoIP 库、国家与地区策略及过载保护 (`https://silkgate.io/zh/docs/bots-and-geoip`)。
+- [部署和使用中的常见问题](https://silkgate.io/zh/docs/faq.md): 后台访问、端口冲突、支付回调与小程序放行、CDN 真实 IP、自动证书、国家规则、日志与升级排查 (`https://silkgate.io/zh/docs/faq`)。
+- [浏览器验证是怎么工作的？](https://silkgate.io/zh/docs/security-model.md): 本地 WASM 校验、TLS/HTTP 特征绑定与滑动防重放窗口原理 (`https://silkgate.io/zh/docs/security-model`)。

@@ -48,12 +48,12 @@ sudo systemctl status silkgate --no-pager
 
 ## 4. 网站前面已经套了 Cloudflare 或国内 CDN 还能用吗？为什么访客 IP 全是节点 IP？
 
-可以直接用，不会因为套了 CDN 而误拦正常访客。请求经过受信任的 CDN 回源时，SilkGate 会自动把通行 Cookie 绑定切换为浏览器 HTTP 特征，无感 WASM 验证、点击框兜底、按会话限流、接口验签与国家策略全部照常生效。
+可以继续保留 Cloudflare、阿里云 CDN 或腾讯云 EdgeOne。由 CDN 负责 HTTPS 时，SilkGate 会改用可获得的浏览器 HTTP 请求头核对通行 Cookie，浏览器 WASM 验证、勾选框确认、按会话限流、接口验签与国家策略照常工作。
 
-如果看到访客 IP 全是 CDN 节点 IP，打开控制台「**防护策略 → 高级设置 → CDN 与可信反向代理**」：
+如果访客 IP 全显示成 CDN 节点 IP，打开控制台「**防护策略 → 高级设置 → CDN 与可信反向代理**」：
 
-- **Cloudflare**：直接点 **Cloudflare** 预设（自动开启 `trust_cloudflare_ips = true` 并设置 `real_ip_header = "CF-Connecting-IP"`），无需手动抄写网段。
-- **阿里云 CDN / 腾讯云 EdgeOne 等**：把服务商公布的回源网段填入 `trusted_proxies`，并将 `real_ip_header` 设为 `Ali-CDN-Real-IP` 或 `EO-Connecting-IP`。中间还有 Nginx 时，保留 `X-Forwarded-For` 并透传对应请求头即可。[对照配置并用两个网络测试](/zh/docs/modes#cdn)。
+- **Cloudflare**：点选 **Cloudflare** 预设（开启 `trust_cloudflare_ips = true`，Cloudflare 直接回源时会自动读取 `CF-Connecting-IP`；中间还有同机 Nginx 时同时保留 `real_ip_header = "CF-Connecting-IP"`）。
+- **阿里云 CDN / 腾讯云 EdgeOne 等**：点选预设填好 `real_ip_header`（如 `Ali-CDN-Real-IP` 或 `EO-Connecting-IP`）后，还需把服务商公布的回源网段填入 `trusted_proxies`。中间有 Nginx 时，保留 `X-Forwarded-For` 并透传对应请求头。[对照配置并用两个网络测试](/zh/docs/modes#cdn)。
 
 ## 5. AI 回复憋很久才一起出来，或 WebSocket 连不上？
 
@@ -109,7 +109,7 @@ sudo systemctl reload silkgate
 
 通行 Cookie 默认只对当前域名生效。如果确认 `example.com` 下的所有子域名都可信，可以在 `[security]` 里填 `cookie_domain = "example.com"`。同一个 SilkGate 服务上的其他域名仍使用各自的 Cookie。
 
-填好 `cookie_domain = "example.com"`（或 `api_sig_domains = ["example.com"]`）且后端接口正常返回 `Access-Control-Allow-Origin: https://www.example.com` 后，页面上的 `sdk.js` 也会自动给 `www.example.com` 发往 `api.example.com` 的请求加签名（包括只传 `Authorization: Bearer` JWT、不带跨域 Cookie 的请求），无需把接口反代回同一域名下。详见[接口防刷指南](/zh/docs/api-shield#cross-subdomain)。
+配好 `cookie_domain = "example.com"`（或 `api_sig_domains = ["example.com"]`）后，页面上的 `sdk.js` 也会给 `www.example.com` 发往 `api.example.com` 的请求加签名。保留后端接口允许 `https://www.example.com` 的 CORS 配置（靠 Cookie 登录时还需返回 `Access-Control-Allow-Credentials: true`；靠 Bearer JWT 登录时允许 `Authorization` 头）。详见[接口防刷指南](/zh/docs/api-shield#cross-subdomain)。
 
 ### 为什么看到 HTTP 421 Misdirected Request？
 
@@ -123,7 +123,7 @@ sudo systemctl reload silkgate
 
 ### 重启或升级后，流量趋势图会清零吗？
 
-不会。累计统计、`24 小时`（按分钟）和 `7 天`（按小时）的全站及分站点流量趋势柱，以及最近 200 条记录都会自动写入数据目录下的 `telemetry.json`（权限 `0600`）。用 Docker 部署时，只要按文档挂载了 `/var/lib/silkgate/data`（一体化 Nginx 镜像为 `/var/lib/silkgate`），重建容器后曲线也会保留。
+不会。累计统计、`24 小时`（按分钟）和 `7 天`（按小时）的全站及分站点流量趋势柱，以及最近 200 条记录会自动写入数据目录下的 `telemetry.json`（权限 `0600`），有更新时通常每 30 秒保存一次，正常退出时也会保存。用 Docker 部署时，只要按文档挂载了 `/var/lib/silkgate/data`（一体化 Nginx 镜像为 `/var/lib/silkgate`），重建容器后曲线也会保留。
 
 ### 开启本地请求日志会把小服务器硬盘写满吗？
 
@@ -137,4 +137,21 @@ sudo systemctl reload silkgate
 
 ### 重新运行 `install.sh` 或 `docker compose pull` 会覆盖我的 `silkgate.toml`、后台密码或访客会话吗？
 
-不会。Linux 上重新执行 `curl -fsSL https://silkgate.io/install.sh | sudo sh` 时，原有的 `/etc/silkgate/silkgate.toml`、`admin.cred`、`master.key`（老访客的通行 Cookie 在升级后继续有效，无需重新验证）、`telemetry.json`、离线 `.mmdb` 归属库和 `acme/` 证书全部保留。脚本会先把旧可执行文件备份为 `/usr/local/bin/silkgate.prev`，对现有配置跑一遍 `silkgate check` 通过后才自动重启服务（校验失败会自动退回旧二进制）。Docker 部署只要保留了数据卷，执行 `docker compose pull && docker compose up -d` 即可平滑更新。详见[平滑升级与一键回退](/zh/docs/#upgrade)。
+不会。升级会保留 `silkgate.toml`、`admin.cred`、`master.key`（尚未过期的访客通行 Cookie 继续有效）、`telemetry.json`、离线 `.mmdb` 归属库和 `acme/` 证书。Linux 上 `install.sh` 会备份 `/usr/local/bin/silkgate.prev`，先用新版程序检查现有配置：检查未通过会恢复旧程序且不重启服务；检查通过后只重启已运行的服务（现有连接可能需要重连）。Docker 更新时，拉取新镜像后继续挂载原有的 `/etc/silkgate` 和 `/var/lib/silkgate` 数据卷即可。详见[平滑升级与版本回退](/zh/docs/#upgrade)。
+
+## 13. 内置 Let's Encrypt 自动证书排查 {#acme}
+
+### 开启 `acme_enabled = true` 后，证书为什么还在等待签发或重试？
+
+依次检查这四项：
+
+1. **域名解析**：`acme_domains`（以及 `[[sites]]` 中未单独填手动证书的具体公网域名）必须解析到当前服务器公网 IP；如果配了 `AAAA` 记录，也要确认服务器的 IPv6 能连通。
+2. **公网 `443` 端口直达**：没开放 `80` 端口没关系（只开 `443` 也能靠 `TLS-ALPN-01` 签发），**前提是** Let's Encrypt 发来的 `443` 握手直接到达 SilkGate，中间没有另一层 CDN 或 HTTPS 代理先解开 TLS。如果前面套了开启代理的 CDN，请改用 CDN 提供的源站证书，填写手动 `cert_file` 和 `key_file`。
+3. **泛域名**：`*.example.com` 这类泛域名需要 DNS-01 校验，请使用外部工具申请后填写手动 `cert_file` 和 `key_file`。
+4. **查看报错与手动重试**：在服务器运行 `sudo journalctl -u silkgate -f`，或打开控制台「**防护策略 → 高级设置 → 直连 HTTPS 与自动证书**」查看最近报错，修好解析或防火墙后点「**立即重试**」。
+
+## 14. 国家与地区策略 {#countries}
+
+### 设置主要访客地区后，会把出国用户、支付回调或搜索爬虫拦掉吗？
+
+使用推荐的 `non_target_action = "escalate"` 时，`target_countries` 以外的浏览器（以及查不到归属的公网 IP）在无感路由上只会改为勾选一次确认框，不会直接返回 `403`；已核实的搜索爬虫仍按 `[bots]` 规则处理。排在前面的 `exempt` 免验路径（如支付回调）、`allow_ips` 和 `X-Silkgate-Bypass` 始终先于国家规则执行。只有把国家列入 `deny_countries` 或设 `non_target_action = "deny"` 时，来自被封禁国家的浏览器和爬虫才会收到 `403`。

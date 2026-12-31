@@ -24,7 +24,7 @@ After   Browser → Nginx :443 → SilkGate :8080 → App :3000
 Follow just one setup. These examples use Ubuntu or Debian and assume your app is already running. Already installed SilkGate? See [upgrading without losing settings or sessions](#upgrade).
 
 > [!TIP]
-> **Already behind Cloudflare, Alibaba Cloud CDN or Tencent EdgeOne?** Keep your CDN enabled—SilkGate adapts cookie binding automatically when a CDN terminates TLS, while WASM verification, Checkbox fallback, per-session limits, signed APIs and country rules stay active. After signing in to the console, open **Policy Studio → Advanced settings → CDN & trusted reverse proxies** and select **Cloudflare** (or add your CDN's origin-pull CIDRs) so visitor IPs resolve accurately.
+> **Using Cloudflare, Alibaba Cloud CDN or Tencent EdgeOne?** Keep your CDN enabled. After signing in to the console, open **Policy Studio → Advanced settings → CDN & trusted reverse proxies** and select **Cloudflare** (or add your CDN's origin-facing CIDRs and visitor-IP header) so SilkGate sees each visitor's real IP. When a CDN terminates HTTPS, SilkGate verifies pass cookies using the browser traits available to it.
 
 Start **on your computer**. Open PowerShell on Windows or Terminal on macOS or Linux. Replace `user` and `SERVER_IP` with your SSH username and the server's public IP address.
 
@@ -265,7 +265,7 @@ Open `/etc/silkgate/silkgate.toml`:
 sudo nano /etc/silkgate/silkgate.toml
 ```
 
-- **Recommended — automatic Let's Encrypt (`acme_enabled = true`, no Certbot needed):** replace `example.com` with your public domain and `target` with your app address:
+- **Automatic Let's Encrypt (`acme_enabled = true`, no Certbot needed):** replace `example.com` with your public domain and `target` with your app address. Port `443` alone is sufficient (`TLS-ALPN-01`) when public HTTPS traffic reaches SilkGate directly without another CDN or proxy terminating TLS in front:
 
 ```toml
 [server]
@@ -277,7 +277,14 @@ acme_enabled = true
 acme_domains = ["example.com"]
 ```
 
-- **Using existing PEM files (or wildcard certificates):** copy your fullchain (`0644`) and private key (`0600`) to `/etc/silkgate/` owned by `silkgate:silkgate`, and set `cert_file = "/etc/silkgate/fullchain.pem"` and `key_file = "/etc/silkgate/privkey.pem"` under `[tls]` instead.
+- **Existing PEM files (or wildcard `*.example.com` certificates):** copy your fullchain and private key for the `silkgate` service account first:
+
+```bash
+sudo install -o silkgate -g silkgate -m 0644 /path/to/fullchain.pem /etc/silkgate/fullchain.pem
+sudo install -o silkgate -g silkgate -m 0600 /path/to/privkey.pem /etc/silkgate/privkey.pem
+```
+
+Then set `cert_file = "/etc/silkgate/fullchain.pem"` and `key_file = "/etc/silkgate/privkey.pem"` under `[tls]`. Repeat the two `sudo install` commands and run `sudo systemctl reload silkgate` whenever a manually managed certificate renews.
 
 ### 3. Validate, start and test HTTPS
 
@@ -289,7 +296,7 @@ sudo systemctl enable --now silkgate
 sudo journalctl -u silkgate -n 30 --no-pager
 ```
 
-Save the **`Secret Path`, `Username` and `Password`** from the log. With `acme_enabled = true`, SilkGate obtains a 90-day Let's Encrypt certificate automatically on startup (over `:443` `TLS-ALPN-01` and `:80` `HTTP-01`) and renews it 30 days before expiry without restarting. Test HTTPS locally once issued:
+Save the **`Secret Path`, `Username` and `Password`** from the log. With `acme_enabled = true`, initial certificate validation runs automatically (follow progress with `sudo journalctl -u silkgate -f`, or inspect status, remaining validity and **Retry now** in the Web Console under **Policy Studio → Advanced settings → Standalone HTTPS**). SilkGate renews certificates automatically without restarting. Test HTTPS locally once issued:
 
 ```bash
 curl -i --resolve example.com:443:127.0.0.1 https://example.com/
@@ -491,7 +498,7 @@ If SilkGate uses `18080` on the server, change only the last port in the SSH com
 
 **If the site works and you can see the requests you just made, that route is going through SilkGate.**
 
-Below the top counters, the **Traffic trends** chart shows traffic over the past `1h`, `6h`, `24h` or `7d` and keeps it across restarts. **Live Inspector** keeps the latest 200 events and saves them with the traffic statistics; to retain longer request logs on disk and search or export CSV/JSONL, open **Policy Studio → Advanced settings → Request Audit & Event Logs (JSONL)** and set **Destination** to **Rotating local file (.jsonl / .gz)**.
+Below the top counters, the **Traffic trends** chart shows traffic for all sites or one domain over `1h`, `6h`, `24h` or `7d` and keeps it across restarts. Clicking a bar searches saved request logs for that period. File logging is off by default; when you need searchable history or CSV/JSONL exports beyond the latest 200 events, enable rotating local `.jsonl` / `.gz` files under **Policy Studio → Advanced settings → Request Audit & Event Logs (JSONL)**.
 
 If the count doesn't change, try an uncached page and check which Nginx `location` handles it. A test through the SSH tunnel confirms the local setup. Use your public domain to check the route visitors take.
 
@@ -509,7 +516,16 @@ Your app remains responsible for sign-in, permissions and payment verification. 
 
 ## Upgrade without losing settings or sessions
 
-Re-run `curl -fsSL https://silkgate.io/install.sh | sudo sh` on Linux (or `docker compose pull && docker compose up -d` in Docker) to upgrade in place. `silkgate.toml`, `admin.cred`, `master.key` (active visitor passes), `telemetry.json` trend charts, `.mmdb` GeoIP databases and `acme/` certificates are preserved automatically. On Linux, `install.sh` backs up `/usr/local/bin/silkgate.prev` and runs `silkgate check` before restarting (`sudo install -m 0755 /usr/local/bin/silkgate.prev /usr/local/bin/silkgate && sudo systemctl restart silkgate` rolls back to the previous binary).
+Upgrades preserve `silkgate.toml`, `admin.cred`, `master.key` (unexpired visitor passes), `telemetry.json` trend charts, `.mmdb` GeoIP databases and `acme/` certificates:
+
+- **Linux (`install.sh`):** Re-run `curl -fsSL https://silkgate.io/install.sh | sudo sh`. The script backs up the current binary to `/usr/local/bin/silkgate.prev` and checks your configuration with the new version first. If the check fails, it restores the previous binary without restarting the running service; if the check passes, it restarts an active `silkgate` service (open connections may reconnect).
+- **Docker:** Pull the new image and recreate the container while keeping the same `/etc/silkgate` and `/var/lib/silkgate` volume mounts.
+
+To roll back to the previous Linux binary:
+
+```bash
+sudo install -m 0755 /usr/local/bin/silkgate.prev /usr/local/bin/silkgate && sudo systemctl restart silkgate
+```
 
 <a id="rollback"></a>
 

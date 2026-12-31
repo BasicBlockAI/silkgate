@@ -48,12 +48,12 @@ Look for `{"error":"silkgate_verification_required"}` and `X-Silkgate-Mitigated:
 
 ## 4. Can I use SilkGate behind Cloudflare or another CDN? Why does everyone have a CDN address?
 
-Yes—SilkGate works directly behind Cloudflare, Alibaba Cloud CDN, Tencent EdgeOne and other CDNs without false blocks. When requests arrive through a trusted CDN, SilkGate automatically switches pass-cookie binding from raw TLS handshake traits to client HTTP traits, while WASM verification, Checkbox fallback, per-session limits, signed APIs and country rules stay active.
+Yes—you can keep Cloudflare, Alibaba Cloud CDN, Tencent EdgeOne or another CDN in front of SilkGate. When a CDN terminates HTTPS, SilkGate checks pass cookies against the browser HTTP headers available to it, while WASM verification, Checkbox fallback, per-session limits, signed APIs and country rules continue to work.
 
 If every visitor appears under a CDN edge IP, open **Policy Studio → Advanced settings → CDN & trusted reverse proxies**:
 
-- **Cloudflare:** Turn on **Trust official Cloudflare edge IPs automatically** (`trust_cloudflare_ips = true`) and set `real_ip_header = "CF-Connecting-IP"` (or click the **Cloudflare** preset).
-- **Other CDNs:** Paste your CDN's origin-pull CIDRs into `trusted_proxies` and set `real_ip_header` (such as `Ali-CDN-Real-IP` or `EO-Connecting-IP`). If Nginx sits in between, keep `X-Forwarded-For` and pass the CDN header through. [Compare the settings and test on two networks](/docs/modes#cdn).
+- **Cloudflare:** Select the **Cloudflare** preset (turns on `trust_cloudflare_ips = true`, which reads `CF-Connecting-IP` directly on Cloudflare connections; keep `real_ip_header = "CF-Connecting-IP"` too when local Nginx sits in front).
+- **Other CDNs:** Selecting a preset fills `real_ip_header` (such as `Ali-CDN-Real-IP` or `EO-Connecting-IP`), and you must also paste your CDN's published origin-pull CIDRs into `trusted_proxies`. If Nginx sits in between, keep `X-Forwarded-For` and pass the CDN header through. [Compare the settings and test on two networks](/docs/modes#cdn).
 
 ## 5. Why does chat arrive all at once, or WebSocket fail?
 
@@ -109,7 +109,7 @@ Only listener ports and startup credential file paths require restarting SilkGat
 
 Pass cookies apply only to the current host by default. If you trust every subdomain under `example.com`, set `cookie_domain = "example.com"` under `[security]`. Other domains served by the same SilkGate instance keep separate cookies.
 
-With `cookie_domain = "example.com"` (or `api_sig_domains = ["example.com"]`) configured and your API returning `Access-Control-Allow-Origin: https://www.example.com`, `sdk.js` also signs browser calls from `www.example.com` to `api.example.com` automatically—including `Authorization: Bearer` JWT calls that do not send cross-origin cookies. See the [API guide](/docs/api-shield#cross-subdomain).
+With `cookie_domain = "example.com"` (or `api_sig_domains = ["example.com"]`), `sdk.js` also signs browser calls from `www.example.com` to `api.example.com`. Keep your API's CORS configuration allowing `https://www.example.com` (plus `Access-Control-Allow-Credentials: true` for cookie login, or allowing `Authorization` for Bearer JWTs). See the [API guide](/docs/api-shield#cross-subdomain).
 
 ### Why do I see HTTP 421 Misdirected Request?
 
@@ -123,7 +123,7 @@ When testing with `curl`, keep the domain in the URL and any `Host` override con
 
 ### Do traffic charts reset when I restart or upgrade SilkGate?
 
-No. SilkGate saves cumulative counters, `24h` (`1m`) and `7d` (`1h`) global and per-site trend bars, and the latest 200 events to `telemetry.json` in its data directory (`0600`). In Docker, mount `/var/lib/silkgate/data` (or `/var/lib/silkgate` on the combined Nginx image) so recreating the container preserves the file.
+No. SilkGate saves cumulative counters, `24h` (`1m`) and `7d` (`1h`) global and per-site trend bars, and the latest 200 events to `telemetry.json` in its data directory (`0600`), normally every 30 seconds when updated and on graceful shutdown. In Docker, mount `/var/lib/silkgate/data` (or `/var/lib/silkgate` on the combined Nginx image) so recreating the container preserves the file.
 
 ### Will turning on request logs fill up a small VPS disk?
 
@@ -137,4 +137,21 @@ SilkGate does not abort the download. It skips the unreadable archive data, expo
 
 ### Will re-running `install.sh` or `docker compose pull` overwrite my `silkgate.toml`, password or visitor sessions?
 
-No. Re-running `curl -fsSL https://silkgate.io/install.sh | sudo sh` on Linux preserves `/etc/silkgate/silkgate.toml`, `admin.cred`, `master.key` (active visitor pass cookies remain valid across the upgrade), `telemetry.json`, `.mmdb` GeoIP files and `acme/` certificates. The script saves `/usr/local/bin/silkgate.prev`, runs `silkgate check` before restarting, and rolls back automatically if validation fails. In Docker, `docker compose pull && docker compose up -d` preserves everything stored in your `/etc/silkgate` and `/var/lib/silkgate` volumes. See [upgrading and version rollback](/docs/#upgrade).
+No. Upgrades preserve `silkgate.toml`, `admin.cred`, `master.key` (unexpired visitor passes), `telemetry.json`, `.mmdb` GeoIP files and `acme/` certificates. On Linux, `install.sh` backs up `/usr/local/bin/silkgate.prev` and checks your existing configuration with the new binary first—restoring the previous binary without restarting if validation fails, and restarting an active service if validation passes (open connections may reconnect). In Docker, retain the same `/etc/silkgate` and `/var/lib/silkgate` volumes when pulling and recreating the container. See [upgrading and version rollback](/docs/#upgrade).
+
+## 13. Automatic Let's Encrypt HTTPS {#acme}
+
+### Why is my automatic Let's Encrypt certificate still pending or retrying?
+
+Check four things:
+
+1. **DNS records:** Every domain in `acme_domains` (and exact public `[[sites]]` domains without manual certificates) must resolve to this server's public IP—including IPv6 if you publish an `AAAA` record.
+2. **Direct port `443` access:** Port `80` being closed is fine (`TLS-ALPN-01` works on port `443` alone), **provided** Let's Encrypt's TLS handshake reaches SilkGate directly without another CDN or HTTPS proxy terminating TLS in front. If a CDN terminates HTTPS in front, use your CDN's origin certificate as manual `cert_file` / `key_file` PEM files instead.
+3. **Wildcards:** Entries such as `*.example.com` require DNS-01 validation outside SilkGate; supply manual `cert_file` and `key_file` paths for wildcard certificates.
+4. **Logs and manual retry:** Run `sudo journalctl -u silkgate -f` on the server, or open **Policy Studio → Advanced settings → Standalone HTTPS** in the Web Console to view the last error and click **Retry now** after fixing DNS or firewall rules.
+
+## 14. Country and regional rules {#countries}
+
+### Will setting target regions block traveling users, payment webhooks or search crawlers?
+
+With `non_target_action = "escalate"` (recommended), browsers outside `target_countries`—as well as public IPs without country attribution—confirm once with a checkbox on `silent` routes instead of receiving `403`, and verified search crawlers continue to follow `[bots]` rules. Top-ordered `exempt` routes (such as payment webhooks), `allow_ips` and `X-Silkgate-Bypass` always run before country rules. Only `deny_countries` or `non_target_action = "deny"` returns `403` to browsers and crawlers from blocked countries.

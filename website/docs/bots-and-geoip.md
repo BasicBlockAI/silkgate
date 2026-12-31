@@ -47,8 +47,9 @@ deny_countries = []
 ```
 
 - **`non_target_action = "escalate"` (recommended):** Visitors in `target_countries` follow your existing route and network rules. On `silent` routes, browsers from other countries confirm once with a checkbox (so someone traveling abroad can still get in), and verified crawlers continue to follow `[bots]` rules.
-- **Specific country overrides:** `escalate_countries` and `deny_countries` accept 2-letter ISO codes (`"US"`, `"DE"`, `"GB"` for the United Kingdom) and take priority over `non_target_action`. You can also toggle them in one click under **Overview → Countries**.
-- **What stays unaffected:** Top-ordered `exempt` routes (such as payment webhooks), `allow_ips`, `X-Silkgate-Bypass`, Let's Encrypt HTTP-01 checks, and the Web Console itself are checked before country rules. Choosing `non_target_action = "deny"` returns `403` to both browsers and crawlers outside `target_countries` unless listed in `escalate_countries`.
+- **Specific country overrides:** `escalate_countries` and `deny_countries` accept 2-letter ISO codes (`"US"`, `"DE"`, `"GB"` for the United Kingdom) and take priority over `non_target_action`. You can also toggle them under **Overview → Countries**.
+- **Unidentified and private IPs:** When the country database isn't loaded—or the address is private, loopback or CGNAT—country rules leave the route unchanged. With the database loaded and a `target_countries` policy active, a public IP without country attribution gets a checkbox on `silent` routes rather than receiving `403`.
+- **What stays unaffected:** Top-ordered `exempt` routes (such as payment webhooks), `allow_ips`, `X-Silkgate-Bypass`, Let's Encrypt validation checks and the Web Console are checked before country rules. Country blocks (`deny_countries` and `non_target_action = "deny"`) run before crawler checks, returning `403` to both browsers and crawlers from blocked countries unless listed in `escalate_countries`.
 
 ### Cloud datacenter ASNs
 

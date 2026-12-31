@@ -121,14 +121,14 @@ silkgate init --traefik
 
 ## 套了 Cloudflare、阿里云或腾讯云 CDN {#cdn}
 
-网站前面已经套了 Cloudflare、阿里云 CDN 或腾讯云 EdgeOne 时，可以直接接入 SilkGate，**不会因为 CDN 接管了 TLS 握手而误拦访客**：
+网站前面可以继续保留 Cloudflare、阿里云 CDN 或腾讯云 EdgeOne：
 
-- **哪些会自动适配**：请求经过受信任的 CDN 或反向代理回源时，SilkGate 会自动把通行 Cookie 的绑定方式切换为浏览器 HTTP 特征，不会把 CDN 节点的握手特征误当成访客；浏览器无感 WASM 验证、点击框兜底、按会话限流（`session_rpm`）、跨子域 `sdk.js` 接口验签以及国家/地区策略全部照常生效。
-- **缓存只需注意一点**：网关的 `/__silkgate/*` 与随机后台路径默认都带了 `Cache-Control: no-store` 不缓存响应头；只有当你在 CDN 后台开启了「忽略源站缓存头」的全站强制缓存时，才需要把 `/__silkgate/*`、后台路径与动态接口排除出共享缓存。
+- **套了 CDN 后 Cookie 怎么核对**：由 CDN 或前置反向代理负责 HTTPS 时，SilkGate 改用可获得的浏览器 HTTP 请求头核对通行 Cookie，不会把 CDN 节点的握手信息当成访客。浏览器 WASM 验证、勾选框确认、按会话限流（`session_rpm`）、跨子域 `sdk.js` 签名和国家策略都照常工作。
+- **缓存规则**：CDN 直接返回缓存时，请求不会到达 SilkGate。需要验证的页面、受保护接口和用户专属内容应绕过共享缓存；后台路径和 `/__silkgate/*` 也不要设置强制缓存，保留 SilkGate 返回的 `Cache-Control` 响应头。
 
-为了让 SilkGate 识别出真实访客 IP（而不是全部显示成 CDN 回源节点 IP），可以在控制台「**防护策略 → 高级设置 → CDN 与可信反向代理**」里直接点选预设，或在 `[server]` 中设置：
+为了让 SilkGate 识别出真实访客 IP（而不是 CDN 节点 IP），可在控制台「**防护策略 → 高级设置 → CDN 与可信反向代理**」配置，或在 `[server]` 中设置：
 
-- **Cloudflare（推荐，后台一键开启或加两行）**：开启 `trust_cloudflare_ips = true` 并设置 `real_ip_header = "CF-Connecting-IP"`。SilkGate 内置了 Cloudflare 官方公布的 IPv4 与 IPv6 回源网段，离线即可生效，开启 `bots.auto_sync_official_feeds = true` 后还会自动同步更新：
+- **Cloudflare**：开启 `trust_cloudflare_ips = true`。SilkGate 内置了 Cloudflare 官方公布的 IPv4 与 IPv6 回源网段（开启 `bots.auto_sync_official_feeds = true` 后还会定期同步）。Cloudflare 直接回源时，开启该开关即可自动读取 `CF-Connecting-IP`，且只信任 Cloudflare 提供的访客 IP 和协议信息，不会采信任意伪造的转发头。中间还有一层同机 Nginx 时，像下面这样同时保留 `real_ip_header = "CF-Connecting-IP"`：
 
 ```toml
 [server]
@@ -136,7 +136,7 @@ trust_cloudflare_ips = true
 real_ip_header = "CF-Connecting-IP"
 ```
 
-- **阿里云 CDN、腾讯云 EdgeOne 或其他 CDN**：把服务商控制台公布的回源网段加进 `trusted_proxies`（保留本机回环地址供同机 Nginx 使用），再把 `real_ip_header` 设为厂商实际覆盖写入的字段（阿里云常用 `Ali-CDN-Real-IP`，腾讯云 EdgeOne 常用 `EO-Connecting-IP`；下面的 `192.0.2.0/24` 只是示例，请换成实际的 CDN 回源网段）：
+- **阿里云 CDN、腾讯云 EdgeOne 或其他 CDN**：控制台里的厂商预设会自动填好 `real_ip_header`（阿里云为 `Ali-CDN-Real-IP`，腾讯云 EdgeOne 为 `EO-Connecting-IP`），同时仍需把服务商公布的回源网段填进 `trusted_proxies`（保留本机回环地址供同机 Nginx 使用；下面的 `192.0.2.0/24` 只是示例，请换成实际的 CDN 回源网段）：
 
 ```toml
 [server]

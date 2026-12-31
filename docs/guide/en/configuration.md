@@ -20,7 +20,9 @@ Stay in **Observe** (`protection_mode = "observe"`). Use your site, trigger a te
 | Monitor or server job | `/healthz` or a server-only `X-Silkgate-Bypass` secret | Access to private data |
 | Feed reader | Your actual `/rss.xml` or `/feed.xml` address | Only public posts are returned |
 
-Routes match **from top to bottom and stop at the first match**: put `exempt` paths first, specific protected pages and APIs next, and `/*` last. Keep the homepage protected if it calls protected browser APIs. For browser endpoints requiring single-use signatures (`require_dynamic_sig = true`), either enable `auto_inject_sdk = true` under `[security]` (reverse-proxy mode and `silkgate-nginx`) or add `<script src="/__silkgate/sdk.js"></script>` before your app bundle in `<head>`; set `cookie_domain = "example.com"` when your frontend and API run on separate subdomains such as `www.example.com` and `api.example.com` (see [`website/docs/api-shield.md`](../../../website/docs/api-shield.md)).
+Routes match **from top to bottom and stop at the first match**: put `exempt` paths first, specific protected pages and APIs next, and `/*` last. Keep the homepage protected if it calls protected browser APIs.
+
+Before requiring single-use API signatures (`require_dynamic_sig = true`), load `/__silkgate/sdk.js`—either by enabling `auto_inject_sdk = true` under `[security]` (reverse-proxy mode and `silkgate-nginx`) or by placing `<script src="/__silkgate/sdk.js"></script>` before your app scripts in `<head>`. If your frontend and API use different subdomains (such as `www.example.com` and `api.example.com`), configure `cookie_domain` or `api_sig_domains` too (see [`website/docs/api-shield.md`](../../../website/docs/api-shield.md)).
 
 ## Deployment commands
 
@@ -97,7 +99,7 @@ In either setup, add `host = "chat.example.com"` to a `[[routes]]` entry when th
 
 ### Direct HTTPS on port 443
 
-When port `443` is free, open TCP `443` (and `80` if you want `HTTP-01` + automatic `http://` → `https://` redirects) in your firewall. You can use built-in Let's Encrypt issuance without Certbot:
+When port `443` is free and public HTTPS traffic reaches SilkGate directly, open TCP `443` (and `80` if you want `HTTP-01` + automatic `http://` → `https://` redirects; port `443` alone still works via `TLS-ALPN-01`). You can enable built-in Let's Encrypt issuance without Certbot:
 
 ```toml
 [server]
@@ -118,7 +120,7 @@ sudo install -o silkgate -g silkgate -m 0600 \
   /etc/letsencrypt/live/example.com/privkey.pem /etc/silkgate/privkey.pem
 ```
 
-Then [validate and start the service](#systemd).
+For manually managed certificates, repeat the copy commands and run `sudo systemctl reload silkgate` after each renewal; built-in Let's Encrypt renews and reloads certificates automatically. Then [validate and start the service](#systemd).
 
 To add another HTTPS domain, create a `[[sites]]` entry with its `host` and `target`. With `acme_enabled = true`, SilkGate automatically certifies exact public `[[sites]]` domains and selects certificates via SNI; for wildcard domains or custom certificates, set `cert_file` and `key_file` on that site.
 
@@ -159,8 +161,8 @@ For containerized backends on a shared Compose network, see [`deploy/compose.yam
 
 If your site mainly serves selected regions, open **Policy Studio → Region & country rules**, download the offline GeoIP database with one click if it isn't installed yet, and choose **Target regions default · others 1-click**:
 
-- **Target regions (`target_countries`):** Pick a preset such as `CN + HK/MO/TW` or search by country name or 2-letter ISO code. Visitors in target regions follow your route rules, while visitors elsewhere confirm once with a checkbox on `Silent` routes instead of receiving an immediate `403`.
-- **Per-country overrides (`escalate_countries` / `deny_countries`):** Specific country overrides run before the regional rule, and you can also apply them with one click from **Overview → Countries** or any row in **Live Inspector**. Top-pinned `exempt` webhook routes, `allow_ips`, `X-Silkgate-Bypass`, ACME HTTP-01 checks and verified crawlers (`[bots]`) are unaffected. See [`website/docs/bots-and-geoip.md`](../../../website/docs/bots-and-geoip.md).
+- **Target regions (`target_countries`):** Pick a preset such as `CN + HK/MO/TW` or search by country name or 2-letter ISO code. Visitors in target regions follow your route rules, while browsers elsewhere (and public IPs without country attribution) confirm once with a checkbox on `Silent` routes instead of receiving `403`.
+- **Set a rule for one country (`escalate_countries` / `deny_countries`):** Specific country rules take priority over the regional default, and you can toggle them from **Overview → Countries** or **Live Inspector**. Checkbox escalation preserves `[bots]` rules for verified crawlers, whereas country blocks (`deny_countries` and `non_target_action = "deny"`) run before crawler checks and return `403` to crawlers from blocked countries too. Top `exempt` routes, `allow_ips`, `X-Silkgate-Bypass` and ACME validation checks keep their exemptions. See [`website/docs/bots-and-geoip.md`](../../../website/docs/bots-and-geoip.md).
 
 <a id="logs"></a>
 

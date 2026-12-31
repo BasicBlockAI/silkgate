@@ -30,7 +30,7 @@ function embeddedAssets(probe: string, challenge: string, sdk: string, admin: st
   return [
     { label: probe, kib: 16, size: "< 16 KiB", icon: "speed" },
     { label: challenge, kib: 4, size: "< 4 KiB", icon: "check" },
-    { label: sdk, kib: 2, size: "< 2 KiB", icon: "api" },
+    { label: sdk, kib: 3, size: "< 3 KiB", icon: "api" },
     { label: admin, kib: 120, size: "< 120 KiB", icon: "browser" },
   ] as const;
 }
@@ -76,7 +76,7 @@ const en = {
   stats: [
     { num: "< 15 ms", label: "Browser check", note: "WASM execution, excluding network time" },
     { num: "~100 ns", label: "Cookie check", note: "In memory, no database lookup" },
-    { num: "~10 MiB", label: "Static Rust binary", note: "TLS proxy, ACME, WASM, SDK and console" },
+    { num: "~10 MiB", label: "Static Rust binary", note: "TLS, automatic HTTPS, WASM, SDK and console" },
     { num: "< 20 MiB", label: "Idle memory", note: "< 50 MiB with country and ASN data" },
   ],
   featuresHeading: "What's in the binary",
@@ -154,7 +154,7 @@ export const LANDING_COPY: Record<SiteLocale, LandingLocaleCopy> = {
     stats: [
       { num: "< 15 ms", label: "浏览器检测", note: "仅计 WASM 执行时间，不含网络往返" },
       { num: "~100 ns", label: "Cookie 验证", note: "在内存中完成，无需查询数据库" },
-      { num: "~10 MiB", label: "Rust 静态二进制文件", note: "包含 TLS 代理、ACME、WASM、SDK 和控制台" },
+      { num: "~10 MiB", label: "Rust 静态二进制文件", note: "内置 HTTPS 自动证书、WASM、SDK 和控制台" },
       { num: "< 20 MiB", label: "空闲内存占用", note: "加载国家和 ASN 数据后 < 50 MiB" },
     ],
     featuresHeading: "一个可执行文件里有什么",

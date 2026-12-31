@@ -22,9 +22,9 @@ SilkGate 装在网站后端前面，访客照常打开原来的网址。
 **只做其中一条。** 每条路线走到最后，都可以直接登录控制台。已经装过旧版本？直接看[平滑升级（不丢配置、密码和访客会话）](#upgrade)。
 
 ::: tip 网站前面已经套了 Cloudflare、阿里云 CDN 或腾讯云 EdgeOne，还能用吗？
-可以直接用，不用摘掉 CDN，也不会误拦正常访客。套了 CDN 后，SilkGate 会自动切换对应的连接特征绑定层级，浏览器无感 WASM 验证、点击兜底、按会话限流、前端动态接口验签以及国家/地区策略全部照常生效。
+可以继续保留 CDN。登录控制台后，打开「**防护策略 → 高级设置 → CDN 与可信反向代理**」点选 **Cloudflare** 预设（国内 CDN 填入回源网段和访客 IP 请求头），让 SilkGate 识别真实访客 IP。由 CDN 负责 HTTPS 时，SilkGate 会利用可获得的浏览器请求特征核对 Cookie。
 
-装好登录控制台后，到「**防护策略 → 高级设置 → CDN 与可信反向代理**」点一下 **Cloudflare** 预设（国内 CDN 填入服务商的回源网段）就能显示真实访客 IP。网关自身的 `/__silkgate/*` 和后台路径默认都带了 `Cache-Control: no-store` 不缓存头；只有当你在 CDN 后台强行开启了「忽略源站缓存头」的全站强制缓存时，才需要把 `/__silkgate/*` 设为不缓存。详见 [CDN 配置说明](/zh/docs/modes#cdn)。
+CDN 直接返回缓存时，请求不会到达 SilkGate。需要验证的页面、受保护接口和用户专属内容应绕过共享缓存；后台和 `/__silkgate/*` 也不要设置强制缓存，保留 SilkGate 返回的缓存头。详见 [CDN 配置说明](/zh/docs/modes#cdn)。
 :::
 
 下面以 Ubuntu 或 Debian 为例。路线 A、B 使用 systemd 管理服务。假设你的网站后端已经在运行，域名是 `example.com`，后端端口是 `3000`。照着操作时，换成你自己的域名和端口。
@@ -343,7 +343,7 @@ curl -fsSL https://silkgate.io/install.sh | sudo sh
 
 ### B2. 选择自动签发证书或使用已有证书
 
-- **方式一（推荐 · 内置自动签发 Let's Encrypt，免装 Certbot）**：直接跳到 **B3**！SilkGate 启动后会自动向 Let's Encrypt 申请 90 天证书（即便云服务器没开 `80` 端口，只开 `443` 也能靠 `TLS-ALPN-01` 完成签发；`80` 端口空闲时还会自动把 `http://` 跳转到 `https://`），并在到期前 30 天后台自动续期热替换。
+- **方式一（自动申请 Let's Encrypt 证书，免装 Certbot）**：直接进入 **B3** 开启内置 Let's Encrypt。SilkGate 会自动申请证书并续期，无需安装 Certbot。只要公网 `443` 的验证连接能直接到达 SilkGate（前面没有另一层 CDN 或代理先解开 HTTPS），只开放 `443` 端口也可通过 `TLS-ALPN-01` 申请；同时开放 `80` 端口时还会把 `http://` 自动跳转到 `https://`。
 - **方式二（使用自己现有的 PEM 证书，或泛域名 `*.example.com` 证书）**：把证书链和私钥复制到 `/etc/silkgate/`，让低权限的 `silkgate` 服务账号能读取：
 
 ```bash
@@ -373,7 +373,7 @@ acme_enabled = true
 acme_domains = ["example.com"]
 ```
 
-如需接收证书到期通知，还可在 `[tls]` 下选填 `acme_email = "ops@example.com"`。
+`[tls]` 下的 `acme_email = "ops@example.com"` 可留空；填写后会作为 ACME 账户联系信息提交，但 Let's Encrypt 已不再发送证书到期提醒邮件，请在控制台查看证书状态和剩余天数。
 
 **如果用方式二（使用已有 PEM 证书文件）**，填写 B2 复制好的证书和私钥路径：
 
@@ -408,7 +408,7 @@ sudo journalctl -u silkgate -n 30 --no-pager
 
 保存日志里的 **`Secret Path`、`Username` 和 `Password`**。初始密码只在创建时打印一次。
 
-开启 `acme_enabled = true` 时，首次启动需要几秒钟完成证书签发（可以用 `sudo journalctl -u silkgate -f` 或登录控制台在「**高级设置 → 直连 HTTPS 与自动证书**」里看签发状态）。签发完成后，在服务器上用自己的域名测试 HTTPS：
+开启 `acme_enabled = true` 时，首次申请需要等待 Let's Encrypt 完成验证。先用 `sudo journalctl -u silkgate -f` 查看进度，确认域名解析指向这台服务器（若配了 `AAAA` 记录也要确认 IPv6 可达）且公网 `443` 能直达 SilkGate。能打开控制台后，可在「**防护策略 → 高级设置 → 直连 HTTPS 与自动证书**」查看剩余有效期和最近报错，排除问题后点「**立即重试**」（[常见排查](/zh/docs/faq#acme)）。签发完成后在服务器上测试 HTTPS：
 
 ```bash
 curl -i --resolve example.com:443:127.0.0.1 https://example.com/
@@ -417,7 +417,7 @@ curl -i --resolve example.com:443:127.0.0.1 https://example.com/
 能看到 B1 中后端的正常响应，说明 SilkGate 已经能通过 HTTPS 提供网站内容了。
 
 ::: tip 自动续期与手动证书的区别
-开启 `acme_enabled = true` 后，证书保存在 `/var/lib/silkgate/data/acme/`（权限 `0600`），到期前 30 天会自动在后台续期并热加载，平时无需维护。
+开启 `acme_enabled = true` 后，证书保存在 `/var/lib/silkgate/data/acme/`，到期前会自动续期并加载，无需重启服务。
 
 只有使用方式二（手动复制 `cert_file` / `key_file`）时，才需要在外部证书续期后重新执行 B2 的两条 `sudo install` 复制命令并运行 `sudo systemctl reload silkgate`。
 :::
@@ -426,7 +426,7 @@ curl -i --resolve example.com:443:127.0.0.1 https://example.com/
 
 **只托管一个域名的话，跳过这一小节。**
 
-浏览器建立 HTTPS 连接时通过 SNI 发送域名，SilkGate 据此选择证书并转给对应后端。先把新域名的 DNS A 记录指向这台服务器。这里以新增 `chat.example.com`（后端在 `8000` 端口）为例：
+建立 HTTPS 连接时，SilkGate 根据 SNI 选择证书；收到 HTTP 请求后，再根据请求的域名匹配 `[[sites]]` 选择后端。先把新域名的 DNS A 记录指向这台服务器。这里以新增 `chat.example.com`（后端在 `8000` 端口）为例：
 
 - **已开启 `acme_enabled = true` 时**：不用改 `acme_domains`，也不用手动申请证书。直接在控制台「**防护策略 → 路由规则 → 新增站点**」添加，或在 `/etc/silkgate/silkgate.toml` 里加一段 `[[sites]]`：
 
@@ -696,7 +696,7 @@ ssh -N -L 8080:127.0.0.1:18080 user@SERVER_IP
 
 **网站能正常使用，刚才的访问也能在控制台里看到，就说明这条访问路径已经经过 SilkGate。**
 
-统计卡片下方的**分时流量趋势**以柱状图展示过去 `1 小时`、`6 小时`、`24 小时` 或 `7 天` 的流量，重启或升级后也不会清零。控制台保留最近 200 条事件记录，并随流量统计一起保存到 `telemetry.json`；如果想把更长时间的请求日志存到硬盘上，方便日后按时间检索或导出 CSV / JSONL，去「**防护策略 → 高级设置 → 请求审计与安全事件日志（JSONL）**」把**输出方式**改成「**本地定量轮转文件（.jsonl / .gz，推荐）**」即可。
+统计卡片下方的**分时流量趋势**可查看全站或某个域名过去 `1 小时`、`6 小时`、`24 小时`、`7 天` 的流量，重启后也不会清空；点击柱状图即可查询该时段已保存的请求日志。日志文件默认关闭，需要保留超过最近 200 条的历史记录并导出 CSV / JSONL 时，到「**防护策略 → 高级设置 → 请求审计与安全事件日志（JSONL）**」开启本地轮转文件（保存到硬盘的日志在控制台中叫「**落盘请求审计**」）。
 
 如果数字没动，换一个没有被浏览器或 CDN 缓存的页面再试。还没变化，就检查这个页面实际命中了哪一段 Nginx `location`。
 
@@ -718,7 +718,7 @@ ssh -N -L 8080:127.0.0.1:18080 user@SERVER_IP
 
 - `silkgate.toml`（站点、路由、爬虫策略及你手写的注释）
 - `admin.cred`（随机后台入口 `Secret Path` 与管理员密码哈希）
-- `master.key`（已通过验证的访客通行 Cookie 继续有效，升级瞬间不会让老访客重新弹验证）
+- `master.key`（保留后，尚未过期的访客通行 Cookie 可以继续使用）
 - `telemetry.json` 与 `events.jsonl`（`24 小时` / `7 天` 流量趋势图和历史审计日志）
 - `silkgate-*.mmdb` 与 `acme/`（离线 IP 归属库和自动签发的 HTTPS 证书）
 
@@ -730,7 +730,7 @@ ssh -N -L 8080:127.0.0.1:18080 user@SERVER_IP
 curl -fsSL https://silkgate.io/install.sh | sudo sh
 ```
 
-检测到已安装时，脚本不会覆盖 `/etc/silkgate/silkgate.toml`，而是先把旧版可执行文件备份到 `/usr/local/bin/silkgate.prev`，用新版二进制对你的配置文件执行 `silkgate check` 预检（如果预检未通过会自动回滚旧二进制、不中断线上服务），预检通过后自动执行 `systemctl restart silkgate`。
+检测到已安装时，脚本不会覆盖 `/etc/silkgate/silkgate.toml`，而是先把旧程序备份到 `/usr/local/bin/silkgate.prev`，并用新版程序检查现有配置。检查未通过会自动恢复旧程序、不重启运行中的服务；检查通过后，只重启原本正在运行的 `silkgate` 服务（现有连接可能需要重连）。
 
 如果想一键退回升级前的旧版本：
 

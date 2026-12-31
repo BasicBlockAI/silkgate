@@ -121,14 +121,14 @@ silkgate init --traefik
 
 ## Cloudflare, Alibaba Cloud or Tencent Cloud CDN {#cdn}
 
-Sites behind Cloudflare, Alibaba Cloud CDN or Tencent EdgeOne work with SilkGate out of the box—you do **not** get false blocks because a CDN terminates TLS:
+You can keep Cloudflare, Alibaba Cloud CDN or Tencent EdgeOne in front of SilkGate:
 
-- **What adapts automatically:** When requests arrive through a trusted CDN or reverse proxy, SilkGate automatically switches pass-cookie binding from raw TLS handshake traits to client HTTP traits so legitimate visitors are never challenged repeatedly. Browser WASM verification, Checkbox fallback, per-session rate limits (`session_rpm`), cross-subdomain `sdk.js` request signing, and GeoIP country rules all remain 100% effective.
-- **Caching rule to check:** `/__silkgate/*` and the console path already emit `Cache-Control: no-store`. Only add a CDN cache-bypass rule for `/__silkgate/*`, your console path, and personalized HTML/APIs if your CDN is configured to ignore origin `Cache-Control` headers.
+- **How browser passes work behind a CDN:** When a CDN or reverse proxy terminates HTTPS in front, SilkGate checks pass cookies against the browser HTTP headers available to it instead of the CDN edge node's TLS handshake. Browser WASM verification, Checkbox fallback, per-session rate limits (`session_rpm`), cross-subdomain `sdk.js` signing and country rules continue to work.
+- **Caching rules:** Requests served directly from a CDN cache never reach SilkGate. Bypass shared CDN caching for pages that require verification, protected APIs and personalized responses. Do not force-cache `/__silkgate/*` or the console path; preserve SilkGate's own `Cache-Control` headers.
 
-To make sure SilkGate sees each visitor's real IP (instead of the CDN edge node IP), open **Policy Studio → Advanced settings → CDN & trusted reverse proxies** or configure `[server]`:
+To let SilkGate identify each visitor's real IP instead of the CDN edge IP, open **Policy Studio → Advanced settings → CDN & trusted reverse proxies** or configure `[server]`:
 
-- **Cloudflare (1-click / 2 lines):** Enable `trust_cloudflare_ips = true` and `real_ip_header = "CF-Connecting-IP"`. SilkGate includes Cloudflare's official IPv4 and IPv6 origin-pull CIDRs offline and refreshes them automatically when `bots.auto_sync_official_feeds = true`:
+- **Cloudflare:** Turn on `trust_cloudflare_ips = true`. SilkGate includes Cloudflare's official IPv4 and IPv6 edge CIDRs offline (refreshed automatically when `bots.auto_sync_official_feeds = true`). On direct Cloudflare connections, `trust_cloudflare_ips` reads `CF-Connecting-IP` automatically and trusts only Cloudflare's visitor-IP and scheme information—not arbitrary forwarded headers or spoofed `X-Silkgate-TLS-*`. Include `real_ip_header = "CF-Connecting-IP"` too when local Nginx sits between Cloudflare and SilkGate:
 
 ```toml
 [server]
@@ -136,7 +136,7 @@ trust_cloudflare_ips = true
 real_ip_header = "CF-Connecting-IP"
 ```
 
-- **Alibaba Cloud CDN, Tencent EdgeOne or other CDNs:** Add your provider's published origin-pull CIDRs to `trusted_proxies` (keeping loopback for local Nginx) and set `real_ip_header` to the header your CDN overwrites (`Ali-CDN-Real-IP` on Alibaba Cloud, `EO-Connecting-IP` on Tencent EdgeOne; replace `192.0.2.0/24` below with your CDN's real ranges):
+- **Alibaba Cloud CDN, Tencent EdgeOne or other CDNs:** Selecting a vendor preset in the console fills `real_ip_header` (`Ali-CDN-Real-IP` on Alibaba Cloud, `EO-Connecting-IP` on Tencent EdgeOne), and you must also add your provider's published origin-pull CIDRs to `trusted_proxies` (keeping loopback for local Nginx; replace `192.0.2.0/24` below with your CDN's actual ranges):
 
 ```toml
 [server]

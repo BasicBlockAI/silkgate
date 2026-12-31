@@ -20,7 +20,9 @@
 | 监控或服务器定时任务 | `/healthz`，或只给服务端用的 `X-Silkgate-Bypass` 密钥 | 私有数据仍受权限控制 |
 | 订阅工具 | 实际的 `/rss.xml` 或 `/feed.xml` 地址 | 只返回公开文章 |
 
-`[[routes]]` **从上往下匹配，命中第一条就停**：白名单放最上面，具体受保护页面和接口放中间，`/*` 兜底放最后。若首页会调用受保护的网页接口，请保留首页验证。开启一次性接口验签（`require_dynamic_sig = true`）前，可在反向代理模式或 `silkgate-nginx` 一体化镜像中开启 `[security]` 的 `auto_inject_sdk = true` 自动向网页 `<head>` 注入脚本，或在前端模板业务脚本前引入 `<script src="/__silkgate/sdk.js"></script>`；前后端分在不同子域名（如 `www.example.com` 调 `api.example.com`）时，再配上 `cookie_domain = "example.com"` 即可直接跨子域验签（详见 [`website/zh/docs/api-shield.md`](../../../website/zh/docs/api-shield.md)）。
+`[[routes]]` **从上往下匹配，命中第一条就停**：白名单放最上面，具体受保护页面和接口放中间，`/*` 兜底放最后。若首页会调用受保护的网页接口，请保留首页验证。
+
+开启一次性接口验签（`require_dynamic_sig = true`）前，先加载 `/__silkgate/sdk.js`：可在反向代理模式或 `silkgate-nginx` 一体化镜像中开启 `[security]` 的 `auto_inject_sdk = true`，或在前端模板业务脚本前引入 `<script src="/__silkgate/sdk.js"></script>`。前后端分在不同子域名（如 `www.example.com` 调 `api.example.com`）时，再配置 `cookie_domain` 或 `api_sig_domains`（详见 [`website/zh/docs/api-shield.md`](../../../website/zh/docs/api-shield.md)）。
 
 ## 部署命令
 
@@ -97,7 +99,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ### 不用 Nginx，直接监听 443
 
-确认 `443` 端口空闲，在服务器防火墙和云安全组放行 TCP `443`（想开启 `HTTP-01` 与 `http://` 自动跳转 `https://` 时一并放行 `80`）。推荐直接开启内置 Let's Encrypt 自动签发与续期（免装 Certbot）：
+确认 `443` 端口空闲且公网请求能直接到达 SilkGate，在服务器防火墙和云安全组放行 TCP `443`（想开启 `HTTP-01` 与 `http://` 自动跳转 `https://` 时一并放行 `80`；只开 `443` 也可通过 `TLS-ALPN-01` 签发证书）。可直接开启内置 Let's Encrypt 自动签发与续期（免装 Certbot）：
 
 ```toml
 [server]
@@ -118,7 +120,7 @@ sudo install -o silkgate -g silkgate -m 0600 \
   /etc/letsencrypt/live/example.com/privkey.pem /etc/silkgate/privkey.pem
 ```
 
-接着[检查配置并启动服务](#systemd)。
+手动管理的证书每次续期后，重新执行复制命令并运行 `sudo systemctl reload silkgate`；内置 Let's Encrypt 会自动完成续期和加载。接着[检查配置并启动服务](#systemd)。
 
 要接入其他 HTTPS 域名，在 `[[sites]]` 里指定域名（`host`）和后端地址（`target`）。已开启 `acme_enabled = true` 时会自动为具体公网域名申请和续期证书并通过 SNI 选择证书；泛域名或自有证书可在该站点下单独设置 `cert_file` 和 `key_file`。
 
@@ -159,14 +161,14 @@ docker logs silkgate
 
 如果网站主要面向特定地区，打开控制台「**防护策略 → 国家与地区策略**」（未安装离线 IP 归属库时可直接点面板内的**一键下载并启用**），选「**目标地区按默认 · 其他地区点击验证**」：
 
-- **主要访客地区（`target_countries`）**：直接点「中国大陆 + 港澳台」等预设，或搜中文国名、英文名、二字国家码添加。目标地区访客照常按路由规则放行，其他国家在无感路由上改为点一下勾选框确认，不会把在海外访问的正常用户直接 `403` 拦死。
-- **单国例外与一键处置（`escalate_countries` / `deny_countries`）**：单国强制验证或封禁优先于地区统一规则生效，也可在「**流量总览 → 来源国家**」或「**实时日志**」里直接点按钮一键调整。置顶免验 Webhook、`allow_ips`、`X-Silkgate-Bypass`、ACME 证书续期校验以及已核验的搜索爬虫（`[bots]`）不受影响。详见 [`website/zh/docs/bots-and-geoip.md`](../../../website/zh/docs/bots-and-geoip.md)。
+- **主要访客地区（`target_countries`）**：直接点「中国大陆 + 港澳台」等预设，或搜中文国名、英文名、二字国家码添加。目标地区访客按原有路由规则处理；其他国家以及查不到归属的公网 IP 在无感路由上改为勾选确认，不会直接返回 `403`。
+- **为单个国家设规则（`escalate_countries` / `deny_countries`）**：单个国家的勾选验证或封禁优先于统一的地区规则生效，也可在「**流量总览 → 来源国家**」或「**实时日志**」里调整。改为勾选验证时，已核实的爬虫仍按 `[bots]` 处理；但国家封禁（`deny_countries` 或 `non_target_action = "deny"`）在爬虫识别之前执行，搜索引擎来自被封禁国家时也会收到 `403`。排在前面的 `exempt` 免验路径、`allow_ips`、`X-Silkgate-Bypass` 和 ACME 证书验证路径仍保持免验。详见 [`website/zh/docs/bots-and-geoip.md`](../../../website/zh/docs/bots-and-geoip.md)。
 
 <a id="logs"></a>
 
 ## 流量趋势与请求日志
 
-**流量总览**页的 `1 小时`、`6 小时`、`24 小时` 和 `7 天` 分时趋势图（支持看全站或按域名筛选）会自动保存在数据目录的 `telemetry.json`（权限 `0600`）中，重启或升级 SilkGate 不会清空历史曲线。点击柱状图中的任意一根柱子，即可在**落盘请求审计**中检索该时段已保存的请求日志。
+**流量总览**页的 `1 小时`、`6 小时`、`24 小时` 和 `7 天` 分时趋势图（支持看全站或按域名筛选）会自动保存在数据目录的 `telemetry.json`（权限 `0600`）中，重启或升级 SilkGate 不会清空历史曲线。点击柱状图中的任意一根柱子，即可查询该时段已保存的请求日志（保存在硬盘上的日志在控制台中叫「**落盘请求审计**」）。
 
 默认不写本地请求日志文件（`event_log = "off"`）。如果想保留超过最近 200 条的历史记录，打开控制台「**防护策略 → 高级设置 → 请求审计与安全事件日志（JSONL）**」，把**输出方式**改为「**本地定量轮转文件（.jsonl / .gz，推荐）**」：
 

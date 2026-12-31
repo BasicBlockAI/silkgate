@@ -10,6 +10,8 @@
 #   - `SILKGATE_EVENT_LOG`     (optional `"off" | "file" | "stdout"` non-blocking JSONL request audit & event logger)
 #   - `SILKGATE_LOG_SCOPE`     (optional `"security" | "blocked" | "all"` recorded request scope)
 #   - `SILKGATE_LOG_DETAIL`    (optional `"minimal" | "standard" | "forensic"` per-record field detail)
+#   - `SILKGATE_AUTO_INJECT_SDK` (`"true" | "false"` automatic HTML `<head>` `sdk.js` injection)
+#   - `SILKGATE_TRUST_CLOUDFLARE_IPS` (`"true" | "false"` trust official Cloudflare edge CIDRs for visitor IP & scheme)
 
 [server]
 bind = "0.0.0.0:8080"

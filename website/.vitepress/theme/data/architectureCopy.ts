@@ -107,7 +107,7 @@ const en = {
   replay: {
     signing: "How the browser SDK signs an API request in WASM",
     heading: "Replay window for 2,048 requests", arrived: "Received", pending: "Pending",
-    path: ["SDK · < 2 KiB", "Target URL & Query Seal", "X-Silkgate-Sig"], hint: "Select #48 twice to see how SilkGate handles a replay.",
+    path: ["SDK · < 3 KiB", "Target URL & Query Seal", "X-Silkgate-Sig"], hint: "Select #48 twice to see how SilkGate handles a replay.",
     accepted: "✓ Accepted", duplicate: "✕ 403 · Sequence number already used", mismatch: "✕ 403 · Query does not match the signature",
     altered: "Change query", reset: "Reset", advance: "Advance by 2,048", stale: "✕ 403 · Outside the window",
   },
@@ -218,7 +218,7 @@ export const ARCHITECTURE_COPY: Record<SiteLocale, ArchitectureCopy> = {
     replay: {
       signing: "浏览器 SDK 在 WASM 中为 API 请求签名的过程",
       heading: "防重放窗口覆盖 2,048 个请求", arrived: "已收到", pending: "未收到",
-      path: ["SDK · < 2 KiB", "请求目标与参数密封", "X-Silkgate-Sig"], hint: "连续点击两次 #48，查看同一请求再次到达时的处理结果。",
+      path: ["SDK · < 3 KiB", "请求目标与参数密封", "X-Silkgate-Sig"], hint: "连续点击两次 #48，查看同一请求再次到达时的处理结果。",
       accepted: "✓ 验签通过", duplicate: "✕ 403 · 请求序号已用过", mismatch: "✕ 403 · 查询参数与签名不符",
       altered: "修改查询参数", reset: "重置", advance: "窗口前移 2,048", stale: "✕ 403 · 请求序号超出窗口",
     },

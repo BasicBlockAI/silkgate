@@ -153,20 +153,20 @@ level = "silent"
 | `target_ca_cert_file` | 可选。内网证书由自己签发时，填对应的 CA 证书文件。 |
 | `target_insecure_skip_verify` | `false`，保留对后端证书的检查。 |
 | `trusted_proxies` | `["127.0.0.1/32", "::1/128"]`，信任本机代理。只添加你确认可信的代理或 CDN 回源网段。 |
-| `trust_cloudflare_ips` | `false`。开启后自动信任 Cloudflare 官方公布的 IPv4 与 IPv6 回源网段（内置快照离线即生效；开启 `bots.auto_sync_official_feeds` 后还会自动同步更新）。 |
-| `real_ip_header` | 可选。[使用 CDN](/zh/docs/modes#cdn) 时指定传递访客真实 IP 的请求头，如 `"CF-Connecting-IP"`、`"Ali-CDN-Real-IP"` 或 `"EO-Connecting-IP"`。 |
+| `trust_cloudflare_ips` | `false`。开启后信任 Cloudflare 官方公布的 IPv4 与 IPv6 回源网段，用于读取访客 IP（`CF-Connecting-IP`）和协议信息（内置快照离线即生效；开启 `bots.auto_sync_official_feeds` 后会定期同步）。不会因此采信任意 `Forwarded`、`X-Forwarded-Host` 或 `X-Silkgate-TLS-*`。 |
+| `real_ip_header` | 可选。[使用 CDN](/zh/docs/modes#cdn) 时指定传递访客真实 IP 的请求头，如 `"Ali-CDN-Real-IP"`、`"EO-Connecting-IP"`，或同机 Nginx 后面的 `"CF-Connecting-IP"`。 |
 | `expose_identity_headers` | `false`。开启后通过 `X-Silkgate-*` 请求头把流量类型、会话和可用的网络信息发给后端。 |
 
 前面由 Nginx 或 Caddy 负责 HTTPS 时，`[tls]` 不用改。由 SilkGate [直接监听 `443` 提供 HTTPS](/zh/docs/#https) 时，可开启内置 Let's Encrypt 自动签发，或指定已有证书：
 
 | `[tls]` 字段 | 初始值和用途 |
 | --- | --- |
-| `acme_enabled` | `false`。直连 `443` 模式下设为 `true`，自动向 Let's Encrypt 申请并在到期前 30 天后台续期证书（同时支持 `443` 端口 `TLS-ALPN-01` 与 `80` 端口 `HTTP-01`，热替换不断连接）。 |
-| `acme_domains` | `[]`。单站点需要签发证书的公网域名列表（如 `["example.com", "www.example.com"]`）。`[[sites]]` 中未单独填手动证书的具体公网域名会自动纳入申请。 |
-| `acme_email` | 默认不填。可选的证书通知联系邮箱（留空也可按 RFC 8555 无邮箱模式正常签发）。 |
-| `http_redirect_bind` | 默认不填。当 `server.bind` 监听 `:443` 且开启 `acme_enabled` 时，若 `80` 端口空闲会自动启用，用于响应 `HTTP-01` 校验并将已配置域名的 `http://` 请求 `308` 跳转到 `https://`。也可显式填 `"0.0.0.0:80"`，或填 `"off"` 关闭（仅开 `443` 也能靠 `TLS-ALPN-01` 签发证书）。 |
+| `acme_enabled` | `false`。直连 `443` 模式下设为 `true`，自动向 Let's Encrypt 申请和续期证书，更新证书无需重启。 |
+| `acme_domains` | `[]`。单站点需要申请证书的公网域名列表（如 `["example.com", "www.example.com"]`）。`[[sites]]` 中未单独配置手动证书的具体公网域名也会自动申请。 |
+| `acme_email` | 默认不填。可选的 ACME 账户联系邮箱；Let's Encrypt 已不再发送证书到期提醒邮件，请在控制台查看证书状态和剩余有效期。 |
+| `http_redirect_bind` | 默认不填。当 `server.bind` 监听 `:443` 且开启 `acme_enabled` 时，若 `80` 端口空闲会自动启用，用于响应 `HTTP-01` 校验并将已配置域名的 `http://` 请求 `308` 跳转到 `https://`。也可显式填 `"0.0.0.0:80"`，或填 `"off"` 关闭（只要公网 `443` 直达 SilkGate，只开 `443` 也能靠 `TLS-ALPN-01` 申请证书）。 |
 | `acme_directory_url` | 默认不填（使用 Let's Encrypt v2 正式环境）。测试时可改为 Staging 地址或其他兼容 RFC 8555 的 CA。 |
-| `acme_storage_dir` | 默认不填（保存在 `<data_dir>/acme`，私钥权限 `0600`）。 |
+| `acme_storage_dir` | 默认不填（保存在 `<data_dir>/acme`，目录权限 `0700`，私钥与证书权限 `0600`）。 |
 | `cert_file`、`key_file` | 默认不填。手动默认 PEM 证书链与私钥路径（两项同时填写时优先于自动签发，也用于泛域名 `*.example.com` 证书）。 |
 
 ### `[[sites]]` · 域名、后端和证书
@@ -193,7 +193,7 @@ level = "silent"
 ### `[admin]` · Web 控制台
 
 - `enabled = true`，后台和网站共用端口，入口是随机路径。`default_locale = "auto"` 跟随浏览器，也可选 `en` 或 `zh-CN`。
-- `credentials_file` 默认是主密钥旁的 `admin.cred`，记录账号信息，密码只存哈希。`telemetry_file` 默认是同目录的 `telemetry.json`，自动保存累计统计、`24 小时`（按分钟）与 `7 天`（按小时）全站及分站点流量趋势和最近 200 条记录，重启或升级后曲线不会丢失。
+- `credentials_file` 默认是主密钥旁的 `admin.cred`，记录账号信息，密码只存哈希。`telemetry_file` 默认是同目录的 `telemetry.json`，自动保存累计统计、`24 小时`（按分钟）与 `7 天`（按小时）全站及分站点流量趋势和最近 200 条记录，重启或升级后曲线不会清空。统计在有更新时通常每 30 秒保存一次，正常退出时也会保存；突然断电或强制终止可能丢失最近几秒尚未保存的计数。
 - `auth_token` 允许脚本管理整个后台。`metrics_token` 只允许读取统计和近期事件。两项默认都不填。需要时分别生成 24–256 个可打印的 ASCII 随机字符，不含空格。
 
 ### `[security]` · 观察模式、通行凭证和白名单
@@ -206,7 +206,7 @@ level = "silent"
 | `cookie_name` | `__sg_pass`，浏览器用这个 Cookie 记住验证结果。 |
 | `cookie_domain` | 默认只限当前主机。多个可信子域（如 `www.example.com` 和 `api.example.com`）需要共用通行凭证或跨子域 `sdk.js` 签名时，填父域名（如 `example.com`）。 |
 | `api_sig_domains` | `[]`。可选的跨子域签名域名列表（如 `["example.com"]`），只允许子域之间共用 `sdk.js` 接口签名，不共享网页通行 Cookie。 |
-| `auto_inject_sdk` | `false`。在反向代理模式与 `silkgate-nginx` 一体化镜像中开启后，对配了 `require_dynamic_sig = true` 的站点自动往 `200 OK` 的网页 `<head>` 插入 `<script src="/__silkgate/sdk.js"></script>`（页面带 `Content-Security-Policy` 脚本 `nonce` 时会自动沿用）。外部 Caddy / Traefik 旁路 `ForwardAuth` 请在前端模板里手动引入。 |
+| `auto_inject_sdk` | `false`。对配了 `require_dynamic_sig = true` 的站点生效：页面 `Content-Security-Policy` 含脚本 `nonce` 时会自动沿用，策略不允许加载 SDK 时跳过。原生反向代理在符合条件的未压缩 `200 OK` HTML 页面中把 `<script src="/__silkgate/sdk.js"></script>` 放在业务 `<script>` 和 `<base>` 前；`silkgate-nginx` 一体化镜像在 `</head>` 前插入完整 SDK 地址。外部 Caddy / Traefik 旁路 `ForwardAuth` 请在前端模板里手动引入。 |
 | `cookie_ttl_secs` | `14400` 秒（4 小时），范围 60–604800 秒。 |
 | `spa_grace_secs` | `300` 秒（5 分钟），给闲置页面上符合条件的请求留出宽限时间。范围 0–3600 秒。 |
 | `strict_ip_binding` | `false`，方便手机切换网络。设为 `true` 会绑定 IPv4 的 `/24` 或 IPv6 的 `/48` 网段。 |
@@ -246,7 +246,7 @@ level = "silent"
 - `escalate_datacenter_asn = true`，安装网络归属库后，来自云机房的新访客可能需要点一下。
 - `escalate_asns` 和 `deny_asns` 初始都是 `[]`。前者给指定网络增加点击验证，后者在正式防护时直接封禁整个网络。
 - `target_countries = []` 与 `non_target_action = "none"` 用于按地区设置默认策略：当 `non_target_action` 设为 `"escalate"` 或 `"deny"` 时，`target_countries` 至少填写一个两位 ISO 代码（如 `["CN", "HK", "MO", "TW"]`）。目标地区沿用现有路由与网络规则；`"escalate"` 会让其他国家在无感路由上改为点击验证（已认证爬虫仍按 `[bots]` 规则处理），`"deny"` 则直接返回 `403`。
-- `escalate_countries` 和 `deny_countries` 初始都是 `[]`（填写两位 `ISO 3166-1` 国家或地区代码，如 `["US", "DE"]`，英国填 `"GB"`）。三个国家列表不能重叠；`deny_countries` 与 `escalate_countries` 的优先级高于 `non_target_action`（例如 `non_target_action = "deny"` 时，列入 `escalate_countries` 的国家仍走点击验证而非 `403`）。内网 IP 或未查到归属的 IP 按原路由规则处理。
+- `escalate_countries` 和 `deny_countries` 初始都是 `[]`（填写两位 `ISO 3166-1` 国家或地区代码，如 `["US", "DE"]`，英国填 `"GB"`）。三个国家列表不能重叠；`deny_countries` 与 `escalate_countries` 的优先级高于 `non_target_action`（例如 `non_target_action = "deny"` 时，列入 `escalate_countries` 的国家仍走勾选验证而非 `403`）。未加载国家数据库，或访客使用内网、回环、CGNAT 地址时，国家规则不改变原有验证方式；已加载国家库且启用 `target_countries` 地区限制时，查不到归属的公网 IP 会在 `silent` 路由上改为勾选验证，即使 `non_target_action = "deny"` 也不会仅因归属未知而被封禁。
 
 ### `[gearbox]` · 网站忙不过来时
 
@@ -254,13 +254,15 @@ level = "silent"
 
 ### `[logging]` · 请求日志文件与导出 {#logging}
 
-`event_log = "off"` 时不写请求日志文件，控制台里的 `1 小时 / 6 小时 / 24 小时 / 7 天` 分时趋势图和最近 200 条实时记录照常可用。需要留存历史访问记录时，设为 `"file"` 写入本地轮转文件（可在控制台「**实时日志 → 落盘请求审计**」按时间、域名、状态码筛选并导出 CSV / JSONL），容器环境也可设为 `"stdout"`。控制台单次显示最多 150 条记录，导出最多 5,000 条；每次扫描最多读取 64 MiB 的解压后数据。即使某个旧的 `.gz` 历史压缩包损坏，检索和导出仍会在各自的数量和扫描上限内返回可读的匹配记录并给出提示，不会中断下载。
+`event_log = "off"` 时不写请求日志文件，控制台里的 `1 小时 / 6 小时 / 24 小时 / 7 天` 分时趋势图和最近 200 条实时记录照常可用。需要留存历史访问记录时，设为 `"file"` 写入本地轮转文件（可在控制台「**实时日志 → 落盘请求审计**」筛选并导出 CSV / JSONL），容器环境也可设为 `"stdout"`。
+
+控制台单次检索显示最多 150 条记录，单次导出最多 5,000 条，每次扫描最多读取 64 MiB 解压后数据。旧的 `.gz` 历史压缩包如果损坏，仍会返回可读取的记录，并提示结果不完整。
 
 | 字段 | 初始值和用途 |
 | --- | --- |
 | `event_log` | `"off"`。选 `"file"` 写入本地文件，选 `"stdout"` 输出到标准输出。 |
 | `scope` | `"security"` 记录触发验证、拦截与源站 `5xx` 的请求；`"blocked"` 只记拦截与 `5xx`；`"all"` 也记录正常放行和 `ForwardAuth` 请求，适合排查访问问题；`exclude_*` 排除规则仍然生效。 |
-| `detail` | `"standard"` 记录客户端 IP、国家/ASN、域名、方法、路径、状态码、后端地址与状态码、总耗时与源站响应耗时、请求/响应字节数和 UA；`"minimal"` 仅保留核心状态与耗时；`"forensic"` 额外记录 `request_id`、URL 查询参数、`Referer`、协议/TLS 层级以及 12 位不可逆会话标签 `session_tag`（不暴露原始 Cookie 即可串联同一访客会话）。 |
+| `detail` | `"minimal"` 适合只看状态码与耗时；`"standard"`（默认）增加访客 IP、国家/ASN、域名、方法、路径、后端状态码、字节数与 UA；`"forensic"` 增加 `request_id`、查询参数、`Referer`、协议/TLS 层级和 `session_tag`（用于找出同一会话的记录，不记录原始 Cookie）。 |
 | `file` | `"./data/events.jsonl"`（权限 `0600`）。 |
 | `max_file_size_mb` | `10`（范围 `0`–`1024` MiB）。交给宿主机外部 `logrotate` 切割时可设为 `0`（切割后执行 `systemctl reload silkgate` 发送 `SIGHUP` 即可重开文件，不断连接）。 |
 | `max_files` | `5`（除当前文件外，保留 `1`–`30` 份历史轮转文件）。 |
