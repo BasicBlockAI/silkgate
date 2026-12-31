@@ -10,6 +10,7 @@ use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use toml_edit::DocumentMut;
 
+use super::alerts::AlertsPolicyPatch;
 use super::atomic_fs::{AtomicFileMode, write_atomic_with_mode};
 use super::challenge::ChallengePageConfig;
 use super::gearbox::GearboxConfig;
@@ -91,6 +92,9 @@ pub struct AdminConfigPatch {
     /// Updated non-blocking `JSONL` security event stream mode (`"off" | "file" | "stdout"`).
     #[serde(default)]
     pub logging: Option<LoggingPolicyPatch>,
+    /// Updated cold-path anomaly webhook alert policy (`[alerts]`).
+    #[serde(default)]
+    pub alerts: Option<AlertsPolicyPatch>,
     /// Updated standalone `[tls]` / automatic ACME HTTPS settings.
     #[serde(default)]
     pub tls: Option<TlsPolicyPatch>,

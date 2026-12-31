@@ -13,6 +13,7 @@ import {
   formatDurationHint,
   parseAsnCsvInput,
 } from "../utils/policy-helpers";
+import { AlertsPolicySection } from "./AlertsPolicySection";
 import { BypassTokenField } from "./BypassTokenField";
 import { CdnProxySection } from "./CdnProxySection";
 import { Icon } from "./Controls";
@@ -22,6 +23,8 @@ import { SwitchToggle } from "./SwitchToggle";
 import { TlsAcmeSection } from "./TlsAcmeSection";
 
 interface AdvancedProps {
+  token?: string;
+  dirty?: boolean;
   messages: AdminLocaleMessages;
   config: AdminConfigResponse;
   sites?: readonly SiteRule[];
@@ -31,6 +34,7 @@ interface AdvancedProps {
   bots: BotsConfig;
   retryingAcme?: boolean;
   onRetryAcme?: () => void;
+  expired?: () => void;
   update: (patch: Partial<AdvancedPolicyDraft>) => void;
   updateBots: (bots: BotsConfig) => void;
 }
@@ -42,7 +46,12 @@ export function AdvancedPolicyDrawer(props: AdvancedProps) {
   const notice = evaluateVerifyRpmNotice(draft.verifyRpm);
   const { gearbox } = draft;
   const bypassTokenConfigured = Boolean(config.security.bypass_token_configured);
-  const custom = countAdvancedCustomizations({ ...draft, bypassTokenConfigured });
+  const alertsSecretConfigured = Boolean(config.alerts?.secret_configured);
+  const custom = countAdvancedCustomizations({
+    ...draft,
+    bypassTokenConfigured,
+    alertsSecretConfigured,
+  });
 
   function errorFor(field: keyof AdvancedInputErrors) {
     const issue = props.errors[field];
@@ -173,6 +182,16 @@ export function AdvancedPolicyDrawer(props: AdvancedProps) {
         config={config}
         droppedEvents={droppedEvents}
         draft={draft}
+        update={update}
+      />
+      <AlertsPolicySection
+        token={props.token}
+        dirty={props.dirty}
+        messages={messages}
+        config={config}
+        draft={draft}
+        errors={props.errors}
+        expired={props.expired}
         update={update}
       />
       <Group icon="ban" title={ui.ipRules}>

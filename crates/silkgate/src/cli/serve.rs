@@ -13,6 +13,7 @@ use crate::config::{ConfigError, ConfigStore, MasterSecret, SilkGateConfig};
 use crate::core::metrics::GatewayMetrics;
 use crate::proxy::acme_manager::{AcmeManager, spawn_acme_reconcile_loop};
 use crate::proxy::acme_redirect::spawn_http_redirect_supervisor;
+use crate::proxy::alerts::spawn_alert_monitor_loop;
 use crate::proxy::bot_feeds::spawn_bot_feed_sync_loop;
 use crate::proxy::fcrdns::FcrDnsVerifier;
 use crate::proxy::handlers::ProxyRuntime;
@@ -47,6 +48,7 @@ impl RunningGateway {
             |fresh, prepared_tls| {
                 self.runtime.tls_listener.commit_update(prepared_tls);
                 self.runtime.acme.notify_config_changed(fresh);
+                self.runtime.alerts.notify_config_changed(fresh);
                 self.runtime.upstream.notify_config_reloaded();
                 self.runtime.geoip.reload_if_changed(&fresh.geoip);
                 self.runtime.bot_feeds.reconcile_configured_specs_with_cdn(
@@ -277,6 +279,14 @@ pub(super) async fn start_gateway_listeners(
     join_handles.push(spawn_bot_feed_sync_loop(
         Arc::clone(&store),
         Arc::clone(&runtime.bot_feeds),
+        shutdown_rx.clone(),
+    ));
+    join_handles.push(spawn_alert_monitor_loop(
+        Arc::clone(&store),
+        Arc::clone(&metrics),
+        Arc::clone(&runtime.acme),
+        runtime.tls_listener.clone(),
+        Arc::clone(&runtime.alerts),
         shutdown_rx.clone(),
     ));
     join_handles.push(AdminCredentialManager::spawn_credentials_watch_loop(

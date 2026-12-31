@@ -1,3 +1,5 @@
+import type { ResolvedWebhookFormat, WebhookFormat } from "../api/types";
+
 /**
  * Parses a comma-separated list of ASN numbers (accepting optional `AS` / `as` prefixes,
  * e.g. `"24940, AS14061"`). Returns `null` if any non-empty token is not a valid 32-bit ASN (`1..=4294967295`).
@@ -229,6 +231,121 @@ export function validateIpCidrListInput(raw: string, mode: "allow" | "deny" | "t
   for (const entry of splitIpCsvInput(raw)) {
     const issue = validateIpEntry(entry, mode);
     if (issue) return issue;
+  }
+  return null;
+}
+
+export function isValidAlertSecret(value: string): boolean {
+  return /^[\x21-\x7e]{1,256}$/.test(value) && value !== "***REDACTED***";
+}
+
+function isOfficialPublicBotHost(rawHost: string): boolean {
+  const host = rawHost.trim().replace(/\.+$/, "").toLowerCase();
+  return Boolean(host) && detectWebhookFormatFromUrl(`https://${host}/api/webhooks/probe`) !== "generic";
+}
+
+export function detectWebhookFormatFromUrl(rawUrl: string): ResolvedWebhookFormat {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || !URL.canParse(trimmed)) return "generic";
+  const parsed = new URL(trimmed);
+  const host = parsed.hostname.replace(/\.+$/, "").toLowerCase();
+  if (
+    host === "open.feishu.cn" ||
+    host.endsWith(".feishu.cn") ||
+    host === "open.larksuite.com" ||
+    host.endsWith(".larksuite.com")
+  ) {
+    return "feishu";
+  }
+  if (host === "oapi.dingtalk.com" || host === "api.dingtalk.com" || host.endsWith(".dingtalk.com")) {
+    return "dingtalk";
+  }
+  if (host === "qyapi.weixin.qq.com") return "wecom";
+  if (host === "hooks.slack.com" || host === "hooks.slack-gov.com") return "slack";
+  if (
+    (host === "discord.com" || host === "discordapp.com" || host.endsWith(".discord.com")) &&
+    parsed.pathname.startsWith("/api/webhooks/")
+  ) {
+    return "discord";
+  }
+  if (host === "api.telegram.org") return "telegram";
+  return "generic";
+}
+
+function isForbiddenWebhookHost(hostname: string): boolean {
+  const clean = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    clean === "metadata.google.internal" ||
+    clean === "metadata" ||
+    clean === "instance-data"
+  ) {
+    return true;
+  }
+  const octets = ipv4Octets(clean);
+  if (octets) {
+    const [a, b, c, d] = octets;
+    return (
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 100 && b === 100 && c === 100 && d === 200) ||
+      a >= 224
+    );
+  }
+  const v6 = ipv6Value(clean);
+  if (v6 !== null) {
+    if (v6 === 0n) return true;
+    const top10 = v6 >> 118n;
+    if (top10 === 0x3fan) return true; // fe80::/10
+    if ((v6 >> 120n) === 0xffn) return true; // ff00::/8
+    if (v6 === 0xfd000ec2000000000000000000000254n) return true; // AWS IPv6 IMDS
+    if ((v6 >> 32n) === 0xffffn) {
+      const low32 = Number(v6 & 0xffffffffn);
+      const a = (low32 >>> 24) & 0xff;
+      const b = (low32 >>> 16) & 0xff;
+      const c = (low32 >>> 8) & 0xff;
+      const d = low32 & 0xff;
+      return a === 0 || (a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200) || a >= 224;
+    }
+  }
+  return false;
+}
+
+export function validateAlertWebhookUrlInput(
+  rawUrl: string,
+  format: WebhookFormat = "auto",
+  required = false,
+):
+  | "alertWebhookRequired"
+  | "alertWebhookUrl"
+  | "alertWebhookHttps"
+  | "alertTelegramChatId"
+  | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return required ? "alertWebhookRequired" : null;
+  }
+  if (trimmed.length > 2048 || /[\s\x00-\x1f\x7f]/.test(trimmed)) {
+    return "alertWebhookUrl";
+  }
+  if (!/^https?:\/\/[^/]/.test(trimmed) || !URL.canParse(trimmed)) {
+    return "alertWebhookUrl";
+  }
+  const parsed = new URL(trimmed);
+  if (parsed.username || parsed.password || !parsed.hostname || isForbiddenWebhookHost(parsed.hostname)) {
+    return "alertWebhookUrl";
+  }
+  if (parsed.port !== "") {
+    const port = Number(parsed.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return "alertWebhookUrl";
+  }
+  if (isOfficialPublicBotHost(parsed.hostname) && parsed.protocol !== "https:") {
+    return "alertWebhookHttps";
+  }
+  const resolved: ResolvedWebhookFormat =
+    format === "auto" ? detectWebhookFormatFromUrl(trimmed) : format;
+  if (resolved === "telegram") {
+    const chatId = parsed.searchParams.get("chat_id")?.trim() ?? "";
+    if (!chatId) return "alertTelegramChatId";
   }
   return null;
 }

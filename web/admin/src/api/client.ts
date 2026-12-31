@@ -3,6 +3,8 @@ import type {
   AdminConfigResponse,
   AdminLoginResponse,
   AdminSessionStatus,
+  AlertTestRequest,
+  AlertTestResponse,
   AsnRuleMode,
   AuditLogQueryParams,
   AuditLogQueryResponse,
@@ -215,6 +217,11 @@ export const adminApi = {
   retryAcme: (token: string) =>
     apiFetch<AdminConfigResponse>("api/tls/acme/retry", token, {
       method: "POST",
+    }),
+  testAlert: (token: string, payload: AlertTestRequest = {}) =>
+    apiFetch<AlertTestResponse>("api/alerts/test", token, {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   discoverOrigin: (token: string, host?: string, draftTarget?: OriginDiscoveryDraftTarget) => {
     const hasPayload = host !== undefined || draftTarget !== undefined;

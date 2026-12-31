@@ -220,6 +220,7 @@ pub(super) async fn dispatch_same_port_admin(
                 )
                 .with_tls_listener(runtime.tls_listener.clone())
                 .with_acme(Arc::clone(&runtime.acme))
+                .with_alerts(Arc::clone(&runtime.alerts))
                 .with_upstream(runtime.upstream.clone())
                 .with_event_log(Arc::clone(&runtime.event_log)),
             );

@@ -247,4 +247,121 @@ describe("Visual policy changes", () => {
       tls: { acme_enabled: true },
     });
   });
+
+  it("diffs anomaly webhook alerts, preserves/clears signing secrets, and validates URLs & thresholds", () => {
+    const { detectWebhookFormatFromUrl } = loadTsModule("../src/utils/field-validators.ts");
+    const { countAdvancedCustomizations } = loadTsModule("../src/utils/policy-helpers.ts");
+
+    assert.equal(
+      detectWebhookFormatFromUrl("https://open.feishu.cn/open-apis/bot/v2/hook/abc"),
+      "feishu",
+    );
+    assert.equal(
+      detectWebhookFormatFromUrl("https://oapi.dingtalk.com/robot/send?access_token=xyz"),
+      "dingtalk",
+    );
+    assert.equal(
+      detectWebhookFormatFromUrl("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=123"),
+      "wecom",
+    );
+    assert.equal(
+      detectWebhookFormatFromUrl("https://hooks.slack.com/services/T/B/X"),
+      "slack",
+    );
+    assert.equal(
+      detectWebhookFormatFromUrl("https://discord.com/api/webhooks/111/tok"),
+      "discord",
+    );
+    assert.equal(
+      detectWebhookFormatFromUrl("https://api.telegram.org/bot111:AAA/sendMessage?chat_id=-1001"),
+      "telegram",
+    );
+    assert.equal(
+      detectWebhookFormatFromUrl("https://n8n.example.com/webhook/silkgate"),
+      "generic",
+    );
+
+    // Enabling alerts without a webhook URL is rejected:
+    assert.equal(editAdvanced(config, { alertsEnabled: true }), null);
+    // Cleartext http:// on official SaaS bot hosts or Telegram missing chat_id is rejected:
+    assert.equal(
+      editAdvanced(config, {
+        alertsEnabled: true,
+        alertsWebhookUrl: "http://open.feishu.cn/open-apis/bot/v2/hook/abc",
+      }),
+      null,
+    );
+    assert.equal(
+      editAdvanced(config, {
+        alertsEnabled: true,
+        alertsWebhookUrl: "https://api.telegram.org/bot111:AAA/sendMessage",
+      }),
+      null,
+    );
+    // Cloud IMDS addresses are rejected:
+    assert.equal(
+      editAdvanced(config, {
+        alertsEnabled: true,
+        alertsWebhookUrl: "http://169.254.169.254/latest/meta-data",
+      }),
+      null,
+    );
+    assert.equal(
+      editAdvanced(config, {
+        alertsEnabled: true,
+        alertsWebhookUrl: "http://100.100.100.200/latest/meta-data",
+      }),
+      null,
+    );
+
+    // Valid Feishu webhook + signing secret + custom threshold diff:
+    assert.deepEqual(
+      editAdvanced(config, {
+        alertsEnabled: true,
+        alertsWebhookUrl: " https://open.feishu.cn/open-apis/bot/v2/hook/abc ",
+        alertsSecretMode: "set",
+        alertsSecretInput: " SEC_feishu_secret_123 ",
+        alertsOrigin5xxPerMin: 25,
+        alertsCooldownSecs: 600,
+      }),
+      {
+        alerts: {
+          enabled: true,
+          webhook_url: "https://open.feishu.cn/open-apis/bot/v2/hook/abc",
+          secret: "SEC_feishu_secret_123",
+          origin_5xx_per_min: 25,
+          cooldown_secs: 600,
+        },
+      },
+    );
+
+    // Secret preservation & explicit clear when already configured:
+    const withAlertSecret = {
+      ...config,
+      alerts: {
+        enabled: true,
+        webhook_url: "https://open.feishu.cn/open-apis/bot/v2/hook/abc",
+        secret_configured: true,
+        format: "auto",
+        locale: "auto",
+        cooldown_secs: 900,
+        origin_5xx_per_min: 10,
+        block_spike_per_min: 120,
+        cert_expiry_days: 14,
+        notify_resolved: true,
+      },
+    };
+    assert.deepEqual(changedPolicy(withAlertSecret, createDraft(withAlertSecret)), {});
+    assert.deepEqual(editAdvanced(withAlertSecret, { alertsSecretMode: "clear" }), {
+      alerts: { secret: "" },
+    });
+    const baseCustomCount = countAdvancedCustomizations(createDraft(config).advanced);
+    assert.equal(
+      countAdvancedCustomizations({
+        ...createDraft(withAlertSecret).advanced,
+        alertsSecretConfigured: true,
+      }),
+      baseCustomCount + 1,
+    );
+  });
 });

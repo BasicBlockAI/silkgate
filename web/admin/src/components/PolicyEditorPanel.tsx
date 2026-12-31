@@ -452,6 +452,8 @@ export function PolicyEditorPanel(props: StudioProps) {
                   }}
                 />
                 <AdvancedPolicyDrawer
+                  token={token}
+                  dirty={dirty}
                   messages={messages}
                   config={config}
                   sites={draft.sites ?? []}
@@ -461,6 +463,7 @@ export function PolicyEditorPanel(props: StudioProps) {
                   bots={draft.bots}
                   retryingAcme={retryingAcme}
                   onRetryAcme={retryAcmeNow}
+                  expired={props.expired}
                   update={(fields) => {
                     setChanges((current) => {
                       const activeDraft = current ?? createDraft(config);

@@ -12,6 +12,9 @@
 #   - `SILKGATE_LOG_DETAIL`    (optional `"minimal" | "standard" | "forensic"` per-record field detail)
 #   - `SILKGATE_AUTO_INJECT_SDK` (`"true" | "false"` automatic HTML `<head>` `sdk.js` injection)
 #   - `SILKGATE_TRUST_CLOUDFLARE_IPS` (`"true" | "false"` trust official Cloudflare edge CIDRs for visitor IP & scheme)
+#   - `SILKGATE_ALERTS_ENABLED` (`"true" | "false"` background anomaly webhook alerts)
+#   - `SILKGATE_ALERT_WEBHOOK_URL` (optional Feishu/DingTalk/WeCom/Slack/Discord/Telegram or generic webhook URL)
+#   - `SILKGATE_ALERT_SECRET`  (optional bot signing secret or `X-Silkgate-Signature` HMAC key)
 
 [server]
 bind = "0.0.0.0:8080"
@@ -77,6 +80,9 @@ sensitivity = "balanced"
 event_log = "off"
 file = "/var/lib/silkgate/data/events.jsonl"
 max_file_size_mb = 10
+
+[alerts]
+enabled = false
 
 # Pin non-browser machine endpoints (`level = "exempt"`) above `/api/*` and `/*` before switching to `enforce`:
 # [[routes]]

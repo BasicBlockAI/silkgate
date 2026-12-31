@@ -109,6 +109,7 @@ impl SilkGateConfig {
         validate_geoip_countries(&self.geoip)?;
         self.challenge.validate()?;
         self.logging.validate()?;
+        self.alerts.validate()?;
         Ok(())
     }
 }

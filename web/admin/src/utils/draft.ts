@@ -1,6 +1,7 @@
 import type {
   AdminConfigPatch,
   AdminConfigResponse,
+  AlertsPolicyPatch,
   BotsConfig,
   ProtectionMode,
   RouteRule,
@@ -13,6 +14,7 @@ import {
   canonicalizeRouteHostScope,
   createAdvancedPolicyDraft,
   deduceEligibleSiteAcmeDomains,
+  isValidAlertThresholds,
   isValidBypassToken,
   isValidLogMaxFiles,
   isValidLogSize,
@@ -23,9 +25,11 @@ import {
   splitIpCsvInput,
 } from "./policy-helpers";
 import {
+  isValidAlertSecret,
   splitAcmeDomainsInput,
   splitDomainCsvInput,
   validateAcmeDomainsInput,
+  validateAlertWebhookUrlInput,
   validateContactEmailInput,
   validateCookieDomainInput,
   validateDomainListInput,
@@ -79,6 +83,17 @@ export function advancedInputErrors(
     !(hasCert && hasKey)
       ? ("acmeDomainsRequired" as const)
       : null;
+  const alertUrlNeedsCheck =
+    draft.alertsEnabled ||
+    draft.alertsWebhookUrl !== saved.alertsWebhookUrl ||
+    draft.alertsFormat !== saved.alertsFormat;
+  const alertWebhookUrlError = alertUrlNeedsCheck
+    ? validateAlertWebhookUrlInput(draft.alertsWebhookUrl, draft.alertsFormat, draft.alertsEnabled)
+    : null;
+  const alertSecretError =
+    draft.alertsSecretMode === "set" && !isValidAlertSecret(draft.alertsSecretInput.trim())
+      ? ("alertSecret" as const)
+      : null;
   return {
     trustedProxies:
       draft.trustedProxiesInput !== saved.trustedProxiesInput
@@ -98,6 +113,8 @@ export function advancedInputErrors(
         ? validateHttpRedirectBindInput(draft.tlsHttpRedirectBind)
         : null,
     tlsFilePair: hasCert !== hasKey ? ("tlsFilePair" as const) : null,
+    alertWebhookUrl: alertWebhookUrlError,
+    alertSecret: alertSecretError,
     cookieDomain: draft.cookieDomain !== saved.cookieDomain ? validateCookieDomainInput(draft.cookieDomain) : null,
     apiSigDomains:
       draft.apiSigDomainsInput !== saved.apiSigDomainsInput
@@ -136,10 +153,50 @@ function toPatch(
     !excludePaths ||
     !isValidLogSize(normalizedLogging.max_file_size_mb) ||
     !isValidLogMaxFiles(normalizedLogging.max_files) ||
+    !isValidAlertThresholds(advanced) ||
     (nonTargetAction !== "none" && targetCountries.length === 0)
   ) {
     return null;
   }
+
+  let alertSecret: string | undefined;
+  if (advanced.alertsSecretMode === "set") {
+    alertSecret = advanced.alertsSecretInput.trim();
+    if (!isValidAlertSecret(alertSecret)) return null;
+  } else if (advanced.alertsSecretMode === "clear" && config.alerts?.secret_configured) {
+    alertSecret = "";
+  }
+
+  const alertsPatch: AlertsPolicyPatch = {
+    ...(advanced.alertsEnabled !== savedAdvanced.alertsEnabled && {
+      enabled: advanced.alertsEnabled,
+    }),
+    ...(advanced.alertsWebhookUrl.trim() !== savedAdvanced.alertsWebhookUrl.trim() && {
+      webhook_url: advanced.alertsWebhookUrl.trim(),
+    }),
+    ...(alertSecret !== undefined && { secret: alertSecret }),
+    ...(advanced.alertsFormat !== savedAdvanced.alertsFormat && {
+      format: advanced.alertsFormat,
+    }),
+    ...(advanced.alertsLocale !== savedAdvanced.alertsLocale && {
+      locale: advanced.alertsLocale,
+    }),
+    ...(advanced.alertsCooldownSecs !== savedAdvanced.alertsCooldownSecs && {
+      cooldown_secs: advanced.alertsCooldownSecs,
+    }),
+    ...(advanced.alertsOrigin5xxPerMin !== savedAdvanced.alertsOrigin5xxPerMin && {
+      origin_5xx_per_min: advanced.alertsOrigin5xxPerMin,
+    }),
+    ...(advanced.alertsBlockSpikePerMin !== savedAdvanced.alertsBlockSpikePerMin && {
+      block_spike_per_min: advanced.alertsBlockSpikePerMin,
+    }),
+    ...(advanced.alertsCertExpiryDays !== savedAdvanced.alertsCertExpiryDays && {
+      cert_expiry_days: advanced.alertsCertExpiryDays,
+    }),
+    ...(advanced.alertsNotifyResolved !== savedAdvanced.alertsNotifyResolved && {
+      notify_resolved: advanced.alertsNotifyResolved,
+    }),
+  };
 
   let bypassToken: string | undefined;
   if (advanced.bypassTokenMode === "set") {
@@ -175,6 +232,7 @@ function toPatch(
   return {
     ...(bypassToken !== undefined && { bypass_token: bypassToken }),
     ...(Object.keys(tlsPatch).length > 0 && { tls: tlsPatch }),
+    ...(Object.keys(alertsPatch).length > 0 && { alerts: alertsPatch }),
     upstream_target: (upstreamTarget ?? config.upstream_target ?? "").trim(),
     sites: (sites ?? config.sites ?? []).map(normalizeSiteRule),
     logging: {

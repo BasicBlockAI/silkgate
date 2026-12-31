@@ -2,6 +2,10 @@
 
 pub mod acme_domain;
 pub mod agent_readiness;
+pub mod alerts;
+pub mod alerts_format;
+pub mod alerts_types;
+mod alerts_url;
 pub mod api_shield;
 pub mod api_ticket;
 pub mod asn;
@@ -34,6 +38,8 @@ pub mod session_rate;
 
 #[cfg(test)]
 mod tests_acme;
+#[cfg(test)]
+mod tests_alerts;
 #[cfg(test)]
 mod tests_api_shield;
 #[cfg(test)]

@@ -24,6 +24,7 @@ use crate::core::acme_domain::{
     ParsedLeafCertMeta, canonicalize_acme_domain, compute_acme_backoff_secs,
     is_valid_acme_challenge_token, should_renew_acme_cert,
 };
+use crate::core::alerts::CertHealthObservation;
 use crate::core::route_policy::normalize_request_host;
 
 /// Lifecycle state of an individual ACME-managed domain exposed to the Web Admin UI.
@@ -297,6 +298,39 @@ impl AcmeManager {
             guard.clear();
         }
         self.wake_notify.notify_one();
+    }
+
+    /// Snapshots ACME certificate expiry and consecutive renewal failure observations for `[alerts]`.
+    #[must_use]
+    pub fn cert_health_observations(&self, config: &SilkGateConfig) -> Vec<CertHealthObservation> {
+        if !config.tls.acme_enabled {
+            return Vec::new();
+        }
+        let managed_domains = config.collect_managed_acme_domains();
+        let certs = self.managed_certs.load();
+        let failures = self
+            .failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut out = Vec::with_capacity(managed_domains.len());
+        for domain in managed_domains {
+            let expires_at_unix = certs.get(&domain).map(|c| c.meta.not_after_unix);
+            let (consecutive_failures, last_error) = match failures.get(&domain) {
+                Some(fail) => (
+                    fail.consecutive_failures,
+                    (!fail.last_error.is_empty()).then(|| fail.last_error.clone()),
+                ),
+                None => (0, None),
+            };
+            out.push(CertHealthObservation {
+                domain,
+                expires_at_unix,
+                consecutive_failures,
+                last_error,
+            });
+        }
+        out
     }
 
     /// Projects live ACME certificate & domain status for `GET /api/config`.

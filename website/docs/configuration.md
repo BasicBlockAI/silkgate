@@ -273,6 +273,25 @@ Each console search displays up to 150 records and each export downloads up to 5
 | `exclude_static_assets` | `false`. Turn on with `scope = "all"` to skip normal `200` passes on static files (`.js`, `.css`, images, fonts). |
 | `exclude_paths` | `[]`. Optional path patterns (such as `["/healthz", "/metrics", "/internal/*"]`) omitted from normal pass logs. |
 
+### `[alerts]` · Webhook notifications {#alerts}
+
+`enabled = false` turns off webhook notifications. When turned on, SilkGate checks traffic counters and certificate status in the background every 10 seconds without adding work to visitor requests. You can configure it and send a test message under **Policy Studio → Advanced settings → Anomaly webhook alerts**.
+
+With `format = "auto"`, SilkGate recognizes Feishu/Lark, DingTalk, WeCom, Slack, Discord and Telegram URLs automatically and sends a formatted message for each platform, or falls back to a standard JSON payload for custom endpoints. Official bot domains require `https://` and a public IP; internal webhook receivers can use private addresses, while cloud metadata addresses (`169.254.169.254`, `100.100.100.200`, `fd00:ec2::254`) and HTTP redirects are always rejected.
+
+| Key | Default and purpose |
+| --- | --- |
+| `enabled` | `false`. Set to `true` after configuring `webhook_url` (or `SILKGATE_ALERTS_ENABLED=true` in containers). |
+| `webhook_url` | Unset (or `SILKGATE_ALERT_WEBHOOK_URL`). Destination URL. For Telegram, include `chat_id` in the query string: `https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<CHAT_ID>` (optional `&message_thread_id=<ID>`). |
+| `secret` | Unset (or `SILKGATE_ALERT_SECRET`). `1`–`256` printable ASCII characters without spaces. Computes Feishu's body signature, DingTalk's query `&timestamp=&sign=`, or `X-Silkgate-Timestamp` + `X-Silkgate-Signature: sha256=<hex>` (`HMAC-SHA256` over `<timestamp>.<body>`) for generic webhooks. Masked when viewing `silkgate.toml` in the console. |
+| `format` | `"auto"`. Override with `"generic"`, `"feishu"`, `"dingtalk"`, `"wecom"`, `"slack"`, `"discord"` or `"telegram"` when routing through a custom relay domain. |
+| `locale` | `"auto"` (uses `admin.default_locale`, or Chinese for Feishu/DingTalk/WeCom and English otherwise). Override with `"en"` or `"zh-CN"`. |
+| `cooldown_secs` | `900` (15 minutes, range `60`–`86400`). Minimum interval before repeating an active alert for the same event and domain. |
+| `origin_5xx_per_min` | `10` (range `0`–`100000`). Alert when upstream `5xx` or origin connection failures reach this count per minute. Set `0` to disable. |
+| `block_spike_per_min` | `120` (range `0`–`1000000`). Alert when enforced challenges and blocked requests reach this count per minute (`observe` dry-run hits are not counted). Set `0` to disable. |
+| `cert_expiry_days` | `14` (range `0`–`60`). Warn when a standalone TLS certificate (Let's Encrypt ACME or manual PEM) has this many days or fewer remaining. Repeated ACME renewal errors still trigger an alert even when this is `0`. |
+| `notify_resolved` | `true`. Send a `[Resolved]` message once an active alert clears across 3 consecutive checks (~30 seconds). |
+
 ### `[[routes]]` · Optional controls
 
 Each rule needs `pattern` and `level`.

@@ -16,6 +16,7 @@ use super::acme_manager::AcmeManager;
 use super::listener::ListenerError;
 use crate::config::{ConfigError, SilkGateConfig};
 use crate::core::acme_domain::parse_x509_validity_and_dns_sans;
+use crate::core::alerts::CertHealthObservation;
 use crate::core::route_policy::{
     canonicalize_host_pattern, host_pattern_matches, host_pattern_matches_rfc6125_single_label,
     normalize_request_host,
@@ -35,6 +36,7 @@ pub struct SniCertResolver {
     wildcard_sites: Vec<SniSiteEntry>,
     fallback_cert: Option<Arc<CertifiedKey>>,
     covered_dns_sans: Vec<String>,
+    manual_cert_expiries: Vec<(String, u64)>,
 }
 
 impl SniCertResolver {
@@ -184,10 +186,22 @@ pub fn load_gateway_rustls_bundle_with_acme(
     }
 
     let mut covered_dns_sans = Vec::new();
-    let record_cert_sans = |ck: &CertifiedKey, out: &mut Vec<String>| {
+    let mut manual_cert_expiries: Vec<(String, u64)> = Vec::new();
+    let record_cert_sans = |ck: &CertifiedKey,
+                            label_hint: Option<&str>,
+                            out: &mut Vec<String>,
+                            expiries: &mut Vec<(String, u64)>| {
         if let Ok(leaf) = ck.end_entity_cert()
             && let Some(meta) = parse_x509_validity_and_dns_sans(leaf.as_ref())
         {
+            let label = label_hint
+                .filter(|s| !s.is_empty())
+                .or_else(|| meta.dns_sans.first().map(String::as_str))
+                .unwrap_or("default-tls")
+                .to_owned();
+            if !expiries.iter().any(|(d, _)| d == &label) {
+                expiries.push((label, meta.not_after_unix));
+            }
             for san in meta.dns_sans {
                 if !out.contains(&san) {
                     out.push(san);
@@ -210,7 +224,7 @@ pub fn load_gateway_rustls_bundle_with_acme(
     let explicit_default = match config.tls.files() {
         Some((cert, key)) => {
             let ck = load_cached(cert, key)?;
-            record_cert_sans(&ck, &mut covered_dns_sans);
+            record_cert_sans(&ck, None, &mut covered_dns_sans, &mut manual_cert_expiries);
             Some(ck)
         }
         None => None,
@@ -225,12 +239,17 @@ pub fn load_gateway_rustls_bundle_with_acme(
             continue;
         };
         let certified_key = load_cached(cert, key)?;
-        record_cert_sans(&certified_key, &mut covered_dns_sans);
+        let host_pattern =
+            canonicalize_host_pattern(&site.host).unwrap_or_else(|_| site.host.trim().to_owned());
+        record_cert_sans(
+            &certified_key,
+            Some(&host_pattern),
+            &mut covered_dns_sans,
+            &mut manual_cert_expiries,
+        );
         if first_site_cert.is_none() {
             first_site_cert = Some(Arc::clone(&certified_key));
         }
-        let host_pattern =
-            canonicalize_host_pattern(&site.host).unwrap_or_else(|_| site.host.trim().to_owned());
         let entry = SniSiteEntry {
             host_pattern,
             certified_key,
@@ -285,6 +304,7 @@ pub fn load_gateway_rustls_bundle_with_acme(
         wildcard_sites,
         fallback_cert,
         covered_dns_sans,
+        manual_cert_expiries,
     });
     let dyn_resolver: Arc<dyn ResolvesServerCert> = Arc::<SniCertResolver>::clone(&resolver);
     let mut server_config = RustlsServerConfig::builder()
@@ -370,6 +390,30 @@ impl ListenerTlsReloadHandle {
                 .load_full()
                 .is_some_and(|resolver| resolver.covers_host(canonical_host)),
         }
+    }
+
+    /// Exports remaining-validity observations for active manual PEM certificates (`[alerts]`).
+    #[must_use]
+    pub fn manual_cert_health_observations(&self) -> Vec<CertHealthObservation> {
+        let Self::Bound {
+            active_resolver, ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        let Some(resolver) = active_resolver.load_full() else {
+            return Vec::new();
+        };
+        resolver
+            .manual_cert_expiries
+            .iter()
+            .map(|(domain, not_after)| CertHealthObservation {
+                domain: domain.clone(),
+                expires_at_unix: Some(*not_after),
+                consecutive_failures: 0,
+                last_error: None,
+            })
+            .collect()
     }
 
     /// Validates and builds replacement TLS configuration for `candidate` before committing a config update.
@@ -539,6 +583,7 @@ G1Uz5B68949hkG7ozPu7DU5jFe4K4stB8EcsV0p12g8l1CErevVTZnDn
             }],
             fallback_cert: Some(Arc::clone(&ck_a)),
             covered_dns_sans: Vec::new(),
+            manual_cert_expiries: Vec::new(),
         };
 
         // Exact match wins over wildcard:

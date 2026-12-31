@@ -133,6 +133,10 @@ sudo systemctl reload silkgate
 
 可以。SilkGate 不会因为一个旧备份损坏就拦住整个导出，而是跳过无法读取的部分，从当前日志和备份中导出最多 5,000 条可读的匹配记录，单次扫描最多读取 64 MiB 的解压后数据，同时在控制台顶部提示有部分旧归档未能读取（HTTP 响应头会附带 `X-Silkgate-Incomplete: true`）。
 
+### 源站报 5xx、拦截量突增或证书快到期时，能发通知到飞书、钉钉、企业微信、Telegram 或 Slack 吗？
+
+可以。打开控制台「**防护策略 → 高级设置 → 异常告警通知（Webhook）**」，填入群机器人或自建 JSON 接收地址（飞书、钉钉开启了加签校验，或自建接收端需要 `HMAC-SHA256` 验签时，再填对应的密钥），点「**发送测试通知**」确认群里能收到消息后再保存。`format = "auto"` 会按网址自动匹配平台格式，后台每 10 秒检查一次，冷却期内（默认 15 分钟）不重复刷屏，恢复正常后还会发一条 `[已恢复]` 通知。详见[配置参考中的 `[alerts]` 说明](/zh/docs/configuration#alerts)。
+
 ## 12. 平滑升级新版本 {#upgrade}
 
 ### 重新运行 `install.sh` 或 `docker compose pull` 会覆盖我的 `silkgate.toml`、后台密码或访客会话吗？

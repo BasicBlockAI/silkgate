@@ -4,12 +4,14 @@ use serde::Serialize;
 
 use super::api::AdminState;
 use crate::config::{
-    BotsConfig, ChallengePageConfig, EventLogMode, GearboxConfig, GeoIpConfig, LogDetail, LogScope,
-    LoggingConfig, ProtectionMode, RouteRule, SecurityConfig, SilkGateConfig, SiteConfig,
-    TlsConfig,
+    AlertsConfig, BotsConfig, ChallengePageConfig, EventLogMode, GearboxConfig, GeoIpConfig,
+    LogDetail, LogScope, LoggingConfig, ProtectionMode, RouteRule, SecurityConfig, SilkGateConfig,
+    SiteConfig, TlsConfig,
 };
+use crate::core::alerts_format::WebhookFormat;
 use crate::core::metrics::GatewayMetrics;
 use crate::proxy::acme_manager::AcmeStatusView;
+use crate::proxy::alerts::AlertsStatusView;
 use crate::proxy::bot_feeds::BotFeedsStatusView;
 
 #[derive(Debug, Serialize)]
@@ -32,6 +34,8 @@ pub(super) struct AdminConfigView {
     diagnostics: TopologyDiagnosticsView,
     gearbox: GearboxConfig,
     logging: LoggingView,
+    alerts: AlertsView,
+    alerts_status: AlertsStatusView,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     sites: Vec<SiteView>,
     routes: Vec<RouteRule>,
@@ -104,6 +108,38 @@ impl From<&SiteConfig> for SiteView {
                 .as_ref()
                 .map(|path| path.display().to_string()),
             has_custom_tls: site.tls_files().is_some(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct AlertsView {
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    webhook_url: Option<String>,
+    secret_configured: bool,
+    format: WebhookFormat,
+    locale: &'static str,
+    cooldown_secs: u32,
+    origin_5xx_per_min: u32,
+    block_spike_per_min: u32,
+    cert_expiry_days: u32,
+    notify_resolved: bool,
+}
+
+impl From<&AlertsConfig> for AlertsView {
+    fn from(alerts: &AlertsConfig) -> Self {
+        Self {
+            enabled: alerts.enabled,
+            webhook_url: alerts.normalized_webhook_url().map(str::to_owned),
+            secret_configured: alerts.has_secret(),
+            format: alerts.format,
+            locale: alerts.locale.as_str(),
+            cooldown_secs: alerts.cooldown_secs,
+            origin_5xx_per_min: alerts.origin_5xx_per_min,
+            block_spike_per_min: alerts.block_spike_per_min,
+            cert_expiry_days: alerts.cert_expiry_days,
+            notify_resolved: alerts.notify_resolved,
         }
     }
 }
@@ -273,6 +309,8 @@ pub(super) fn build_config_view(config: &SilkGateConfig, state: &AdminState) -> 
         diagnostics: build_topology_diagnostics(config, &state.metrics),
         gearbox: config.gearbox,
         logging: LoggingView::from(&config.logging),
+        alerts: AlertsView::from(&config.alerts),
+        alerts_status: state.alerts.status_view(config),
         sites: config.sites.iter().map(SiteView::from).collect(),
         routes: config.routes.clone(),
     }

@@ -337,6 +337,13 @@ impl GatewayMetrics {
         self.trends.reconcile_configured_sites(active_site_keys);
     }
 
+    /// Exports the lightweight global and per-site trend snapshot at `now_sec` without sorting
+    /// route/ASN/country maps (used by the cold-path anomaly alert evaluator).
+    #[must_use]
+    pub fn trends_snapshot(&self, now_sec: u64) -> TrendsSnapshot {
+        self.trends.snapshot_at(now_sec)
+    }
+
     #[cfg(test)]
     #[must_use]
     pub(crate) fn trends_snapshot_at(&self, now_sec: u64) -> TrendsSnapshot {

@@ -25,6 +25,7 @@ use crate::config::{
 };
 use crate::core::metrics::GatewayMetrics;
 use crate::proxy::acme_manager::AcmeManager;
+use crate::proxy::alerts::{AlertDispatcher, AlertTestError, AlertTestRequest};
 use crate::proxy::bot_feeds::BotFeedManager;
 use crate::proxy::event_log::{EventLogSink, new_shared_event_log_sink};
 use crate::proxy::geoip::GeoIpResolver;
@@ -61,6 +62,8 @@ pub struct AdminState {
     pub tls_listener: ListenerTlsReloadHandle,
     /// Shared built-in ACME automatic HTTPS manager.
     pub acme: Arc<AcmeManager>,
+    /// Shared cold-path anomaly webhook evaluator and test-alert dispatcher.
+    pub alerts: Arc<AlertDispatcher>,
     /// Shared upstream reverse-proxy pool notified on configuration reloads to refresh CA trust stores.
     pub upstream: UpstreamClient,
     /// Shared non-blocking `JSONL` audit/event stream flushed prior to on-demand Admin log queries.
@@ -94,6 +97,7 @@ impl AdminState {
             telemetry_store: TelemetrySnapshotStore::in_memory(),
             tls_listener: ListenerTlsReloadHandle::Unbound,
             acme: Arc::new(AcmeManager::empty()),
+            alerts: Arc::new(AlertDispatcher::new()),
             upstream: UpstreamClient::new(),
             event_log,
         }
@@ -123,6 +127,7 @@ impl AdminState {
             telemetry_store,
             tls_listener: ListenerTlsReloadHandle::Unbound,
             acme: Arc::new(AcmeManager::empty()),
+            alerts: Arc::new(AlertDispatcher::new()),
             upstream: UpstreamClient::new(),
             event_log,
         }
@@ -165,6 +170,13 @@ impl AdminState {
     #[must_use]
     pub fn with_acme(mut self, acme: Arc<AcmeManager>) -> Self {
         self.acme = acme;
+        self
+    }
+
+    /// Attaches the runtime [`AlertDispatcher`] for live delivery status and `POST /api/alerts/test`.
+    #[must_use]
+    pub fn with_alerts(mut self, alerts: Arc<AlertDispatcher>) -> Self {
+        self.alerts = alerts;
         self
     }
 
@@ -387,6 +399,11 @@ async fn dispatch_authorized_admin_route(
             let fresh = state.config.load();
             config_view_response(&fresh, state)
         }
+        (&Method::POST, "/api/alerts/test") => {
+            let config_snapshot = Arc::clone(&config);
+            drop(config);
+            handle_post_test_alert(state, &config_snapshot, request).await
+        }
         (&Method::POST, "/api/bots/discover-origin") => {
             let config_snapshot = Arc::clone(&config);
             drop(config);
@@ -459,6 +476,7 @@ fn handle_post_reload_config(state: &AdminState) -> Response<AdminBody> {
         |fresh, prepared_tls| {
             state.tls_listener.commit_update(prepared_tls);
             state.acme.notify_config_changed(fresh);
+            state.alerts.notify_config_changed(fresh);
             state.upstream.notify_config_reloaded();
             state.geoip.reload_if_changed(&fresh.geoip);
             state.bot_feeds.reconcile_configured_specs_with_cdn(
@@ -498,6 +516,7 @@ async fn handle_put_config(state: &AdminState, request: Request<Incoming>) -> Re
         |updated, prepared_tls| {
             state.tls_listener.commit_update(prepared_tls);
             state.acme.notify_config_changed(updated);
+            state.alerts.notify_config_changed(updated);
             state.upstream.notify_config_reloaded();
             state
                 .metrics
@@ -619,8 +638,35 @@ async fn handle_post_geoip_update(
     }
 }
 
+async fn handle_post_test_alert(
+    state: &AdminState,
+    config: &SilkGateConfig,
+    request: Request<Incoming>,
+) -> Response<AdminBody> {
+    let payload: AlertTestRequest =
+        match read_bounded_json(request, MAX_QUICK_RULE_BYTES, "malformed_alert_test_json").await {
+            Ok(parsed) => parsed,
+            Err(error_response) => return error_response,
+        };
+    match state.alerts.send_test_alert(config, payload).await {
+        Ok(report) => {
+            let body = serde_json::to_string(&report).unwrap_or_else(|_| String::from("{}"));
+            admin_json(StatusCode::OK, &body)
+        }
+        Err(AlertTestError::InProgress) => {
+            admin_error_json(StatusCode::CONFLICT, "alert_test_in_progress")
+        }
+        Err(AlertTestError::RateLimited) => {
+            admin_error_json(StatusCode::TOO_MANY_REQUESTS, "alert_test_rate_limited")
+        }
+        Err(AlertTestError::InvalidInput(msg)) => admin_error_json(StatusCode::BAD_REQUEST, &msg),
+        Err(AlertTestError::DeliveryFailed(msg)) => admin_error_json(StatusCode::BAD_GATEWAY, &msg),
+    }
+}
+
 async fn handle_post_reset_metrics(state: &AdminState) -> Response<AdminBody> {
     let snapshot = state.metrics.reset_cumulative();
+    state.alerts.reset_incidents();
     let store_ref = Arc::clone(&state.telemetry_store);
     let metrics_ref = Arc::clone(&state.metrics);
     let _ = tokio::task::spawn_blocking(move || {

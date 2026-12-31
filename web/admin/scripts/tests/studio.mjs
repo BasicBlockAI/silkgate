@@ -202,7 +202,7 @@ describe("Advanced setting interactions", () => {
   it("submits numbers, switches, ASN rules and the legal label as typed values", async (context) => {
     const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
     const root = mount(context, PolicyEditorPanel, studio);
-    const [network, identity, , , footer] = root.find("#advanced").querySelectorAll("details");
+    const [network, identity, , , , footer] = root.find("#advanced").querySelectorAll("details");
     const [escalate, deny] = network.querySelectorAll("input");
     await act(() => escalate.input("AS24940"));
     await act(() => deny.input("bad"));
@@ -594,6 +594,66 @@ describe("Advanced setting interactions", () => {
       real_ip_header: "CF-Connecting-IP",
       trusted_proxies: ["127.0.0.1/32", "::1/128", "172.18.0.2"],
       tls: { acme_enabled: true },
+    });
+  });
+
+  it("configures anomaly webhook alerts, auto-detects platform format, sends a test alert, and hot-saves", async (context) => {
+    const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
+    const testAlert = context.mock.method(adminApi, "testAlert", async () => ({
+      delivered: true,
+      resolved_format: "feishu",
+      sent_at_unix: 1_780_000_100,
+    }));
+    const root = mount(context, PolicyEditorPanel, studio);
+
+    const alertsGroup = root.find("#alerts-settings");
+    const enableSwitch = alertsGroup.find("[role=switch]");
+    await act(() => enableSwitch.click());
+
+    const urlInput = alertsGroup.find('input[type="url"]');
+    await act(() =>
+      urlInput.input("https://open.feishu.cn/open-apis/bot/v2/hook/demo-uuid"),
+    );
+    // Live auto-detected badge immediately shows Feishu / Lark:
+    assert.ok(
+      alertsGroup.textContent.includes(messages.policyEditor.alertsPlatformFeishu),
+    );
+
+    const secretInput = alertsGroup.find('input[type="password"]');
+    await act(() => secretInput.input("SEC_feishu_signing_key"));
+
+    // Click 1-click "Send test alert" before saving:
+    await act(() =>
+      root.button(messages.policyEditor.alertsTestButton).click(),
+    );
+    await flush();
+    assert.equal(testAlert.mock.callCount(), 1);
+    assert.deepEqual(testAlert.mock.calls[0].arguments, [
+      "",
+      {
+        webhook_url: "https://open.feishu.cn/open-apis/bot/v2/hook/demo-uuid",
+        secret: "SEC_feishu_signing_key",
+        format: "auto",
+        locale: "auto",
+      },
+    ]);
+    assert.ok(
+      alertsGroup.textContent.includes(
+        messages.policyEditor.alertsTestSentUnsaved.replace(
+          "{platform}",
+          messages.policyEditor.alertsPlatformFeishu,
+        ),
+      ),
+    );
+
+    await act(() => root.button(messages.policyEditor.saveHotReload).click());
+    assert.equal(update.mock.callCount(), 1);
+    assert.deepEqual(update.mock.calls[0].arguments[1], {
+      alerts: {
+        enabled: true,
+        webhook_url: "https://open.feishu.cn/open-apis/bot/v2/hook/demo-uuid",
+        secret: "SEC_feishu_signing_key",
+      },
     });
   });
 });

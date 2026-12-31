@@ -150,6 +150,23 @@ redact_sensitive_query = true # Replace token/key/secret/password/code/jwt/sig/a
 propagate_request_id = false  # Forward trusted incoming (or newly minted) `X-Request-Id` upstream and on responses
 # exclude_paths = ["/healthz", "/metrics", "/internal/*"] # Optional path patterns omitted from normal pass logs
 
+[alerts]
+# Optional webhook alerts for origin 5xx errors, traffic/block surges, and expiring TLS certificates
+# (off by default; runs on a 10-second background check with zero overhead on visitor requests):
+enabled = false
+# Supports Feishu/Lark, DingTalk, WeCom, Slack, Discord, Telegram (`.../bot<TOKEN>/sendMessage?chat_id=<ID>`),
+# or any custom HTTP(S) JSON endpoint:
+# webhook_url = "https://open.feishu.cn/open-apis/bot/v2/hook/replace-with-token"
+# Optional bot signing secret (Feishu/DingTalk secret, or HMAC-SHA256 key for `X-Silkgate-Signature` on generic webhooks):
+# secret = "replace_with_bot_or_hmac_secret"
+format = "auto"               # "auto" | "generic" | "feishu" | "dingtalk" | "wecom" | "slack" | "discord" | "telegram"
+locale = "auto"               # "auto" | "en" | "zh-CN"
+cooldown_secs = 900           # 60..=86400 seconds between repeat alerts for the same (event, site)
+origin_5xx_per_min = 10       # Upstream 5xx / connect errors per minute (0 disables)
+block_spike_per_min = 120     # Blocked + challenged requests per minute (0 disables)
+cert_expiry_days = 14         # Warn when a manual PEM or ACME certificate has <= N days left, or on ACME failure (0 disables expiry check)
+notify_resolved = true        # Send a recovery notice once the condition clears
+
 # Non-browser machine endpoints MUST be placed as `level = "exempt"` above `/api/*` and `/*`
 # (webhooks, native mobile/desktop apps, and partner APIs cannot execute a browser WASM check):
 [[routes]]

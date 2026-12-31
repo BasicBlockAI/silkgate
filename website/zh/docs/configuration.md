@@ -273,6 +273,25 @@ level = "silent"
 | `exclude_static_assets` | `false`。在 `scope = "all"` 下开启后，可跳过正常返回 `200` 的静态资源（`.js`、`.css`、图片、字体）。 |
 | `exclude_paths` | `[]`。按路径模式跳过不想写入正常放行日志的地址，例如 `["/healthz", "/metrics", "/internal/*"]`。 |
 
+### `[alerts]` · 异常告警通知 {#alerts}
+
+默认 `enabled = false` 不发送告警。开启后，SilkGate 每 10 秒在后台检查一次统计计数和证书状态，不在处理访客请求时发网络请求。可在控制台「**防护策略 → 高级设置 → 异常告警通知（Webhook）**」填写地址并点「**发送测试通知**」验证连通性。
+
+`format = "auto"` 会根据网址自动识别飞书 / Lark、钉钉、企业微信、Slack、Discord 和 Telegram 群机器人并生成对应格式的消息；其他地址按通用 JSON 发送。官方机器人域名强制使用 `https://` 和公网解析地址；自建接收端可使用内网地址，但云主机元数据地址（`169.254.169.254`、`100.100.100.200`、`fd00:ec2::254`）和 HTTP `30x` 重定向始终拒绝连接。
+
+| 字段 | 初始值和用途 |
+| --- | --- |
+| `enabled` | `false`。填好 `webhook_url` 后设为 `true` 启用（容器环境也可设 `SILKGATE_ALERTS_ENABLED=true`）。 |
+| `webhook_url` | 默认不填（或通过 `SILKGATE_ALERT_WEBHOOK_URL` 传入）。通知接收地址；Telegram 请在网址参数里带上 `chat_id`：`https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<CHAT_ID>`（话题群可加 `&message_thread_id=<ID>`）。 |
+| `secret` | 默认不填（或通过 `SILKGATE_ALERT_SECRET` 传入）。`1`–`256` 位不含空格的可打印 ASCII 字符：用于计算飞书加签、钉钉 URL 参数 `&timestamp=&sign=`，或通用 Webhook 的 `X-Silkgate-Timestamp` 与 `X-Silkgate-Signature: sha256=<hex>`（对 `<timestamp>.<body>` 计算 `HMAC-SHA256`）。在控制台查看 `silkgate.toml` 时会自动遮掉。 |
+| `format` | `"auto"`。通过自建中转域名转发机器人请求时，可手动指定 `"generic"`、`"feishu"`、`"dingtalk"`、`"wecom"`、`"slack"`、`"discord"` 或 `"telegram"`。 |
+| `locale` | `"auto"`（跟随 `admin.default_locale`；未指定时飞书、钉钉、企业微信默认发中文，其余默认发英文）。也可固定为 `"en"` 或 `"zh-CN"`。 |
+| `cooldown_secs` | `900` 秒（15 分钟，范围 `60`–`86400`）。同一站点、同一类异常持续期间，两次重复提醒的最短间隔。 |
+| `origin_5xx_per_min` | `10`（范围 `0`–`100000`）。后端源站每分钟 `5xx` 或回源连接失败达到该次数时告警，设为 `0` 关闭。 |
+| `block_spike_per_min` | `120`（范围 `0`–`1000000`）。每分钟实际拦截与触发验证的请求达到该次数时告警（`observe` 观察模式下的试运行记录不计入），设为 `0` 关闭。 |
+| `cert_expiry_days` | `14`（范围 `0`–`60`）。直连 HTTPS 模式下，内置 Let's Encrypt 或手动配置的 PEM 证书剩余有效期少于等于该天数时提醒；设为 `0` 关闭到期天数提醒，但自动续期连续失败仍会通知。 |
+| `notify_resolved` | `true`。异常连续 3 次检查（约 30 秒）恢复正常后，补发一条 `[已恢复]` 通知。 |
+
 ### `[[routes]]` · 路由的可选项
 
 每条规则都要有 `pattern` 和 `level`。

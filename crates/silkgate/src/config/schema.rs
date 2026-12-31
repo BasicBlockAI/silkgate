@@ -10,6 +10,7 @@ use silkgate_proto::GateLevel;
 use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
 
+use super::alerts::AlertsConfig;
 pub use super::bot_feeds::{BotPolicyAction, BotsConfig};
 use super::challenge::ChallengePageConfig;
 use super::gearbox::GearboxConfig;
@@ -214,6 +215,9 @@ pub struct SilkGateConfig {
     /// Opt-in non-blocking `JSONL` security and verification event stream settings (`event_log = "off"` by default).
     #[serde(default)]
     pub logging: LoggingConfig,
+    /// Opt-in cold-path anomaly webhook alert settings (`enabled = false` by default).
+    #[serde(default)]
+    pub alerts: AlertsConfig,
     /// Optional multi-domain virtual-host origin and SNI TLS mappings (`[[sites]]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sites: Vec<SiteConfig>,
@@ -242,6 +246,7 @@ impl SilkGateConfig {
             geoip: GeoIpConfig::default(),
             gearbox: GearboxConfig::default(),
             logging: LoggingConfig::default(),
+            alerts: AlertsConfig::default(),
             sites: Vec::new(),
             routes: default_routes(),
         }
@@ -388,6 +393,28 @@ impl SilkGateConfig {
                 self.server.trust_cloudflare_ips = false;
             }
         }
+        if let Ok(alerts_enabled_override) = std::env::var("SILKGATE_ALERTS_ENABLED") {
+            let normalized = alerts_enabled_override.trim();
+            if normalized.eq_ignore_ascii_case("true") || normalized == "1" {
+                self.alerts.enabled = true;
+            } else if normalized.eq_ignore_ascii_case("false") || normalized == "0" {
+                self.alerts.enabled = false;
+            }
+        }
+        if let Ok(alert_url_override) = std::env::var("SILKGATE_ALERT_WEBHOOK_URL") {
+            let guarded = Zeroizing::new(alert_url_override);
+            let trimmed = guarded.trim();
+            if !trimmed.is_empty() {
+                self.alerts.webhook_url = Some(trimmed.to_owned());
+            }
+        }
+        if let Ok(alert_secret_override) = std::env::var("SILKGATE_ALERT_SECRET") {
+            let guarded = Zeroizing::new(alert_secret_override);
+            let trimmed = guarded.trim();
+            if !trimmed.is_empty() {
+                self.alerts.secret = Some(trimmed.to_owned());
+            }
+        }
     }
 
     /// Resolves the first matching [`ResolvedRoutePolicy`] for `request_path` without a `Host` filter.
@@ -511,13 +538,15 @@ impl SilkGateConfig {
         }
     }
 
-    /// Returns `true` when the configuration embeds any non-empty bearer or bypass secret.
+    /// Returns `true` when the configuration embeds any non-empty bearer, bypass, or webhook secret.
     #[must_use]
     pub fn contains_inline_secrets(&self) -> bool {
         let has_non_empty = |opt: Option<&str>| opt.is_some_and(|val| !val.trim().is_empty());
         has_non_empty(self.admin.auth_token.as_deref())
             || has_non_empty(self.admin.metrics_token.as_deref())
             || has_non_empty(self.security.bypass_token.as_deref())
+            || has_non_empty(self.alerts.webhook_url.as_deref())
+            || has_non_empty(self.alerts.secret.as_deref())
     }
 
     /// Resolves the `0600` bounded cold-path cumulative telemetry snapshot file location,

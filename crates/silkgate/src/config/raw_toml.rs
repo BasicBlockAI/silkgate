@@ -68,6 +68,7 @@ impl ConfigStore {
         redact_section_secret(&mut document, "admin", "auth_token");
         redact_section_secret(&mut document, "admin", "metrics_token");
         redact_section_secret(&mut document, "security", "bypass_token");
+        redact_section_secret(&mut document, "alerts", "secret");
         Ok(document.to_string())
     }
 
@@ -195,6 +196,12 @@ fn prepare_candidate_from_raw_toml(
     let mut document: DocumentMut = raw_toml.parse()?;
     restore_redacted_admin_tokens(&mut document, current);
     restore_redacted_bypass_token(&mut document, current);
+    restore_section_secret(
+        &mut document,
+        "alerts",
+        "secret",
+        current.alerts.secret.as_deref(),
+    );
 
     let rendered = Zeroizing::new(document.to_string());
     let mut candidate: SilkGateConfig = toml::from_str(&rendered)?;

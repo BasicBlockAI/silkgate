@@ -270,6 +270,82 @@ export interface TlsPolicyPatch {
 export type EventLogMode = "off" | "file" | "stdout";
 export type LogScope = "blocked" | "security" | "all";
 export type LogDetail = "minimal" | "standard" | "forensic";
+export type WebhookFormat =
+  | "auto"
+  | "generic"
+  | "feishu"
+  | "dingtalk"
+  | "wecom"
+  | "slack"
+  | "discord"
+  | "telegram";
+export type ResolvedWebhookFormat = Exclude<WebhookFormat, "auto">;
+export type AlertLocaleChoice = "auto" | "en" | "zh-CN";
+
+export interface AlertsPolicyPatch {
+  readonly enabled?: boolean;
+  readonly webhook_url?: string;
+  readonly secret?: string;
+  readonly format?: WebhookFormat;
+  readonly locale?: AlertLocaleChoice;
+  readonly cooldown_secs?: number;
+  readonly origin_5xx_per_min?: number;
+  readonly block_spike_per_min?: number;
+  readonly cert_expiry_days?: number;
+  readonly notify_resolved?: boolean;
+}
+
+export interface AlertsView {
+  readonly enabled: boolean;
+  readonly webhook_url?: string | null;
+  readonly secret_configured?: boolean;
+  readonly format: WebhookFormat;
+  readonly locale: AlertLocaleChoice;
+  readonly cooldown_secs: number;
+  readonly origin_5xx_per_min: number;
+  readonly block_spike_per_min: number;
+  readonly cert_expiry_days: number;
+  readonly notify_resolved: boolean;
+}
+
+export interface AlertsStatusView {
+  readonly resolved_format: ResolvedWebhookFormat;
+  readonly active_incidents: number;
+  readonly total_sent: number;
+  readonly total_failed: number;
+  readonly last_sent_unix: number;
+  readonly last_event?: string | null;
+  readonly last_error?: string | null;
+}
+
+export interface AlertTestRequest {
+  readonly webhook_url?: string;
+  readonly secret?: string;
+  readonly use_saved_secret?: boolean;
+  readonly format?: WebhookFormat;
+  readonly locale?: AlertLocaleChoice;
+}
+
+export interface AlertTestResponse {
+  readonly delivered: boolean;
+  readonly resolved_format: ResolvedWebhookFormat;
+  readonly sent_at_unix: number;
+}
+
+export const DEFAULT_ALERTS: Required<Omit<AlertsView, "webhook_url">> & {
+  readonly webhook_url: string;
+} = {
+  enabled: false,
+  webhook_url: "",
+  secret_configured: false,
+  format: "auto",
+  locale: "auto",
+  cooldown_secs: 900,
+  origin_5xx_per_min: 10,
+  block_spike_per_min: 120,
+  cert_expiry_days: 14,
+  notify_resolved: true,
+};
 
 export interface LoggingPolicyPatch {
   readonly event_log: EventLogMode;
@@ -382,6 +458,8 @@ export interface AdminConfigResponse {
   readonly geoip: GeoIpView;
   readonly diagnostics?: TopologyDiagnosticsView;
   readonly logging?: LoggingView;
+  readonly alerts?: AlertsView;
+  readonly alerts_status?: AlertsStatusView;
   readonly gearbox: GearboxConfig;
   readonly sites?: readonly SiteView[];
   readonly routes: readonly RouteRule[];
@@ -393,6 +471,7 @@ export interface AdminConfigPatch {
   readonly protection_mode?: ProtectionMode;
   readonly bypass_token?: string;
   readonly logging?: LoggingPolicyPatch;
+  readonly alerts?: AlertsPolicyPatch;
   readonly expose_identity_headers?: boolean;
   readonly trusted_proxies?: readonly string[];
   readonly trust_cloudflare_ips?: boolean;

@@ -175,3 +175,5 @@ docker logs silkgate
 - **记录范围（`scope`）**：日常使用选 `security`（记录触发验证、拦截和源站 `5xx`）；选 `all` 时也会记录正常放行和 `ForwardAuth` 请求（健康检查等 `exclude_*` 排除规则仍然生效）。
 - **轮转与保留数量**：默认单文件满 `10 MiB` 自动切割，后台压缩并最多保留 `5` 份 `.gz` 历史文件（压缩前约 `60 MiB` 上限；压缩后的实际占用取决于日志内容）。习惯用系统的 `logrotate` 管理时，把单文件上限设为 `0`，并在切割后执行 `sudo systemctl reload silkgate` 即可重开文件。
 - **检索与导出**：在「**实时日志 → 落盘请求审计**」中可按时间段、域名、IP、路径或状态码筛选，直接导出 CSV 或 JSONL；URL 参数里的 `token`、`key`、`code` 等敏感值会在写入前自动遮掉。全部字段见[配置参考中的 `[logging]` 说明](../../../website/zh/docs/configuration.md)。
+
+如果想在源站 `5xx` 增多、拦截量突增或直连 HTTPS 证书临近到期时收到提醒，打开「**防护策略 → 高级设置 → 异常告警通知（Webhook）**」，填入飞书、钉钉、企业微信、Slack、Discord、Telegram 或自建 JSON 接收地址，点「**发送测试通知**」即可验证。详见[配置参考中的 `[alerts]` 说明](../../../website/zh/docs/configuration.md#alerts)。

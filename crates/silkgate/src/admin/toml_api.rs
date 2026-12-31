@@ -111,6 +111,7 @@ pub(super) async fn handle_put_raw_toml(
         |updated, prepared_tls| {
             state.tls_listener.commit_update(prepared_tls);
             state.acme.notify_config_changed(updated);
+            state.alerts.notify_config_changed(updated);
             state.upstream.notify_config_reloaded();
             state.geoip.reload_if_changed(&updated.geoip);
             state

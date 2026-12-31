@@ -53,6 +53,8 @@ fn collect_all_schema_keys() -> TestResult<BTreeSet<String>> {
         target: RemoteFeedTarget::VerifiedBots,
     }];
     sample.logging.exclude_paths = vec![String::from("/healthz")];
+    sample.alerts.webhook_url = Some(String::from("https://hooks.example.com/silkgate"));
+    sample.alerts.secret = Some(String::from("whsec_123456789012345678901234"));
     sample.sites = vec![SiteConfig {
         host: String::from("chat.example.com"),
         target: String::from("http://127.0.0.1:8000"),

@@ -4,6 +4,7 @@
 
 import type {
   AdminConfigResponse,
+  AlertLocaleChoice,
   BotPolicyAction,
   BotPolicyConflict,
   BotsConfig,
@@ -11,8 +12,9 @@ import type {
   LoggingPolicyPatch,
   NonTargetCountryAction,
   RouteRule,
+  WebhookFormat,
 } from "../api/client";
-import { DEFAULT_LOGGING } from "../api/client";
+import { DEFAULT_ALERTS, DEFAULT_LOGGING } from "../api/client";
 import type { AdminLocaleMessages } from "../i18n/types";
 import { canonicalizeCountryList } from "./country-helpers";
 import { randomAlphanumeric } from "./random";
@@ -40,6 +42,28 @@ export function isValidLogSize(size: number): boolean {
 
 export function isValidLogMaxFiles(count: number): boolean {
   return Number.isInteger(count) && count >= 1 && count <= 30;
+}
+
+export function isValidAlertThresholds(draft: {
+  readonly alertsCooldownSecs: number;
+  readonly alertsOrigin5xxPerMin: number;
+  readonly alertsBlockSpikePerMin: number;
+  readonly alertsCertExpiryDays: number;
+}): boolean {
+  return (
+    Number.isInteger(draft.alertsCooldownSecs) &&
+    draft.alertsCooldownSecs >= 60 &&
+    draft.alertsCooldownSecs <= 86_400 &&
+    Number.isInteger(draft.alertsOrigin5xxPerMin) &&
+    draft.alertsOrigin5xxPerMin >= 0 &&
+    draft.alertsOrigin5xxPerMin <= 100_000 &&
+    Number.isInteger(draft.alertsBlockSpikePerMin) &&
+    draft.alertsBlockSpikePerMin >= 0 &&
+    draft.alertsBlockSpikePerMin <= 1_000_000 &&
+    Number.isInteger(draft.alertsCertExpiryDays) &&
+    draft.alertsCertExpiryDays >= 0 &&
+    draft.alertsCertExpiryDays <= 60
+  );
 }
 
 const UTF8_ENCODER = new TextEncoder();
@@ -116,6 +140,17 @@ export interface AdvancedPolicyDraft {
   readonly bypassTokenInput: string;
   readonly logging: Required<LoggingPolicyPatch>;
   readonly loggingExcludePathsInput: string;
+  readonly alertsEnabled: boolean;
+  readonly alertsWebhookUrl: string;
+  readonly alertsSecretMode: "unchanged" | "set" | "clear";
+  readonly alertsSecretInput: string;
+  readonly alertsFormat: WebhookFormat;
+  readonly alertsLocale: AlertLocaleChoice;
+  readonly alertsCooldownSecs: number;
+  readonly alertsOrigin5xxPerMin: number;
+  readonly alertsBlockSpikePerMin: number;
+  readonly alertsCertExpiryDays: number;
+  readonly alertsNotifyResolved: boolean;
   readonly exposeIdentityHeaders: boolean;
   readonly trustedProxiesInput: string;
   readonly trustCloudflareIps: boolean;
@@ -151,11 +186,23 @@ export interface AdvancedPolicyDraft {
 export function createAdvancedPolicyDraft(config: AdminConfigResponse): AdvancedPolicyDraft {
   const normalizedLogging = normalizeLoggingPatch(config.logging);
   const trustedProxies = config.diagnostics?.trusted_proxies ?? DEFAULT_TRUSTED_PROXIES;
+  const alerts = config.alerts;
   return {
     bypassTokenMode: "unchanged",
     bypassTokenInput: "",
     logging: normalizedLogging,
     loggingExcludePathsInput: normalizedLogging.exclude_paths.join("\n"),
+    alertsEnabled: alerts?.enabled ?? DEFAULT_ALERTS.enabled,
+    alertsWebhookUrl: alerts?.webhook_url ?? DEFAULT_ALERTS.webhook_url,
+    alertsSecretMode: "unchanged",
+    alertsSecretInput: "",
+    alertsFormat: alerts?.format ?? DEFAULT_ALERTS.format,
+    alertsLocale: alerts?.locale ?? DEFAULT_ALERTS.locale,
+    alertsCooldownSecs: alerts?.cooldown_secs ?? DEFAULT_ALERTS.cooldown_secs,
+    alertsOrigin5xxPerMin: alerts?.origin_5xx_per_min ?? DEFAULT_ALERTS.origin_5xx_per_min,
+    alertsBlockSpikePerMin: alerts?.block_spike_per_min ?? DEFAULT_ALERTS.block_spike_per_min,
+    alertsCertExpiryDays: alerts?.cert_expiry_days ?? DEFAULT_ALERTS.cert_expiry_days,
+    alertsNotifyResolved: alerts?.notify_resolved ?? DEFAULT_ALERTS.notify_resolved,
     exposeIdentityHeaders: config.expose_identity_headers,
     trustedProxiesInput: trustedProxies.join(", "),
     trustCloudflareIps: Boolean(config.diagnostics?.trust_cloudflare_ips),
@@ -952,6 +999,10 @@ export interface AdvancedCustomizationSummaryInput {
   readonly bypassTokenConfigured?: boolean;
   readonly bypassTokenMode?: AdvancedPolicyDraft["bypassTokenMode"];
   readonly logging?: LoggingPolicyPatch;
+  readonly alertsEnabled?: boolean;
+  readonly alertsWebhookUrl?: string;
+  readonly alertsSecretConfigured?: boolean;
+  readonly alertsSecretMode?: AdvancedPolicyDraft["alertsSecretMode"];
   readonly trustedProxiesInput?: string;
   readonly trustCloudflareIps?: boolean;
   readonly realIpHeader?: string;
@@ -988,6 +1039,15 @@ export function countAdvancedCustomizations(input: AdvancedCustomizationSummaryI
   const keepingToken = input.bypassTokenConfigured && input.bypassTokenMode !== "clear";
   if (keepingToken || input.bypassTokenMode === "set") count += 1;
   if (input.logging?.event_log && input.logging.event_log !== "off") count += 1;
+  const keepingAlertSecret = input.alertsSecretConfigured && input.alertsSecretMode !== "clear";
+  if (
+    input.alertsEnabled ||
+    Boolean(input.alertsWebhookUrl?.trim()) ||
+    keepingAlertSecret ||
+    input.alertsSecretMode === "set"
+  ) {
+    count += 1;
+  }
   if (
     input.trustCloudflareIps ||
     Boolean(input.realIpHeader?.trim()) ||
@@ -1018,7 +1078,7 @@ export function countAdvancedCustomizations(input: AdvancedCustomizationSummaryI
   if (input.exemptStaticAssets === false) count += 1;
   if (input.exposeIdentityHeaders) count += 1;
   if (input.contactEmail.trim().length > 0 || input.legalUrl.trim().length > 0) count += 1;
-  if (input.gearbox.enabled) count += 1;
+  if (input.gearbox?.enabled) count += 1;
   return count;
 }
 

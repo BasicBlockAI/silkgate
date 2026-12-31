@@ -5,7 +5,7 @@
 Key capabilities:
 - **Browser & API protection:** `< 15 ms` local WebAssembly browser check (`200 ms` delayed card, closed-Shadow-DOM checkbox fallback), TLS/HTTP-bound pass cookies, per-session route quotas (`session_rpm`), and single-use `X-Silkgate-Sig` API request signing (`2.8 KiB` gzipped `sdk.js`, supporting cross-subdomain `www -> api` calls and optional `<head>` `auto_inject_sdk`).
 - **Multi-site, CDN & standalone HTTPS:** Virtual-host routing (`[[sites]]` and per-domain `[[routes]].host`), built-in Let's Encrypt (`ACME`) automatic HTTPS on `:443` (`TLS-ALPN-01` and `HTTP-01`), `ForwardAuth` (`Nginx`, `Caddy`, `Traefik`), and trusted CDN presets (`Cloudflare`, `Alibaba Cloud CDN`, `Tencent EdgeOne`).
-- **Crawlers, GeoIP & observability:** `FCrDNS` and official CIDR crawler verification, offline `.mmdb` Country/ASN lookups with regional step-up rules (`target_countries`, `escalate_countries`, `deny_countries`), persistent `24h` / `7d` traffic trend charts (`telemetry.json`), and optional rotating `.jsonl` / `.gz` request logs with CSV/JSONL export.
+- **Crawlers, GeoIP & observability:** `FCrDNS` and official CIDR crawler verification, offline `.mmdb` Country/ASN lookups with regional step-up rules (`target_countries`, `escalate_countries`, `deny_countries`), persistent `24h` / `7d` traffic trend charts (`telemetry.json`), optional rotating `.jsonl` / `.gz` request logs with CSV/JSONL export, and optional webhook alerts (`Feishu`, `DingTalk`, `WeCom`, `Slack`, `Discord`, `Telegram`, or signed JSON).
 
 Distribution:
 - Source repository: https://github.com/BasicBlockAI/silkgate
@@ -22,7 +22,7 @@ Distribution:
 - [Route Recipes and Settings](https://silkgate.io/docs/configuration.md): Five copy-ready `[[routes]]` / `[[sites]]` templates and full `silkgate.toml` reference (`https://silkgate.io/docs/configuration`).
 - [Limit and Sign Browser API Calls](https://silkgate.io/docs/api-shield.md): Per-session quotas (`session_rpm`), `<head>` auto-injection or `<script>` setup for `sdk.js`, and cross-subdomain (`www -> api`) request signing (`https://silkgate.io/docs/api-shield`).
 - [Search Crawlers, GeoIP and Busy Servers](https://silkgate.io/docs/bots-and-geoip.md): `FCrDNS` + official CIDR crawler rules, offline Country/ASN `.mmdb` databases, regional/country rules, and Auto-Gearbox (`https://silkgate.io/docs/bots-and-geoip`).
-- [Troubleshooting Common Problems](https://silkgate.io/docs/faq.md): Fixes for console `404`/`403`, port conflicts, webhooks, CDN IPs, `SSE`/`WebSocket`, multi-site/ACME certificates, country rules, request logs, and upgrades (`https://silkgate.io/docs/faq`).
+- [Troubleshooting Common Problems](https://silkgate.io/docs/faq.md): Fixes for console `404`/`403`, port conflicts, webhooks, CDN IPs, `SSE`/`WebSocket`, multi-site/ACME certificates, country rules, request logs & webhook alerts, and upgrades (`https://silkgate.io/docs/faq`).
 - [How Browser Checks Work](https://silkgate.io/docs/security-model.md): WASM micro-VM checks, 3-tier TLS/HTTP cookie binding, and `RFC 6479` sliding replay windows (`https://silkgate.io/docs/security-model`).
 - [Architecture & Wire Format](https://silkgate.io/docs/architecture.md): Complete technical specification and cryptographic wire layouts.
 
@@ -34,5 +34,5 @@ Distribution:
 - [路由配置与五套常用模板](https://silkgate.io/zh/docs/configuration.md): 五套常用路由模板、多域名转发示例及 `silkgate.toml` 各字段说明 (`https://silkgate.io/zh/docs/configuration`)。
 - [聊天、搜索和短信接口怎么防刷](https://silkgate.io/zh/docs/api-shield.md): 按会话限流 (`session_rpm`)、自动注入或手动引入 `sdk.js`，以及跨子域名（`www -> api`）接口验签 (`https://silkgate.io/zh/docs/api-shield`)。
 - [搜索收录、IP 归属和网站过载](https://silkgate.io/zh/docs/bots-and-geoip.md): 搜索引擎与 AI 爬虫身份核验、离线 GeoIP 库、国家与地区策略及过载保护 (`https://silkgate.io/zh/docs/bots-and-geoip`)。
-- [部署和使用中的常见问题](https://silkgate.io/zh/docs/faq.md): 后台访问、端口冲突、支付回调与小程序放行、CDN 真实 IP、自动证书、国家规则、日志与升级排查 (`https://silkgate.io/zh/docs/faq`)。
+- [部署和使用中的常见问题](https://silkgate.io/zh/docs/faq.md): 后台访问、端口冲突、支付回调与小程序放行、CDN 真实 IP、自动证书、国家规则、日志与告警通知、升级排查 (`https://silkgate.io/zh/docs/faq`)。
 - [浏览器验证是怎么工作的？](https://silkgate.io/zh/docs/security-model.md): 本地 WASM 校验、TLS/HTTP 特征绑定与滑动防重放窗口原理 (`https://silkgate.io/zh/docs/security-model`)。
