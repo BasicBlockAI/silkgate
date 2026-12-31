@@ -2,6 +2,30 @@
 
 All notable user-observable changes to SilkGate are documented in this file.
 
+## v0.2.1 (2026-12-31)
+
+### Added
+
+- **Persistent `24h` & `7d` Global and Per-Site Traffic Trends (`telemetry.json`)**:
+  - Track lock-free in-memory `24h` (`1,440` × `1m`) and `7d` (`168` × `1h`) passed, challenged, blocked, and origin `5xx` counts globally and per configured domain (`<= 32` sites) with `k = 3` Space-Saving spike target and source attribution, flushed asynchronously to `<data_dir>/telemetry.json` (`0600`) across restarts and upgrades (`0` request-path disk I/O).
+  - Render `1h`, `6h`, `24h`, and `7d` stacked traffic trend charts in **Overview** with domain filtering and one-click bar drill-down into matching retained request logs.
+- **Rotating `.jsonl` / `.gz` Request & Compliance Audit Logger (`[logging]`)**:
+  - Add a 16-shard non-blocking JSONL request logger (`event_log = "off" | "file" | "stdout"`, `SILKGATE_EVENT_LOG`, `SILKGATE_LOG_SCOPE`, `SILKGATE_LOG_DETAIL`) covering reverse-proxy (`HTTP`, `SSE`, `101 WebSocket`) and `ForwardAuth` traffic.
+  - Support selectable record scope (`"security"`, `"blocked"`, or `"all"` full access logs with `exclude_health_checks`, `exclude_static_assets`, and `exclude_paths` filters) and detail tiers (`"minimal"`, `"standard"`, and `"forensic"` with streamed `bytes_out`, `X-Request-Id` propagation, keyed 12-character `session_tag` correlation, and automatic URL query redaction for `token`, `key`, `secret`, `password`, `code`, `jwt`, `sig`, and `auth`).
+  - Provide built-in size-capped rotation (`max_file_size_mb`, `max_files`) with background `.1.gz` … `.N.gz` `flate2` compression as well as external `logrotate` compatibility (`max_file_size_mb = 0` + `SIGHUP` / `systemctl reload silkgate` inode reopen).
+- **Web Console Disk Audit Log Search & Resilient CSV/JSONL Export**:
+  - Browse, filter (by time window, domain, IP, path, outcome, or HTTP status), and inspect forensic request logs across active `.jsonl` and rotated `.gz` backups under **Live Inspector → Disk audit logs**, and configure all `[logging]` options live under **Policy Studio → Advanced settings → Request Audit & Event Logs (JSONL)**.
+  - Stream `CWE-1236`-safe CSV and JSONL exports (`GET /api/logs/export`); if an older rotated `.gz` archive on disk is damaged, SilkGate skips the unreadable archive data, exports readable matching records within the scan limit, and flags the partial scan via `X-Silkgate-Incomplete: true` and a console notice rather than aborting the download.
+
+### Changed
+
+- **Pre-Compressed Embedded Web Console Assets**: Serve pre-compressed `.gz` Admin UI bundles with RFC 9110 §12.5.3 `Accept-Encoding` content negotiation (and automatic identity decompression fallback), keeping the full static `x86_64-unknown-linux-musl` binary at `9.84 MiB` (`< 10 MiB`).
+
+### Security & Compatibility Notes
+
+- **100% Backward-Compatible Configuration & Snapshots**: Existing `v0.1.0` and `v0.2.0` `silkgate.toml` files, pass cookies, and `telemetry.json` snapshots upgrade in place without migration (`event_log` remains `"off"` by default).
+- **Strict Audit Log Access Control & Generation-Pinned Reads**: `GET /api/logs` and `GET /api/logs/export` require full administrator session or `admin.auth_token` privileges (read-only `metrics_token` is rejected with `HTTP 403`), enforce bounded `64 MiB` decompressed scan budgets against gzip bombs, and verify `(dev, ino)` file identity snapshots across concurrent rotations.
+
 ## v0.2.0 (2026-12-30)
 
 ### Added
