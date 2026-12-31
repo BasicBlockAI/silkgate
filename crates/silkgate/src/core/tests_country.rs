@@ -1,12 +1,14 @@
 //! Unit tests for ISO 3166-1 alpha-2 `CountryCode` validation, 3-tier `evaluate_geoip_policy`
 //! precedence, fail-open unknown/pseudo-country handling, and per-country telemetry persistence.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
 use silkgate_proto::GateLevel;
 
 use super::asn::{AsnTrafficOutcome, IpNetworkIdentity};
 use super::country::{
     CountryCode, GeoIpDisposition, GeoIpPolicyInput, ISO_3166_ALPHA2, NonTargetCountryAction,
-    evaluate_geoip_policy,
+    evaluate_geoip_policy, is_private_or_local_ip,
 };
 use super::metrics::GatewayMetrics;
 use super::metrics_persist::PersistedTelemetry;
@@ -88,9 +90,10 @@ fn evaluate_geoip_policy_enforces_three_tier_precedence_and_fails_open_on_unknow
     let unknown_lan = IpNetworkIdentity::from_raw(None, None, None);
     let unknown_cloud = IpNetworkIdentity::from_raw(Some(14_061), Some("DigitalOcean"), Some("ZZ"));
 
-    let eval = |route_level: GateLevel,
-                identity: &IpNetworkIdentity,
-                non_target_action: NonTargetCountryAction| {
+    let eval_with_public_ctx = |route_level: GateLevel,
+                                identity: &IpNetworkIdentity,
+                                non_target_action: NonTargetCountryAction,
+                                unattributed_public_client: bool| {
         evaluate_geoip_policy(GeoIpPolicyInput {
             route_level,
             identity,
@@ -101,7 +104,13 @@ fn evaluate_geoip_policy_enforces_three_tier_precedence_and_fails_open_on_unknow
             non_target_action,
             escalate_countries: &escalate_countries,
             deny_countries: &deny_countries,
+            unattributed_public_client,
         })
+    };
+    let eval = |route_level: GateLevel,
+                identity: &IpNetworkIdentity,
+                non_target_action: NonTargetCountryAction| {
+        eval_with_public_ctx(route_level, identity, non_target_action, false)
     };
 
     // 1. Exempt routes always PassThrough regardless of ASN/country blocks:
@@ -200,7 +209,7 @@ fn evaluate_geoip_policy_enforces_three_tier_precedence_and_fails_open_on_unknow
         );
     }
 
-    // 7. Unknown / private / `"ZZ"` countries fail open safely even under `non_target_action = Deny`:
+    // 7. Unknown / private / `"ZZ"` countries fail open when DB is unloaded or client IP is private/LAN/CGNAT:
     assert_eq!(
         eval(
             GateLevel::Silent,
@@ -217,6 +226,96 @@ fn evaluate_geoip_policy_enforces_three_tier_precedence_and_fails_open_on_unknow
         ),
         GeoIpDisposition::EscalateByAsnOrDatacenter
     );
+}
+
+#[test]
+fn unattributed_public_ips_step_up_only_under_active_regional_whitelist() {
+    let target = [cc("CN"), cc("HK")];
+    let unknown = IpNetworkIdentity::from_raw(None, None, None);
+
+    for action in [
+        NonTargetCountryAction::Escalate,
+        NonTargetCountryAction::Deny,
+    ] {
+        assert_eq!(
+            evaluate_geoip_policy(GeoIpPolicyInput {
+                route_level: GateLevel::Silent,
+                identity: &unknown,
+                escalate_datacenter_asn: true,
+                escalate_asns: &[],
+                deny_asns: &[],
+                target_countries: &target,
+                non_target_action: action,
+                escalate_countries: &[],
+                deny_countries: &[],
+                unattributed_public_client: true,
+            }),
+            GeoIpDisposition::EscalateByCountry {
+                is_non_target: true
+            }
+        );
+        assert_eq!(
+            evaluate_geoip_policy(GeoIpPolicyInput {
+                route_level: GateLevel::Checkbox,
+                identity: &unknown,
+                escalate_datacenter_asn: true,
+                escalate_asns: &[],
+                deny_asns: &[],
+                target_countries: &target,
+                non_target_action: action,
+                escalate_countries: &[],
+                deny_countries: &[],
+                unattributed_public_client: true,
+            }),
+            GeoIpDisposition::PassThrough
+        );
+    }
+
+    // Blacklist-only mode (`non_target_action = None`) still fails open on unmapped public IPs:
+    assert_eq!(
+        evaluate_geoip_policy(GeoIpPolicyInput {
+            route_level: GateLevel::Silent,
+            identity: &unknown,
+            escalate_datacenter_asn: true,
+            escalate_asns: &[],
+            deny_asns: &[],
+            target_countries: &target,
+            non_target_action: NonTargetCountryAction::None,
+            escalate_countries: &[cc("SG")],
+            deny_countries: &[cc("DE")],
+            unattributed_public_client: true,
+        }),
+        GeoIpDisposition::PassThrough
+    );
+
+    for local_ip in [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V4(Ipv4Addr::new(10, 0, 1, 2)),
+        IpAddr::V4(Ipv4Addr::new(172, 17, 0, 3)),
+        IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)),
+        IpAddr::V4(Ipv4Addr::new(100, 64, 12, 34)),
+        IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1)),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1)),
+        IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1)),
+        IpAddr::V6(Ipv4Addr::new(192, 168, 0, 1).to_ipv6_mapped()),
+    ] {
+        assert!(
+            is_private_or_local_ip(local_ip),
+            "expected {local_ip} to be classified as private/local"
+        );
+    }
+    for public_ip in [
+        IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)),
+        IpAddr::V4(Ipv4Addr::new(100, 128, 1, 1)),
+        IpAddr::V4(Ipv4Addr::new(45, 1, 1, 1)),
+        IpAddr::V6(Ipv6Addr::new(0x2409, 0x8a00, 0x1001, 1, 0, 0, 0, 1)),
+    ] {
+        assert!(
+            !is_private_or_local_ip(public_ip),
+            "expected {public_ip} to be classified as public routable"
+        );
+    }
 }
 
 #[test]

@@ -41,6 +41,35 @@ const ACCEPT_ENC: &str = "gzip, deflate, br, zstd";
 const ADMIN_TOKEN: &str = "sg_country_e2e_admin_token_2026";
 const BYPASS_TOKEN: &str = "sg_byp_country_e2e_trusted_monitor_2026";
 
+async fn fetch_html_boot(
+    client: &Client<HttpConnector, Full<Bytes>>,
+    proxy_addr: std::net::SocketAddr,
+    xff: &str,
+) -> Result<common::mmdb_country::BootPayload, Box<dyn Error + Send + Sync>> {
+    let res = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/articles/hello"))
+                .header(header::ACCEPT, "text/html")
+                .header(header::ACCEPT_ENCODING, ACCEPT_ENC)
+                .header(header::USER_AGENT, USER_AGENT)
+                .header("x-forwarded-for", xff)
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = String::from_utf8(res.into_body().collect().await?.to_bytes().to_vec())?;
+    parse_boot(&body)
+}
+
+async fn fetch_html_boot_level(
+    client: &Client<HttpConnector, Full<Bytes>>,
+    proxy_addr: std::net::SocketAddr,
+    xff: &str,
+) -> Result<u8, Box<dyn Error + Send + Sync>> {
+    Ok(fetch_html_boot(client, proxy_addr, xff).await?.level)
+}
+
 #[tokio::test]
 async fn regional_step_up_preserves_target_silent_pass_seo_crawlers_and_roaming_session_id()
 -> TestResult {
@@ -336,24 +365,21 @@ level = \"silent\"
         b"ORIGIN_OK:/articles/hello"
     );
 
-    // 5. Unmapped IP (`198.51.100.77`) and `"ZZ"` pseudo-country IP (`45.1.1.1`) fail open to `Silent` (level 1):
-    for fail_open_ip in ["198.51.100.77", "45.1.1.1"] {
-        let res = client
-            .request(
-                Request::builder()
-                    .uri(format!("http://{proxy_addr}/articles/hello"))
-                    .header(header::ACCEPT, "text/html")
-                    .header(header::USER_AGENT, USER_AGENT)
-                    .header("x-forwarded-for", fail_open_ip)
-                    .body(Full::new(Bytes::new()))?,
-            )
-            .await?;
-        let boot = parse_boot(&String::from_utf8(
-            res.into_body().collect().await?.to_bytes().to_vec(),
-        )?)?;
+    // 5. Private LAN / CGNAT IPs (`192.168.10.25`, `100.64.20.30`) fail open to `Silent` (level 1),
+    //    while unmapped public IPs (`198.51.100.77`) and `"ZZ"` pseudo-country public IPs (`45.1.1.1`)
+    //    step up gently to `Checkbox` (level 2, never `403`) under an active `target_countries` whitelist:
+    for private_ip in ["192.168.10.25", "100.64.20.30"] {
         assert_eq!(
-            boot.level, 1,
-            "unmapped or ZZ IP `{fail_open_ip}` must fail open to Silent"
+            fetch_html_boot_level(&client, proxy_addr, private_ip).await?,
+            1,
+            "private or CGNAT IP `{private_ip}` must fail open to Silent"
+        );
+    }
+    for unmapped_public_ip in ["198.51.100.77", "45.1.1.1"] {
+        assert_eq!(
+            fetch_html_boot_level(&client, proxy_addr, unmapped_public_ip).await?,
+            2,
+            "unattributed public IP `{unmapped_public_ip}` must step up to Checkbox under target_countries whitelist"
         );
     }
 
@@ -377,46 +403,10 @@ level = \"silent\"
         assert_eq!(add_res.status(), StatusCode::OK);
     }
 
-    let sg_silent_page = client
-        .request(
-            Request::builder()
-                .uri(format!("http://{proxy_addr}/articles/hello"))
-                .header(header::ACCEPT, "text/html")
-                .header(header::ACCEPT_ENCODING, ACCEPT_ENC)
-                .header(header::USER_AGENT, USER_AGENT)
-                .header("x-forwarded-for", "101.32.10.20")
-                .body(Full::new(Bytes::new()))?,
-        )
-        .await?;
-    let sg_inflight_silent_boot = parse_boot(&String::from_utf8(
-        sg_silent_page
-            .into_body()
-            .collect()
-            .await?
-            .to_bytes()
-            .to_vec(),
-    )?)?;
+    let sg_inflight_silent_boot = fetch_html_boot(&client, proxy_addr, "101.32.10.20").await?;
     assert_eq!(sg_inflight_silent_boot.level, 1);
 
-    let de_silent_page = client
-        .request(
-            Request::builder()
-                .uri(format!("http://{proxy_addr}/articles/hello"))
-                .header(header::ACCEPT, "text/html")
-                .header(header::ACCEPT_ENCODING, ACCEPT_ENC)
-                .header(header::USER_AGENT, USER_AGENT)
-                .header("x-forwarded-for", "5.9.10.11")
-                .body(Full::new(Bytes::new()))?,
-        )
-        .await?;
-    let de_inflight_boot = parse_boot(&String::from_utf8(
-        de_silent_page
-            .into_body()
-            .collect()
-            .await?
-            .to_bytes()
-            .to_vec(),
-    )?)?;
+    let de_inflight_boot = fetch_html_boot(&client, proxy_addr, "5.9.10.11").await?;
 
     // Hot-reload to `target_countries = ["CN"]`, `non_target_action = "deny"`, `escalate_countries = ["SG"]`, `deny_countries = ["DE"]`:
     let put_strict = client
@@ -555,6 +545,15 @@ level = \"silent\"
             )
             .await?;
         assert_eq!(fa_res.status(), StatusCode::FORBIDDEN);
+    }
+
+    // Even under `non_target_action = "deny"`, unattributed public IPs (`198.51.100.77`, `45.1.1.1`)
+    // degrade safely to Level 2 Checkbox (`200 OK` challenge HTML) rather than issuing a false-positive `403`:
+    for unmapped_public_ip in ["198.51.100.77", "45.1.1.1"] {
+        assert_eq!(
+            fetch_html_boot_level(&client, proxy_addr, unmapped_public_ip).await?,
+            2
+        );
     }
 
     // 6d. Exemptions (`level = "exempt"`, ACME HTTP-01, `X-Silkgate-Bypass`, `allow_ips`, Web Admin) always win,

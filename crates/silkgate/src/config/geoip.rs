@@ -1,12 +1,15 @@
 //! Offline ASN / `GeoIP` database paths, cloud-datacenter escalation, and ISO country policy (`[geoip]`).
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use silkgate_proto::GateLevel;
 
 use crate::core::asn::IpNetworkIdentity;
-use crate::core::country::{CountryCode, GeoIpPolicyInput, NonTargetCountryAction};
+use crate::core::country::{
+    CountryCode, GeoIpPolicyInput, NonTargetCountryAction, is_private_or_local_ip,
+};
 
 /// Offline ASN & country MMDB settings, cloud-datacenter escalation, and country policy (`[geoip]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +103,31 @@ impl GeoIpConfig {
         route_level: GateLevel,
         identity: &'a IpNetworkIdentity,
     ) -> GeoIpPolicyInput<'a> {
+        self.policy_input_with_context(route_level, identity, false)
+    }
+
+    /// Builds a zero-allocation borrowed [`GeoIpPolicyInput`] carrying client-IP and `.mmdb` readiness context.
+    #[must_use]
+    #[inline]
+    pub fn policy_input_for_client<'a>(
+        &'a self,
+        route_level: GateLevel,
+        identity: &'a IpNetworkIdentity,
+        client_ip: IpAddr,
+        country_db_loaded: bool,
+    ) -> GeoIpPolicyInput<'a> {
+        let unattributed_public_client = country_db_loaded && !is_private_or_local_ip(client_ip);
+        self.policy_input_with_context(route_level, identity, unattributed_public_client)
+    }
+
+    #[must_use]
+    #[inline]
+    fn policy_input_with_context<'a>(
+        &'a self,
+        route_level: GateLevel,
+        identity: &'a IpNetworkIdentity,
+        unattributed_public_client: bool,
+    ) -> GeoIpPolicyInput<'a> {
         GeoIpPolicyInput {
             route_level,
             identity,
@@ -110,6 +138,7 @@ impl GeoIpConfig {
             non_target_action: self.non_target_action,
             escalate_countries: &self.escalate_countries,
             deny_countries: &self.deny_countries,
+            unattributed_public_client,
         }
     }
 }

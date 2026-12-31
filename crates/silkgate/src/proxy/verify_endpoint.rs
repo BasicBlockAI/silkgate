@@ -13,13 +13,13 @@ use silkgate_proto::wire::SEALED_TELEMETRY_LEN;
 use super::challenge_i18n::negotiate_visitor_locale;
 use super::challenge_page::{build_challenge_boot_json, hex_nibble};
 use super::event_log::VerifyStreamEvent;
-use super::gate_stages::select_best_pass_cookie_verdict_from_headers;
 use super::handlers::{
     IngressTrace, PassCookieAttachContext, ProxyRuntime, RequestSecurityContext,
     attach_pass_cookie, header_str, json_response, resolve_effective_request_host, unix_now_ms,
     unix_now_secs,
 };
 use super::reverse_proxy::ProxyBody;
+use super::sdk_endpoints::select_best_pass_cookie_verdict_from_headers;
 use crate::config::{EventLogMode, SilkGateConfig};
 use crate::core::challenge::{
     ChallengeForensicDetail, ChallengeOutcome, ChallengeRejectReason, ChallengeSubmission,
@@ -84,12 +84,14 @@ pub(super) async fn handle_verify_post(
         runtime
             .geoip
             .lookup(security.client_ip, &config.geoip, trace.started_unix);
+    let (_, country_db_loaded) = runtime.geoip.status();
     let geoip_disposition = if enforcing_geoip {
-        evaluate_geoip_policy(
-            config
-                .geoip
-                .policy_input(GateLevel::Silent, &network_identity),
-        )
+        evaluate_geoip_policy(config.geoip.policy_input_for_client(
+            GateLevel::Silent,
+            &network_identity,
+            security.client_ip,
+            country_db_loaded,
+        ))
     } else {
         crate::core::country::GeoIpDisposition::PassThrough
     };
@@ -458,6 +460,7 @@ fn extract_existing_pass_session(
         | CookieVerdict::SpaExpiredGrace {
             session_id,
             assurance,
+            ..
         } => Some((session_id, assurance)),
         CookieVerdict::Invalid(_) => None,
     }

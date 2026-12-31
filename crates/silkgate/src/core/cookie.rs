@@ -129,6 +129,8 @@ pub enum CookieVerdict {
         session_id: u64,
         /// Highest visitor challenge tier satisfied by this session (`Silent` or `Checkbox`).
         assurance: GateLevel,
+        /// Absolute Unix timestamp (seconds) at which the post-expiry SPA grace window ends.
+        hard_expires_at_unix: u64,
     },
     /// Cookie is missing, tampered, exported to another TLS stack, or expired.
     Invalid(CookieRejectReason),
@@ -425,6 +427,7 @@ pub fn verify_pass_cookie(
     CookieVerdict::SpaExpiredGrace {
         session_id,
         assurance,
+        hard_expires_at_unix: hard_expiry,
     }
 }
 

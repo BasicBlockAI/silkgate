@@ -159,7 +159,7 @@ pub fn mint_api_sig_ticket(master: &MasterSecret, input: MintApiTicketInput) -> 
         }
     }
 
-    let effective_ttl = input.ttl_secs.clamp(60, API_TICKET_MAX_TTL_SECS);
+    let effective_ttl = input.ttl_secs.clamp(1, API_TICKET_MAX_TTL_SECS);
     let epoch_hour = input.now_unix / 3_600;
     let epoch_lsb = u8::try_from(epoch_hour & 0xFF).unwrap_or(0);
     let ticket_key = master.with_hourly_epoch(epoch_hour, |hourly| {
@@ -205,6 +205,20 @@ pub fn mint_api_sig_ticket(master: &MasterSecret, input: MintApiTicketInput) -> 
     URL_SAFE_NO_PAD.encode(wire)
 }
 
+/// Deferred verified-ticket cache entry committed only after trailing `X-Silkgate-Sig` verification succeeds.
+#[derive(Debug, Clone, Copy)]
+pub struct PendingTicketCacheInsert {
+    key: VerifiedTicketKey,
+    decoded: (u32, u64),
+}
+
+impl PendingTicketCacheInsert {
+    /// Inserts this authenticated ticket into `cache` at `now_unix`.
+    pub fn commit(self, cache: &VerifiedCookieCache, now_unix: u64) {
+        cache.insert_verified_ticket(self.key, self.decoded, now_unix);
+    }
+}
+
 /// Verifies a 60-character cross-subdomain API ticket and returns `(session_id, assurance)`.
 #[must_use]
 pub fn verify_api_sig_ticket(
@@ -212,6 +226,22 @@ pub fn verify_api_sig_ticket(
     input: VerifyApiTicketInput<'_>,
     ticket_cache: Option<&VerifiedCookieCache>,
 ) -> Option<(u64, GateLevel)> {
+    let (session_id, assurance, pending) =
+        verify_api_sig_ticket_staged(master, input, ticket_cache)?;
+    if let (Some(cache), Some(entry)) = (ticket_cache, pending) {
+        entry.commit(cache, input.now_unix);
+    }
+    Some((session_id, assurance))
+}
+
+/// Verifies a 60-character cross-subdomain API ticket without inserting cache misses until the caller
+/// confirms the accompanying request signature succeeded.
+#[must_use]
+pub fn verify_api_sig_ticket_staged(
+    master: &MasterSecret,
+    input: VerifyApiTicketInput<'_>,
+    ticket_cache: Option<&VerifiedCookieCache>,
+) -> Option<(u64, GateLevel, Option<PendingTicketCacheInsert>)> {
     if input.encoded_ticket.len() != PASS_COOKIE_B64_LEN {
         return None;
     }
@@ -229,7 +259,7 @@ pub fn verify_api_sig_ticket(
     let mut payload = *ciphertext;
 
     let issued_hour = resolve_ticket_epoch_hour(input.now_unix, epoch_lsb)?;
-    let (expires_at_unix, session_id, pending_cache_key) = if let Some(cache) = ticket_cache {
+    let (expires_at_unix, session_id, pending_cache) = if let Some(cache) = ticket_cache {
         let base_tag = master.with_hourly_epoch(issued_hour, |hourly| hourly.master_cache_tag);
         let cache_key = VerifiedTicketKey {
             master_tag: base_tag ^ input.scope_hash.cache_mix_tag(),
@@ -252,7 +282,14 @@ pub fn verify_api_sig_ticket(
                 },
                 &mut payload,
             )?;
-            (decrypted_exp, decrypted_sid, Some((cache, cache_key)))
+            (
+                decrypted_exp,
+                decrypted_sid,
+                Some(PendingTicketCacheInsert {
+                    key: cache_key,
+                    decoded: (decrypted_exp, decrypted_sid),
+                }),
+            )
         }
     } else {
         let (decrypted_exp, decrypted_sid) = decrypt_ticket_payload(
@@ -273,9 +310,6 @@ pub fn verify_api_sig_ticket(
     if input.now_unix > u64::from(expires_at_unix) {
         return None;
     }
-    if let Some((cache, cache_key)) = pending_cache_key {
-        cache.insert_verified_ticket(cache_key, (expires_at_unix, session_id), input.now_unix);
-    }
 
     let assurance = if salt
         .first()
@@ -285,7 +319,7 @@ pub fn verify_api_sig_ticket(
     } else {
         GateLevel::Silent
     };
-    Some((session_id, assurance))
+    Some((session_id, assurance, pending_cache))
 }
 
 fn derive_api_ticket_key(

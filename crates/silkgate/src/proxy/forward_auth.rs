@@ -156,8 +156,14 @@ fn handle_challenge_get(
     let network_identity = runtime
         .geoip
         .lookup(security.client_ip, &config.geoip, now_unix);
+    let (_, country_db_loaded) = runtime.geoip.status();
     let geoip_disposition = if enforcing_geoip {
-        evaluate_geoip_policy(config.geoip.policy_input(base_level, &network_identity))
+        evaluate_geoip_policy(config.geoip.policy_input_for_client(
+            base_level,
+            &network_identity,
+            security.client_ip,
+            country_db_loaded,
+        ))
     } else {
         crate::core::country::GeoIpDisposition::PassThrough
     };

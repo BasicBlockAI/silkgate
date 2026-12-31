@@ -1,10 +1,12 @@
 //! Bounded verified-cookie ticket cache (`~100 ns` repeat hits) and RFC 6265 `cookie_domain` validation.
 
+use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, VecDeque};
+use std::hash::BuildHasher;
 use std::net::IpAddr;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{PoisonError, RwLock};
 
-use dashmap::DashMap;
 use silkgate_proto::wire::PASS_COOKIE_RAW_LEN;
 
 use super::cookie::ProtocolProfileHash;
@@ -12,21 +14,39 @@ use super::cookie::ProtocolProfileHash;
 /// Maximum already-authenticated `(cookie_wire, proto_hash)` tickets cached for `~100 ns` repeat hits.
 pub const MAX_VERIFIED_COOKIE_TICKETS: usize = 16_384;
 
-/// Fixed `DashMap` shard count preventing `1,024`-shard explosion on high-core-count servers.
+/// Fixed shard count (`64`, power of two) preventing lock contention on high-core-count servers.
 const TICKET_CACHE_SHARDS: usize = 64;
 
+/// Exact per-shard capacity (`64 * 256 == 16,384`) enforced with `O(1)` FIFO/expiry eviction.
+const TICKET_SHARD_CAPACITY: usize = MAX_VERIFIED_COOKIE_TICKETS / TICKET_CACHE_SHARDS;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct VerifiedTicketKey {
-    pub(super) master_tag: u64,
-    pub(super) wire: [u8; PASS_COOKIE_RAW_LEN],
-    pub(super) proto_hash: ProtocolProfileHash,
+pub(crate) struct VerifiedTicketKey {
+    pub(crate) master_tag: u64,
+    pub(crate) wire: [u8; PASS_COOKIE_RAW_LEN],
+    pub(crate) proto_hash: ProtocolProfileHash,
+}
+
+#[derive(Debug)]
+struct TicketCacheShard {
+    entries: HashMap<VerifiedTicketKey, (u32, u64)>,
+    fifo: VecDeque<VerifiedTicketKey>,
+}
+
+impl TicketCacheShard {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            fifo: VecDeque::new(),
+        }
+    }
 }
 
 /// Bounded sharded concurrent cache of already-authenticated `(cookie_wire, proto_hash)` tickets (`~100 ns` repeat hits).
 #[derive(Debug)]
 pub struct VerifiedCookieCache {
-    verified_tickets: DashMap<VerifiedTicketKey, (u32, u64)>,
-    approx_tickets: AtomicUsize,
+    shards: Box<[RwLock<TicketCacheShard>; TICKET_CACHE_SHARDS]>,
+    hash_builder: RandomState,
 }
 
 impl Default for VerifiedCookieCache {
@@ -36,29 +56,52 @@ impl Default for VerifiedCookieCache {
 }
 
 impl VerifiedCookieCache {
-    /// Creates an empty bounded verified-cookie cache (`16,384` capacity, `64` shards).
+    /// Creates an empty bounded verified-cookie cache (`16,384` hard capacity, `64` shards).
     #[must_use]
     pub fn new() -> Self {
+        let shards = std::array::from_fn(|_| RwLock::new(TicketCacheShard::new()));
         Self {
-            verified_tickets: DashMap::with_shard_amount(TICKET_CACHE_SHARDS),
-            approx_tickets: AtomicUsize::new(0),
+            shards: Box::new(shards),
+            hash_builder: RandomState::new(),
         }
     }
 
-    /// Returns the exact number of currently cached verified tickets.
+    /// Returns the exact number of currently cached verified tickets (`<= 16,384`).
     #[must_use]
     pub fn len(&self) -> usize {
-        self.verified_tickets.len()
+        self.shards
+            .iter()
+            .map(|lock| {
+                lock.read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .entries
+                    .len()
+            })
+            .sum()
     }
 
     /// Returns `true` when no verified tickets are currently cached.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.verified_tickets.is_empty()
+        self.shards.iter().all(|lock| {
+            lock.read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entries
+                .is_empty()
+        })
+    }
+
+    fn shard_for_key(&self, key: &VerifiedTicketKey) -> Option<&RwLock<TicketCacheShard>> {
+        let hash = self.hash_builder.hash_one(key);
+        let shard_idx = usize::try_from(hash & u64::try_from(TICKET_CACHE_SHARDS - 1).unwrap_or(0))
+            .unwrap_or(0);
+        self.shards.get(shard_idx)
     }
 
     pub(super) fn lookup_verified_ticket(&self, key: &VerifiedTicketKey) -> Option<(u32, u64)> {
-        self.verified_tickets.get(key).map(|entry| *entry.value())
+        let shard_lock = self.shard_for_key(key)?;
+        let shard = shard_lock.read().unwrap_or_else(PoisonError::into_inner);
+        shard.entries.get(key).copied()
     }
 
     pub(super) fn insert_verified_ticket(
@@ -67,29 +110,38 @@ impl VerifiedCookieCache {
         decoded: (u32, u64),
         now_unix: u64,
     ) {
-        if self.approx_tickets.load(Ordering::Relaxed) >= MAX_VERIFIED_COOKIE_TICKETS {
-            self.verified_tickets.retain(|_, &mut (expires_at, _)| {
-                u64::from(expires_at).saturating_add(3_600) >= now_unix
+        let Some(shard_lock) = self.shard_for_key(&key) else {
+            return;
+        };
+        let mut shard = shard_lock.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = shard.entries.get_mut(&key) {
+            *existing = decoded;
+            return;
+        }
+        // Opportunistically drain at most two expired head items in O(1) before inserting:
+        for _ in 0..2 {
+            let front_expired = shard.fifo.front().is_some_and(|front_key| {
+                shard.entries.get(front_key).is_none_or(|&(expires_at, _)| {
+                    u64::from(expires_at).saturating_add(3_600) < now_unix
+                })
             });
-            let remaining = self.verified_tickets.len();
-            self.approx_tickets.store(remaining, Ordering::Relaxed);
-            if !self.verified_tickets.contains_key(&key) && remaining >= MAX_VERIFIED_COOKIE_TICKETS
-            {
-                let victim = self
-                    .verified_tickets
-                    .iter()
-                    .next()
-                    .map(|entry| *entry.key());
-                if let Some(victim_key) = victim
-                    && self.verified_tickets.remove(&victim_key).is_some()
-                {
-                    self.approx_tickets.fetch_sub(1, Ordering::Relaxed);
-                }
+            if !front_expired {
+                break;
+            }
+            if let Some(expired_key) = shard.fifo.pop_front() {
+                let _ = shard.entries.remove(&expired_key);
             }
         }
-        if self.verified_tickets.insert(key, decoded).is_none() {
-            self.approx_tickets.fetch_add(1, Ordering::Relaxed);
+        // Strict O(1) FIFO eviction guaranteeing `shard.entries.len() < TICKET_SHARD_CAPACITY` (`<= 16,384` total):
+        while shard.entries.len() >= TICKET_SHARD_CAPACITY {
+            let Some(oldest_key) = shard.fifo.pop_front() else {
+                shard.entries.clear();
+                break;
+            };
+            let _ = shard.entries.remove(&oldest_key);
         }
+        shard.entries.insert(key, decoded);
+        shard.fifo.push_back(key);
     }
 }
 

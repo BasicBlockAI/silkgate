@@ -4,23 +4,35 @@ use bytes::Bytes;
 use http::{HeaderMap, Response, StatusCode, header};
 
 use super::gate_eval::GateEvalInput;
-use super::gate_stages::select_best_pass_cookie_verdict_from_headers;
 use super::handlers::{
-    ProxyRuntime, RequestSecurityContext, api_verification_required_response, header_str,
-    json_response, unix_now_secs,
+    MAX_SAME_NAME_COOKIE_CANDIDATES, ProxyRuntime, RequestSecurityContext,
+    api_verification_required_response, extract_named_cookies, header_str, json_response,
+    unix_now_secs,
 };
 use super::reverse_proxy::{ProxyBody, full_body};
 use crate::config::SilkGateConfig;
-use crate::core::api_shield::{ApiSigRejectReason, DynamicApiShield, VerifyApiSigInput};
-use crate::core::api_ticket::{
-    API_TICKET_MAX_TTL_SECS, ApiTrustScopeHash, MintApiTicketInput, VerifyApiTicketInput,
-    mint_api_sig_ticket, split_compound_api_sig_header, verify_api_sig_ticket,
+use crate::core::api_shield::{
+    ApiSigRejectReason, DynamicApiShield, SessionRateVerdict, VerifyApiSigInput,
 };
-use crate::core::cookie::{CookieVerdict, ProtocolProfileHash};
+use crate::core::api_ticket::{
+    API_TICKET_MAX_TTL_SECS, ApiTrustScopeHash, MintApiTicketInput, PendingTicketCacheInsert,
+    VerifyApiTicketInput, mint_api_sig_ticket, split_compound_api_sig_header,
+    verify_api_sig_ticket_staged,
+};
+use crate::core::cookie::{
+    CookieRejectReason, CookieVerdict, CookieVerifyParams, ProtocolProfileHash, verify_pass_cookie,
+};
 use silkgate_proto::GateLevel;
 
 /// Opt-in per-request `X-Silkgate-Sig` dynamic API signing SDK (`web/challenge/sdk.js`).
 const EMBEDDED_DYNAMIC_API_SDK_JS: &str = include_str!("../../../../web/challenge/sdk.js");
+
+/// Reserved `SessionRouteRateLimiter` route bucket for `GET /__silkgate/sdk-init` ticket minting.
+const SDK_INIT_ROUTE_SENTINEL: u16 = u16::MAX;
+
+/// Generous per-session `sdk-init` rate limit (`60/min`) accommodating multi-tab bursts while
+/// preventing single-session ticket-minting floods.
+const SDK_INIT_SESSION_RPM: u32 = 60;
 
 /// Serves `/__silkgate/sdk.js`, prepending `self.__sgDomains=[...];` when `normalized_host` belongs
 /// to an active cross-subdomain signing trust scope so first-render async `fetch` calls incur zero race delay.
@@ -101,8 +113,7 @@ pub(super) fn handle_sdk_init_get(
         } => {
             let remaining = u64::from(expires_at_unix)
                 .saturating_sub(now_unix)
-                .max(60)
-                .min(u64::from(API_TICKET_MAX_TTL_SECS));
+                .clamp(1, u64::from(API_TICKET_MAX_TTL_SECS));
             (
                 session_id,
                 assurance,
@@ -112,18 +123,39 @@ pub(super) fn handle_sdk_init_get(
         CookieVerdict::SpaExpiredGrace {
             session_id,
             assurance,
-        } => (
-            session_id,
-            assurance,
-            config
-                .security
-                .spa_grace_secs
-                .clamp(60, API_TICKET_MAX_TTL_SECS),
-        ),
+            hard_expires_at_unix,
+        } => {
+            let remaining = hard_expires_at_unix
+                .saturating_sub(now_unix)
+                .min(u64::from(API_TICKET_MAX_TTL_SECS));
+            if remaining == 0 {
+                return api_verification_required_response(false);
+            }
+            (
+                session_id,
+                assurance,
+                u32::try_from(remaining).unwrap_or(API_TICKET_MAX_TTL_SECS),
+            )
+        }
         CookieVerdict::Invalid(_) => {
             return api_verification_required_response(false);
         }
     };
+    if let SessionRateVerdict::RateLimited { retry_after_secs } =
+        runtime.session_limiter.check_and_increment(
+            session_id,
+            SDK_INIT_ROUTE_SENTINEL,
+            SDK_INIT_SESSION_RPM,
+            now_unix,
+        )
+    {
+        let body = format!(r#"{{"error":"rate_limited","retry_after_secs":{retry_after_secs}}}"#);
+        let mut resp = json_response(StatusCode::TOO_MANY_REQUESTS, &body);
+        if let Ok(val) = http::HeaderValue::from_str(&retry_after_secs.to_string()) {
+            resp.headers_mut().insert(header::RETRY_AFTER, val);
+        }
+        return resp;
+    }
     let mut material = DynamicApiShield::mint_sdk_init_material(
         &runtime.master_secret,
         session_id,
@@ -157,13 +189,19 @@ pub(super) fn has_compound_api_sig_ticket(headers: &HeaderMap) -> bool {
         .is_some_and(|(ticket_opt, _)| ticket_opt.is_some())
 }
 
-/// Authenticates a cross-subdomain `<60-char-ticket>.<64-hex>` header.
+/// Authenticates a cross-subdomain `<60-char-ticket>.<64-hex>` header without committing cache misses
+/// until the trailing request signature succeeds.
 pub(super) fn try_authenticate_cross_domain_api_ticket(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
     input: &GateEvalInput<'_>,
     now_unix: u64,
-) -> Option<(u64, GateLevel, ProtocolProfileHash)> {
+) -> Option<(
+    u64,
+    GateLevel,
+    ProtocolProfileHash,
+    Option<PendingTicketCacheInsert>,
+)> {
     if input.is_navigation {
         return None;
     }
@@ -174,7 +212,7 @@ pub(super) fn try_authenticate_cross_domain_api_ticket(
     let domains = config.signing_domains_for_host(input.request_host);
     let scope_hash = ApiTrustScopeHash::from_canonical_domains(&domains)?;
 
-    if let Some((sid, assurance)) = verify_api_sig_ticket(
+    if let Some((sid, assurance, pending)) = verify_api_sig_ticket_staged(
         &runtime.master_secret,
         VerifyApiTicketInput {
             encoded_ticket,
@@ -184,11 +222,11 @@ pub(super) fn try_authenticate_cross_domain_api_ticket(
         },
         Some(&runtime.cookie_cache),
     ) {
-        return Some((sid, assurance, input.proto_hash));
+        return Some((sid, assurance, input.proto_hash, pending));
     }
 
     let tier3_hash = input.tier3_fallback_hash?;
-    verify_api_sig_ticket(
+    verify_api_sig_ticket_staged(
         &runtime.master_secret,
         VerifyApiTicketInput {
             encoded_ticket,
@@ -198,12 +236,13 @@ pub(super) fn try_authenticate_cross_domain_api_ticket(
         },
         Some(&runtime.cookie_cache),
     )
-    .map(|(sid, assurance)| (sid, assurance, tier3_hash))
+    .map(|(sid, assurance, pending)| (sid, assurance, tier3_hash, pending))
 }
 
 /// Verifies `X-Silkgate-Sig` against the active protocol hash (with Tier-3 CDN fallback when allowed).
 pub(super) fn verify_dynamic_sig_with_fallback(
     runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
     input: &GateEvalInput<'_>,
     session_id: u64,
     ticket_proto_override: Option<ProtocolProfileHash>,
@@ -224,6 +263,9 @@ pub(super) fn verify_dynamic_sig_with_fallback(
     });
     if sig_result == Err(ApiSigRejectReason::CryptoOrTargetMismatch)
         && ticket_proto_override.is_none()
+        && !config
+            .signing_domains_for_host(input.request_host)
+            .is_empty()
         && let Some(tier3_hash) = input.tier3_fallback_hash
     {
         return runtime.api_shield.verify_request(VerifyApiSigInput {
@@ -239,4 +281,58 @@ pub(super) fn verify_dynamic_sig_with_fallback(
         });
     }
     sig_result
+}
+
+/// Evaluates up to [`MAX_SAME_NAME_COOKIE_CANDIDATES`] pass cookies from `headers`, preferring
+/// valid `Checkbox` assurance over `Silent` and `Valid` over `SpaExpiredGrace`.
+pub(super) fn select_best_pass_cookie_verdict_from_headers(
+    runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
+    headers: &HeaderMap,
+    proto_hash: ProtocolProfileHash,
+    now_unix: u64,
+) -> CookieVerdict {
+    let params = CookieVerifyParams {
+        now_unix,
+        ttl_secs: config.security.cookie_ttl_secs,
+        spa_grace_secs: config.security.spa_grace_secs,
+        proto_hash,
+    };
+    let mut best_valid: Option<CookieVerdict> = None;
+    let mut best_fallback = CookieVerdict::Invalid(CookieRejectReason::Missing);
+
+    for raw_cookie in extract_named_cookies(headers, &config.security.cookie_name)
+        .take(MAX_SAME_NAME_COOKIE_CANDIDATES)
+    {
+        let verdict = verify_pass_cookie(
+            &runtime.master_secret,
+            raw_cookie,
+            params,
+            Some(&runtime.cookie_cache),
+        );
+        match verdict {
+            CookieVerdict::Valid { assurance, .. } => {
+                if assurance == GateLevel::Checkbox {
+                    return verdict;
+                }
+                if best_valid.is_none() {
+                    best_valid = Some(verdict);
+                }
+            }
+            CookieVerdict::SpaExpiredGrace { .. } => {
+                best_fallback = verdict;
+            }
+            CookieVerdict::Invalid(reason) => {
+                if matches!(
+                    best_fallback,
+                    CookieVerdict::Invalid(CookieRejectReason::Missing)
+                ) || reason == CookieRejectReason::ProtocolOrCryptoMismatch
+                {
+                    best_fallback = CookieVerdict::Invalid(reason);
+                }
+            }
+        }
+    }
+
+    best_valid.unwrap_or(best_fallback)
 }

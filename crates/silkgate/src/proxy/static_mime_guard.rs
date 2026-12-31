@@ -89,11 +89,13 @@ pub(super) fn evaluate_unverified_static_mime_leak(
     let network_identity = runtime
         .geoip
         .lookup(guard.client_ip, &config.geoip, now_unix);
-    let geoip_disposition = evaluate_geoip_policy(
-        config
-            .geoip
-            .policy_input(GateLevel::Silent, &network_identity),
-    );
+    let (_, country_db_loaded) = runtime.geoip.status();
+    let geoip_disposition = evaluate_geoip_policy(config.geoip.policy_input_for_client(
+        GateLevel::Silent,
+        &network_identity,
+        guard.client_ip,
+        country_db_loaded,
+    ));
     let min_assurance = if geoip_disposition.requires_country_checkbox() {
         GateLevel::Checkbox
     } else {

@@ -156,9 +156,14 @@ async fn evaluate_gate_policy_inner(
     let network_identity = runtime
         .geoip
         .lookup(input.client_ip, &config.geoip, now_unix);
+    let (_, country_db_loaded) = runtime.geoip.status();
     let route_level = matched_route.level;
-    let geoip_disposition =
-        evaluate_geoip_policy(config.geoip.policy_input(route_level, &network_identity));
+    let geoip_disposition = evaluate_geoip_policy(config.geoip.policy_input_for_client(
+        route_level,
+        &network_identity,
+        input.client_ip,
+        country_db_loaded,
+    ));
     if let Some((category, reason)) = geoip_disposition.deny_category_and_reason() {
         record_denied_geoip_intercept(
             runtime,

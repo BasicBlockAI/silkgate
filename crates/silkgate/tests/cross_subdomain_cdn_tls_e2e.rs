@@ -256,7 +256,164 @@ async fn tier3_cdn_frontend_to_tier2_direct_tls_api_subdomain_succeeds_for_brows
         .await?;
     assert_eq!(scraper_res.status(), StatusCode::FORBIDDEN);
 
+    // 3-4. Cross-vhost Tier-3 isolation, post-signature ticket caching, grace TTL cap, and `sdk-init` rate limit:
+    assert_tier3_vhost_isolation_and_ticket_hardening(
+        &client,
+        proxy_addr,
+        &runtime,
+        &cookie_header,
+        tier3_fp.proto_hash,
+    )
+    .await?;
+
     let _ = shutdown_tx.send(true);
+    Ok(())
+}
+
+async fn assert_tier3_vhost_isolation_and_ticket_hardening(
+    client: &Client<HttpConnector, Full<Bytes>>,
+    proxy_addr: SocketAddr,
+    runtime: &ProxyRuntime,
+    cookie_header: &str,
+    tier3_proto_hash: silkgate::core::cookie::ProtocolProfileHash,
+) -> TestResult {
+    let unrelated_host_res = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/dashboard"))
+                .header(header::HOST, "unrelated.org")
+                .header(header::ACCEPT, "text/html")
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .header("x-forwarded-for", "198.51.100.25")
+                .header("x-forwarded-proto", "https")
+                .header("x-silkgate-tls-ciphers", "TLS_AES_128_GCM_SHA256")
+                .header("x-silkgate-tls-curves", "X25519MLKEM768:X25519:P-256")
+                .header("x-silkgate-http-proto", "HTTP/2.0")
+                .header(header::COOKIE, cookie_header)
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    let unrelated_body = String::from_utf8(
+        unrelated_host_res
+            .into_body()
+            .collect()
+            .await?
+            .to_bytes()
+            .to_vec(),
+    )?;
+    assert!(
+        unrelated_body.contains("<script id=\"sg-boot\""),
+        "unrelated virtual host must reject foreign-domain Tier-3 fallback cookie and challenge, got: {unrelated_body}"
+    );
+
+    let cache_len_before = runtime.cookie_cache.len();
+    let fresh_init = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/__silkgate/sdk-init"))
+                .header(header::HOST, "api.example.test")
+                .header(header::ORIGIN, "http://www.example.test")
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .header("x-forwarded-for", "198.51.100.25")
+                .header("x-forwarded-proto", "https")
+                .header("x-silkgate-tls-ciphers", "TLS_AES_128_GCM_SHA256")
+                .header("x-silkgate-tls-curves", "X25519MLKEM768:X25519:P-256")
+                .header("x-silkgate-http-proto", "HTTP/2.0")
+                .header(header::COOKIE, cookie_header)
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    let fresh_mat: SdkInitMaterial =
+        serde_json::from_slice(&fresh_init.into_body().collect().await?.to_bytes())?;
+    let forged_compound = format!(
+        "{}.{}",
+        fresh_mat.ticket.as_deref().unwrap_or(""),
+        "0".repeat(64)
+    );
+    let forged_res = client
+        .request(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("http://{proxy_addr}/v1/chat"))
+                .header(header::HOST, "api.example.test")
+                .header(header::ORIGIN, "http://www.example.test")
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .header("x-forwarded-for", "198.51.100.25")
+                .header("x-forwarded-proto", "https")
+                .header("x-silkgate-tls-ciphers", "TLS_AES_128_GCM_SHA256")
+                .header("x-silkgate-tls-curves", "X25519MLKEM768:X25519:P-256")
+                .header("x-silkgate-http-proto", "HTTP/2.0")
+                .header("x-silkgate-sig", &forged_compound)
+                .body(Full::new(Bytes::from_static(b"{}")))?,
+        )
+        .await?;
+    assert_eq!(forged_res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        runtime.cookie_cache.len(),
+        cache_len_before,
+        "forged compound signature must never insert fresh ticket into VerifiedCookieCache"
+    );
+
+    let now_check = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let grace_cookie = mint_pass_cookie(
+        &MasterSecret::from_bytes([0x8D; 32]),
+        now_check.saturating_sub(360 + 297),
+        360,
+        0xDEAD_BEEF_CAFE_0001,
+        tier3_proto_hash,
+    );
+    let grace_init = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/__silkgate/sdk-init"))
+                .header(header::HOST, "api.example.test")
+                .header(header::ORIGIN, "http://www.example.test")
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .header(header::COOKIE, format!("__sg_pass={grace_cookie}"))
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(grace_init.status(), StatusCode::OK);
+    let grace_json: serde_json::Value =
+        serde_json::from_slice(&grace_init.into_body().collect().await?.to_bytes())?;
+    let minted_ttl = grace_json
+        .get("ticket_ttl")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(999);
+    assert!(
+        (1..=4).contains(&minted_ttl),
+        "grace cookie ticket_ttl must be capped to remaining grace seconds (<= 4s), got {minted_ttl}"
+    );
+
+    let mut saw_rate_limit = false;
+    for _ in 0..65 {
+        let flood_res = client
+            .request(
+                Request::builder()
+                    .uri(format!("http://{proxy_addr}/__silkgate/sdk-init"))
+                    .header(header::HOST, "api.example.test")
+                    .header(header::ORIGIN, "http://www.example.test")
+                    .header(header::USER_AGENT, CHROME_UA)
+                    .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                    .header(header::COOKIE, cookie_header)
+                    .body(Full::new(Bytes::new()))?,
+            )
+            .await?;
+        if flood_res.status() == StatusCode::TOO_MANY_REQUESTS {
+            saw_rate_limit = true;
+            break;
+        }
+    }
+    assert!(
+        saw_rate_limit,
+        "expected 429 rate limit on sdk-init ticket flood"
+    );
     Ok(())
 }
 

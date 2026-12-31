@@ -65,6 +65,7 @@ fn pass_cookie_is_60_chars_survives_multi_hour_ttl_and_blocks_tls_export() {
         CookieVerdict::SpaExpiredGrace {
             session_id: 0xCAFE_F00D_1234,
             assurance: GateLevel::Silent,
+            hard_expires_at_unix: issued_unix + 14_400 + 300,
         }
     );
 

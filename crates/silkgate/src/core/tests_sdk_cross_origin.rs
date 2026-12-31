@@ -16,11 +16,11 @@ use super::api_shield::{ApiSigRejectReason, DynamicApiShield, VerifyApiSigInput}
 use super::api_ticket::{
     API_TICKET_MAX_TTL_SECS, ApiTrustScopeHash, MintApiTicketInput, VerifyApiTicketInput,
     domain_scope_matches_host, mint_api_sig_ticket, split_compound_api_sig_header,
-    verify_api_sig_ticket,
+    verify_api_sig_ticket, verify_api_sig_ticket_staged,
 };
 use super::cookie::{
-    CookieRejectReason, CookieVerdict, CookieVerifyParams, ProtocolProfileHash,
-    VerifiedCookieCache, mint_pass_cookie, verify_pass_cookie,
+    CookieRejectReason, CookieVerdict, CookieVerifyParams, MAX_VERIFIED_COOKIE_TICKETS,
+    ProtocolProfileHash, VerifiedCookieCache, mint_pass_cookie, verify_pass_cookie,
 };
 use super::sdk_html_scan::{
     HtmlSdkScanDecision, MAX_HTML_INJECT_SCAN_BYTES, build_csp_compatible_sdk_script_tag,
@@ -500,4 +500,141 @@ fn csp_script_tag_builder_extracts_nonces_and_skips_incompatible_policies() {
         ]),
         None
     );
+}
+
+#[test]
+fn verified_ticket_cache_enforces_exact_hard_cap_under_concurrent_waves_and_defers_uncommitted_misses()
+ {
+    use std::sync::{Arc, Barrier};
+
+    let master = Arc::new(MasterSecret::from_bytes([0x42_u8; 32]));
+    let cache = Arc::new(VerifiedCookieCache::new());
+    let proto = ProtocolProfileHash::compute(&[b"h2", b"Chrome/135"], None);
+    let Some(scope_hash) =
+        ApiTrustScopeHash::from_canonical_domains(&[String::from("example.com")])
+    else {
+        return;
+    };
+    let now_unix = 1_760_100_000_u64;
+
+    // 1. Staged ticket verification without `.commit(...)` NEVER inserts into `VerifiedCookieCache`:
+    let uncommitted_ticket = mint_api_sig_ticket(
+        &master,
+        MintApiTicketInput {
+            now_unix,
+            ttl_secs: 300,
+            session_id: 0x1122_3344,
+            assurance: GateLevel::Silent,
+            proto_hash: proto,
+            scope_hash,
+        },
+    );
+    let staged = verify_api_sig_ticket_staged(
+        &master,
+        VerifyApiTicketInput {
+            encoded_ticket: &uncommitted_ticket,
+            now_unix: now_unix + 1,
+            proto_hash: proto,
+            scope_hash,
+        },
+        Some(&cache),
+    );
+    assert!(staged.is_some_and(|(_, _, pending)| pending.is_some()));
+    assert_eq!(
+        cache.len(),
+        0,
+        "uncommitted ticket miss must not enter VerifiedCookieCache before signature verification"
+    );
+
+    // 2. Short-horizon tickets (`ttl_secs = 3`) are NOT inflated to `60s` and expire strictly at `now_unix + 3`:
+    let short_ticket = mint_api_sig_ticket(
+        &master,
+        MintApiTicketInput {
+            now_unix,
+            ttl_secs: 3,
+            session_id: 0x5566_7788,
+            assurance: GateLevel::Silent,
+            proto_hash: proto,
+            scope_hash,
+        },
+    );
+    assert_eq!(
+        verify_api_sig_ticket(
+            &master,
+            VerifyApiTicketInput {
+                encoded_ticket: &short_ticket,
+                now_unix: now_unix + 3,
+                proto_hash: proto,
+                scope_hash,
+            },
+            None,
+        ),
+        Some((0x5566_7788, GateLevel::Silent))
+    );
+    assert_eq!(
+        verify_api_sig_ticket(
+            &master,
+            VerifyApiTicketInput {
+                encoded_ticket: &short_ticket,
+                now_unix: now_unix + 4,
+                proto_hash: proto,
+                scope_hash,
+            },
+            None,
+        ),
+        None,
+        "short-horizon ticket must expire strictly at `now_unix + ttl_secs`"
+    );
+
+    // 3. Synchronized 8-thread concurrent insertion waves (`8 * 3,072 = 24,576` fresh tickets > `16,384` cap):
+    let thread_count = 8_usize;
+    let per_thread = 3_072_usize;
+    let barrier = Arc::new(Barrier::new(thread_count));
+    let mut handles = Vec::with_capacity(thread_count);
+    for worker in 0..thread_count {
+        let master_ref = Arc::clone(&master);
+        let cache_ref = Arc::clone(&cache);
+        let barrier_ref = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            let mut tickets = Vec::with_capacity(per_thread);
+            for seq in 0..per_thread {
+                let sid = u64::try_from(worker * 100_000 + seq + 1).unwrap_or(1);
+                tickets.push(mint_api_sig_ticket(
+                    &master_ref,
+                    MintApiTicketInput {
+                        now_unix,
+                        ttl_secs: 3_600,
+                        session_id: sid,
+                        assurance: GateLevel::Silent,
+                        proto_hash: proto,
+                        scope_hash,
+                    },
+                ));
+            }
+            barrier_ref.wait();
+            for encoded in &tickets {
+                let res = verify_api_sig_ticket(
+                    &master_ref,
+                    VerifyApiTicketInput {
+                        encoded_ticket: encoded,
+                        now_unix: now_unix + 5,
+                        proto_hash: proto,
+                        scope_hash,
+                    },
+                    Some(&cache_ref),
+                );
+                assert!(res.is_some());
+                assert!(
+                    cache_ref.len() <= MAX_VERIFIED_COOKIE_TICKETS,
+                    "concurrent cache length {} exceeded hard cap {}",
+                    cache_ref.len(),
+                    MAX_VERIFIED_COOKIE_TICKETS
+                );
+            }
+        }));
+    }
+    for handle in handles {
+        assert!(handle.join().is_ok());
+    }
+    assert_eq!(cache.len(), MAX_VERIFIED_COOKIE_TICKETS);
 }

@@ -6,12 +6,11 @@ use silkgate_proto::{BotAction, GateLevel};
 use super::fcrdns::FcrDnsOutcome;
 use super::gate_eval::{ForwardDecision, GateDecision, GateEvalInput};
 use super::handlers::{
-    InterceptHttpContext, MAX_SAME_NAME_COOKIE_CANDIDATES, ProxyRuntime, extract_named_cookies,
-    header_str,
+    InterceptHttpContext, MAX_SAME_NAME_COOKIE_CANDIDATES, ProxyRuntime, header_str,
 };
 use super::sdk_endpoints::{
-    has_compound_api_sig_ticket, try_authenticate_cross_domain_api_ticket,
-    verify_dynamic_sig_with_fallback,
+    has_compound_api_sig_ticket, select_best_pass_cookie_verdict_from_headers,
+    try_authenticate_cross_domain_api_ticket, verify_dynamic_sig_with_fallback,
 };
 use crate::config::{ResolvedRoutePolicy, SilkGateConfig};
 use crate::core::api_shield::SessionRateVerdict;
@@ -20,7 +19,8 @@ use crate::core::bots::{
     InitialBotClassification, classify_user_agent, resolve_verified_crawler_disposition,
 };
 use crate::core::cookie::{
-    CookieRejectReason, CookieVerdict, CookieVerifyParams, ProtocolProfileHash, verify_pass_cookie,
+    CookieRejectReason, CookieVerdict, CookieVerifyParams, ProtocolProfileHash,
+    resolve_cookie_domain, verify_pass_cookie,
 };
 use crate::core::metrics::{InterceptEvent, TrendTrafficKind};
 
@@ -93,25 +93,20 @@ pub(super) fn has_valid_or_grace_cookie_headers(
     false
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Internal cookie evaluation stage accepting borrowed request, route, and GeoIP step-up flags"
-)]
-pub(super) fn evaluate_cookie_stage(
+fn resolve_cookie_verdict_with_domain_fallback(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
     input: &GateEvalInput<'_>,
-    matched_route: ResolvedRoutePolicy,
-    requires_country_checkbox: bool,
-    network_identity: &IpNetworkIdentity,
     now_unix: u64,
-    is_observe: bool,
-) -> Result<(GateDecision, Option<TrendTrafficKind>), &'static str> {
+) -> (CookieVerdict, bool) {
+    let cookie_domain_matches_host =
+        resolve_cookie_domain(config.security.cookie_domain.as_deref(), input.request_host)
+            .is_some();
     let mut cookie_verdict = select_best_pass_cookie_verdict(runtime, config, input, now_unix);
     if matches!(
         cookie_verdict,
         CookieVerdict::Invalid(CookieRejectReason::ProtocolOrCryptoMismatch)
-    ) && config.security.cookie_domain.is_some()
+    ) && cookie_domain_matches_host
         && let Some(tier3_hash) = input.tier3_fallback_hash
     {
         let fallback_verdict = select_best_pass_cookie_verdict_from_headers(
@@ -128,9 +123,28 @@ pub(super) fn evaluate_cookie_stage(
             cookie_verdict = fallback_verdict;
         }
     }
+    (cookie_verdict, cookie_domain_matches_host)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal cookie evaluation stage accepting borrowed request, route, and GeoIP step-up flags"
+)]
+pub(super) fn evaluate_cookie_stage(
+    runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
+    input: &GateEvalInput<'_>,
+    matched_route: ResolvedRoutePolicy,
+    requires_country_checkbox: bool,
+    network_identity: &IpNetworkIdentity,
+    now_unix: u64,
+    is_observe: bool,
+) -> Result<(GateDecision, Option<TrendTrafficKind>), &'static str> {
+    let (cookie_verdict, cookie_domain_matches_host) =
+        resolve_cookie_verdict_with_domain_fallback(runtime, config, input, now_unix);
 
     let can_renew_cookie = input.is_navigation
-        || is_renewable_spa_subrequest(input.headers, config.security.cookie_domain.is_some());
+        || is_renewable_spa_subrequest(input.headers, cookie_domain_matches_host);
     let has_compound_ticket = !input.is_navigation && has_compound_api_sig_ticket(input.headers);
     let verified_compound_ticket = if has_compound_ticket {
         try_authenticate_cross_domain_api_ticket(runtime, config, input, now_unix)
@@ -138,8 +152,10 @@ pub(super) fn evaluate_cookie_stage(
         None
     };
 
-    let (session_id, assurance, renew_cookie, authenticated_by_ticket_proto) =
-        if let Some((ticket_sid, ticket_assurance, ticket_proto)) = verified_compound_ticket {
+    let (session_id, assurance, renew_cookie, authenticated_by_ticket_proto, pending_ticket_cache) =
+        if let Some((ticket_sid, ticket_assurance, ticket_proto, pending_cache)) =
+            verified_compound_ticket
+        {
             let shared_cookie_renew = match cookie_verdict {
                 CookieVerdict::Valid {
                     session_id: cookie_sid,
@@ -156,6 +172,7 @@ pub(super) fn evaluate_cookie_stage(
                 ticket_assurance,
                 shared_cookie_renew,
                 Some(ticket_proto),
+                pending_cache,
             )
         } else {
             match cookie_verdict {
@@ -169,11 +186,13 @@ pub(super) fn evaluate_cookie_stage(
                     assurance,
                     (should_renew && can_renew_cookie).then_some((session_id, assurance)),
                     None,
+                    None,
                 ),
                 CookieVerdict::SpaExpiredGrace {
                     session_id,
                     assurance,
-                } if !input.is_navigation => (session_id, assurance, None, None),
+                    ..
+                } if !input.is_navigation => (session_id, assurance, None, None, None),
                 CookieVerdict::SpaExpiredGrace { .. } => return Err("cookie_expired_refresh"),
                 CookieVerdict::Invalid(reason) => {
                     if has_compound_ticket {
@@ -229,6 +248,9 @@ pub(super) fn evaluate_cookie_stage(
     ) {
         return Ok((shield_block, Some(TrendTrafficKind::Blocked)));
     }
+    if let Some(pending) = pending_ticket_cache {
+        pending.commit(&runtime.cookie_cache, now_unix);
+    }
 
     runtime.metrics.inc_human_passed_at(now_unix);
     if config.gearbox.enabled {
@@ -278,58 +300,6 @@ fn select_best_pass_cookie_verdict(
         input.proto_hash,
         now_unix,
     )
-}
-
-pub(super) fn select_best_pass_cookie_verdict_from_headers(
-    runtime: &ProxyRuntime,
-    config: &SilkGateConfig,
-    headers: &http::HeaderMap,
-    proto_hash: ProtocolProfileHash,
-    now_unix: u64,
-) -> CookieVerdict {
-    let params = CookieVerifyParams {
-        now_unix,
-        ttl_secs: config.security.cookie_ttl_secs,
-        spa_grace_secs: config.security.spa_grace_secs,
-        proto_hash,
-    };
-    let mut best_valid: Option<CookieVerdict> = None;
-    let mut best_fallback = CookieVerdict::Invalid(CookieRejectReason::Missing);
-
-    for raw_cookie in extract_named_cookies(headers, &config.security.cookie_name)
-        .take(MAX_SAME_NAME_COOKIE_CANDIDATES)
-    {
-        let verdict = verify_pass_cookie(
-            &runtime.master_secret,
-            raw_cookie,
-            params,
-            Some(&runtime.cookie_cache),
-        );
-        match verdict {
-            CookieVerdict::Valid { assurance, .. } => {
-                if assurance == GateLevel::Checkbox {
-                    return verdict;
-                }
-                if best_valid.is_none() {
-                    best_valid = Some(verdict);
-                }
-            }
-            CookieVerdict::SpaExpiredGrace { .. } => {
-                best_fallback = verdict;
-            }
-            CookieVerdict::Invalid(reason) => {
-                if matches!(
-                    best_fallback,
-                    CookieVerdict::Invalid(CookieRejectReason::Missing)
-                ) || reason == CookieRejectReason::ProtocolOrCryptoMismatch
-                {
-                    best_fallback = CookieVerdict::Invalid(reason);
-                }
-            }
-        }
-    }
-
-    best_valid.unwrap_or(best_fallback)
 }
 
 #[derive(Clone, Copy)]
@@ -430,6 +400,7 @@ fn evaluate_api_shield_controls(
     if must_verify_sig
         && let Err(sig_reject) = verify_dynamic_sig_with_fallback(
             runtime,
+            config,
             input,
             session_id,
             ticket_proto_override,

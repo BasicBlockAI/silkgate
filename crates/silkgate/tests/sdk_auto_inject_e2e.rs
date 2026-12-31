@@ -82,6 +82,28 @@ fn spawn_frontend_origin(listener: TcpListener, mut shutdown_rx: watch::Receiver
                                     .header(header::CONTENT_ENCODING, "gzip")
                                     .body(Full::new(Bytes::from_static(b"\x1f\x8b\x08\x00fakegzip")))
                                     .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()))),
+                                "/oversized-frame-head" => {
+                                    let mut big_html = String::from(
+                                        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script src=\"/app.js\"></script></head><body>",
+                                    );
+                                    big_html.push_str(&"X".repeat(256 * 1024));
+                                    big_html.push_str("<!--TAIL-END--></body></html>");
+                                    Response::builder()
+                                        .status(StatusCode::OK)
+                                        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                                        .body(Full::new(Bytes::from(big_html)))
+                                        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+                                }
+                                "/oversized-frame-no-head" => {
+                                    let mut big_fragment = String::from("<div id=\"stream\">");
+                                    big_fragment.push_str(&"Y".repeat(256 * 1024));
+                                    big_fragment.push_str("<!--FRAG-END--></div>");
+                                    Response::builder()
+                                        .status(StatusCode::OK)
+                                        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                                        .body(Full::new(Bytes::from(big_fragment)))
+                                        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+                                }
                                 "/app.js" => Response::builder()
                                     .status(StatusCode::OK)
                                     .header(header::CONTENT_TYPE, "application/javascript")
@@ -423,6 +445,62 @@ async fn streaming_html_head_sdk_auto_injection_honors_csp_deduplication_compres
     )?;
     assert!(!other_body.contains("/__silkgate/sdk.js"));
     assert!(other_body.contains("Frontend ae=true"));
+
+    // 5. Oversized `> 256 KiB` single-frame HTML responses split cleanly at the `16 KiB` scan bound
+    //    with zero byte loss or truncation (both with `<head>` injection and passthrough without `<head>`):
+    let big_injected_res = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/oversized-frame-head"))
+                .header(header::HOST, "www.example.test")
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT, "text/html")
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .header("sec-fetch-mode", "navigate")
+                .header(header::COOKIE, &cookie_header)
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    let big_injected_body = String::from_utf8(
+        big_injected_res
+            .into_body()
+            .collect()
+            .await?
+            .to_bytes()
+            .to_vec(),
+    )?;
+    assert!(
+        big_injected_body.contains(
+            "<script src=\"/__silkgate/sdk.js\"></script><script src=\"/app.js\"></script>"
+        )
+    );
+    assert_eq!(big_injected_body.matches('X').count(), 256 * 1024);
+    assert!(big_injected_body.ends_with("<!--TAIL-END--></body></html>"));
+
+    let big_no_head_res = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/oversized-frame-no-head"))
+                .header(header::HOST, "www.example.test")
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT, "text/html")
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .header("sec-fetch-mode", "navigate")
+                .header(header::COOKIE, &cookie_header)
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    let big_no_head_body = String::from_utf8(
+        big_no_head_res
+            .into_body()
+            .collect()
+            .await?
+            .to_bytes()
+            .to_vec(),
+    )?;
+    assert!(!big_no_head_body.contains("/__silkgate/sdk.js"));
+    assert_eq!(big_no_head_body.matches('Y').count(), 256 * 1024);
+    assert!(big_no_head_body.ends_with("<!--FRAG-END--></div>"));
 
     let _ = shutdown_tx.send(true);
     Ok(())

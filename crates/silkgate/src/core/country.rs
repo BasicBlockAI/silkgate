@@ -1,6 +1,7 @@
 //! Validated ISO 3166-1 alpha-2 country codes, regional `GeoIP` policy evaluation, and telemetry types.
 
 use std::fmt;
+use std::net::IpAddr;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -203,6 +204,44 @@ pub struct GeoIpPolicyInput<'a> {
     pub escalate_countries: &'a [CountryCode],
     /// Specific countries blocked immediately with `HTTP 403`.
     pub deny_countries: &'a [CountryCode],
+    /// `true` only when a Country `.mmdb` database is actively loaded AND the client IP is a
+    /// globally routable public internet address (excluding loopback, RFC 1918 private LAN,
+    /// link-local, IPv6 ULA, and `100.64.0.0/10` CGNAT/Tailscale ranges).
+    pub unattributed_public_client: bool,
+}
+
+/// Returns `true` when `ip` is loopback, private LAN, link-local, CGNAT (`100.64.0.0/10`),
+/// IPv6 ULA (`fc00::/7`), unspecified, broadcast, or multicast—addresses that naturally carry
+/// no ISO country entry in public `GeoIP` databases.
+#[must_use]
+pub const fn is_private_or_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_private_or_local_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_private_or_local_ipv4(mapped);
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+        }
+    }
+}
+
+const fn is_private_or_local_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let [first, second, ..] = v4.octets();
+    let is_cgnat = first == 100 && (second & 0xC0) == 64;
+    let is_benchmark = first == 198 && (second == 18 || second == 19);
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || is_cgnat
+        || is_benchmark
 }
 
 /// Disposition returned by [`evaluate_geoip_policy`] across combined ASN, cloud-datacenter, and country rules.
@@ -288,8 +327,7 @@ impl GeoIpDisposition {
 
 /// Evaluates combined `[geoip]` ASN, cloud-datacenter, and country policy for a non-exempt route.
 ///
-/// Precedence (specific overrides before regional fallback, failing open cleanly when `.mmdb`
-/// country/ASN data is absent or the client IP is private/unmapped):
+/// Precedence (specific overrides before regional fallback):
 /// 1. `deny_asns` -> [`GeoIpDisposition::DenyByAsn`]
 /// 2. `deny_countries` -> [`GeoIpDisposition::DenyByCountry`] (`is_non_target = false`)
 /// 3. `escalate_countries` -> [`GeoIpDisposition::EscalateByCountry`] (`is_non_target = false`) on `Silent` routes
@@ -297,6 +335,10 @@ impl GeoIpDisposition {
 /// 4. Regional non-target fallback (when `target_countries` is non-empty and excludes the resolved country):
 ///    - `non_target_action == Deny` -> [`GeoIpDisposition::DenyByCountry`] (`is_non_target = true`)
 ///    - `non_target_action == Escalate` (on `Silent` routes) -> [`GeoIpDisposition::EscalateByCountry`] (`is_non_target = true`)
+///    - When a Country `.mmdb` is loaded, regional target whitelist mode is active (`target_countries` non-empty
+///      and `non_target_action != None`), and a public internet IP yields no recognized country (`None` / `"ZZ"`),
+///      `Silent` routes step up safely to `Checkbox` ([`GeoIpDisposition::EscalateByCountry`]) without `403` false positives,
+///      while unloaded databases, private/LAN/CGNAT IPs, and blacklist-only policies fail open cleanly.
 /// 5. On `Silent` routes: `escalate_asns` or `escalate_datacenter_asn` -> [`GeoIpDisposition::EscalateByAsnOrDatacenter`]
 #[must_use]
 pub fn evaluate_geoip_policy(input: GeoIpPolicyInput<'_>) -> GeoIpDisposition {
@@ -341,6 +383,17 @@ pub fn evaluate_geoip_policy(input: GeoIpPolicyInput<'_>) -> GeoIpDisposition {
                 NonTargetCountryAction::None | NonTargetCountryAction::Escalate => {}
             }
         }
+    } else if input.unattributed_public_client
+        && !input.target_countries.is_empty()
+        && input.non_target_action != NonTargetCountryAction::None
+    {
+        return if input.route_level == GateLevel::Silent {
+            GeoIpDisposition::EscalateByCountry {
+                is_non_target: true,
+            }
+        } else {
+            GeoIpDisposition::PassThrough
+        };
     }
 
     if input.route_level == GateLevel::Silent

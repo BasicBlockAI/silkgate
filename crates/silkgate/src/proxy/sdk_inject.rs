@@ -311,24 +311,31 @@ impl Body for SdkInjectingBody {
                         }
                         Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
                             Ok(chunk) => {
-                                if !chunk.is_empty() {
-                                    buf.extend_from_slice(&chunk);
+                                let remaining_window =
+                                    MAX_HTML_INJECT_SCAN_BYTES.saturating_sub(buf.len());
+                                let take_len = chunk.len().min(remaining_window);
+                                if take_len > 0 {
+                                    buf.extend_from_slice(&chunk.slice(..take_len));
                                 }
+                                let tail_chunk = chunk.slice(take_len..);
+                                let queued_frame =
+                                    (!tail_chunk.is_empty()).then(|| Frame::data(tail_chunk));
                                 let decision = scan_html_head_for_sdk_injection(buf, false);
                                 match decision {
                                     HtmlSdkScanDecision::NeedMoreBytes
-                                        if buf.len() < MAX_HTML_INJECT_SCAN_BYTES => {}
+                                        if buf.len() < MAX_HTML_INJECT_SCAN_BYTES
+                                            && queued_frame.is_none() => {}
                                     HtmlSdkScanDecision::InjectAt(offset) => {
                                         let out = splice_script_tag(buf, script_tag, offset);
                                         this.phase =
-                                            InjectStreamPhase::Passthrough { queued_frame: None };
+                                            InjectStreamPhase::Passthrough { queued_frame };
                                         return Poll::Ready(Some(Ok(Frame::data(out))));
                                     }
                                     HtmlSdkScanDecision::NeedMoreBytes
                                     | HtmlSdkScanDecision::SkipUnchanged => {
                                         let untouched = Bytes::from(std::mem::take(buf));
                                         this.phase =
-                                            InjectStreamPhase::Passthrough { queued_frame: None };
+                                            InjectStreamPhase::Passthrough { queued_frame };
                                         if !untouched.is_empty() {
                                             return Poll::Ready(Some(Ok(Frame::data(untouched))));
                                         }
