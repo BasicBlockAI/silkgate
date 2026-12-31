@@ -172,6 +172,8 @@ export const enMessages = {
       "Showing the newest {count} matching records. Narrow the time window or export CSV/JSONL for up to 5,000 rows.",
     incompleteNotice:
       "One or more rotated log archives could not be read completely. Readable records are shown below.",
+    exportIncompleteNotice:
+      "Exported {count} readable records. Damaged or unreadable archive files were skipped automatically.",
     exportTruncatedNotice:
       "Exported the newest {count} matching records (5,000-row / 64 MiB scan cap reached). Narrow the time window to export earlier segments.",
     empty: "No matching records found in active or rotated log files.",

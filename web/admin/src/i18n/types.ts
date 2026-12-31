@@ -189,6 +189,7 @@ export interface AdminLocaleMessages {
     readonly loading: string;
     readonly truncatedNotice: string;
     readonly incompleteNotice: string;
+    readonly exportIncompleteNotice: string;
     readonly exportTruncatedNotice: string;
     readonly empty: string;
     readonly colStatus: string;

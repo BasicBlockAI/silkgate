@@ -75,6 +75,7 @@ export function buildAuditLogQueryString(params: AuditLogQueryParams, format?: "
 export interface AuditLogExportResult {
   readonly content: string;
   readonly truncated: boolean;
+  readonly incomplete?: boolean;
   readonly count: number;
 }
 
@@ -95,9 +96,10 @@ async function apiExportFetch(path: string, token: string): Promise<AuditLogExpo
     throw new Error(`HTTP ${res.status}`);
   }
   const truncated = (res.headers.get("x-silkgate-truncated") || "").toLowerCase() === "true";
+  const incomplete = (res.headers.get("x-silkgate-incomplete") || "").toLowerCase() === "true";
   const count = Number.parseInt(res.headers.get("x-silkgate-count") || "0", 10) || 0;
   const content = await res.text();
-  return { content, truncated, count };
+  return { content, truncated, incomplete, count };
 }
 
 async function apiFetch<T>(path: string, token: string, init?: RequestInit): Promise<T> {

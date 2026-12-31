@@ -106,9 +106,10 @@ pub(super) async fn handle_get_audit_logs(
     admin_json(StatusCode::OK, &body)
 }
 
-/// Handles `GET /api/logs/export?format=jsonl|csv` returning an attachment download of matching rows
-/// together with `X-Silkgate-Truncated` and `X-Silkgate-Count` completeness headers, or `500` if
-/// an archive is unreadable/corrupt so partial evidence is never exported as complete.
+/// Handles `GET /api/logs/export?format=jsonl|csv` returning an attachment download of all
+/// readable matching rows together with `X-Silkgate-Truncated`, `X-Silkgate-Incomplete`, and
+/// `X-Silkgate-Count` headers so operators can always export healthy segments during incidents
+/// while automated consumers still detect partial/corrupt archives.
 pub(super) async fn handle_export_audit_logs(
     state: &Arc<AdminState>,
     config: Arc<SilkGateConfig>,
@@ -127,27 +128,24 @@ pub(super) async fn handle_export_audit_logs(
     let event_log_sink = Arc::clone(&state.event_log);
     let metrics_ref = Arc::clone(&state.metrics);
 
-    let Ok(scan_result) = tokio::task::spawn_blocking(move || {
+    let Ok((rendered, row_count, truncated, incomplete)) = tokio::task::spawn_blocking(move || {
         let _permit = owned_permit;
         event_log_sink.flush_with_metrics(&metrics_ref);
         let outcome = scan_audit_log_files_with_config(&config.logging, &filter, Some(&config));
-        if outcome.incomplete {
-            return Err("log_archive_read_error");
-        }
         let bytes = match format {
             ExportFormat::Csv => render_csv_export(&outcome.items),
             ExportFormat::Jsonl => render_jsonl_export(&outcome.items),
         };
-        Ok((bytes, outcome.items.len(), outcome.truncated))
+        (
+            bytes,
+            outcome.items.len(),
+            outcome.truncated,
+            outcome.incomplete,
+        )
     })
     .await
     else {
         return admin_error_json(StatusCode::INTERNAL_SERVER_ERROR, "log_export_failed");
-    };
-
-    let (rendered, row_count, truncated) = match scan_result {
-        Ok(triple) => triple,
-        Err(code) => return admin_error_json(StatusCode::INTERNAL_SERVER_ERROR, code),
     };
 
     let (content_type, filename) = match format {
@@ -159,6 +157,7 @@ pub(super) async fn handle_export_audit_logs(
     };
     let disposition = format!("attachment; filename=\"{filename}\"");
     let truncated_hdr = if truncated { "true" } else { "false" };
+    let incomplete_hdr = if incomplete { "true" } else { "false" };
     let count_hdr = row_count.to_string();
     Response::builder()
         .status(StatusCode::OK)
@@ -166,7 +165,7 @@ pub(super) async fn handle_export_audit_logs(
         .header(header::CONTENT_DISPOSITION, disposition)
         .header(header::CACHE_CONTROL, "no-store")
         .header("x-silkgate-truncated", truncated_hdr)
-        .header("x-silkgate-incomplete", "false")
+        .header("x-silkgate-incomplete", incomplete_hdr)
         .header("x-silkgate-count", count_hdr)
         .body(full_admin_body(Bytes::from(rendered)))
         .unwrap_or_else(|_| Response::new(full_admin_body(Bytes::new())))

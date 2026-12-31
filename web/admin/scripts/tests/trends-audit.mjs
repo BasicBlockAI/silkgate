@@ -350,7 +350,7 @@ describe("TrafficTrendsCard & AuditLogsPanel UI flows", () => {
     });
     context.mock.method(adminApi, "exportAuditLogs", async (_tok, _fmt, params) => {
       exportParams = params;
-      return { content: '{"ts":1}\n', truncated: true, count: 5000 };
+      return { content: '{"ts":1}\n', truncated: true, incomplete: true, count: 5000 };
     });
     context.mock.method(URL, "createObjectURL", () => "blob:trunc");
 
@@ -375,6 +375,7 @@ describe("TrafficTrendsCard & AuditLogsPanel UI flows", () => {
     await flush();
     assert.equal(exportParams?.q, "req_live_immediate");
     assert.ok(auditRoot.textContent.includes("5000"));
+    assert.ok(auditRoot.textContent.includes("Damaged or unreadable archive files were skipped"));
 
     // Incrementing `refreshNonce` from header Refresh reloads disk audit results:
     const beforeCount = fetchCalls.length;

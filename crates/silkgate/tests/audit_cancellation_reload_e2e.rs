@@ -545,31 +545,35 @@ async fn h2_cancellation_measured_bytes_ws_req_id_site_isolation_reload_and_h2_d
             .is_some_and(|id| id.starts_with("req_") && id != "bogus-origin-ws-id")
     );
 
-    // Corrupt `.1.gz` archive: `/api/logs/export` MUST return HTTP 500, while `/api/logs` reports `incomplete: true`:
+    let admin_get = |sub: &str| {
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("http://{proxy_addr}{entry_path}{sub}"))
+            .header(header::COOKIE, &admin_cookie)
+            .body(Full::new(Bytes::new()))
+    };
+
+    // Corrupt `.1.gz` archive: `/api/logs/export` STILL downloads readable active records (`200 OK`)
+    // while flagging `X-Silkgate-Incomplete: true`, and `/api/logs` reports `incomplete: true`:
     let corrupt_gz = dir.join("audit.jsonl.1.gz");
     fs::write(&corrupt_gz, b"\x1f\x8b\x08\x00broken_deflate_payload")?;
-    let bad_export = client
-        .request(
-            Request::builder()
-                .method(Method::GET)
-                .uri(format!(
-                    "http://{proxy_addr}{entry_path}/api/logs/export?format=csv"
-                ))
-                .header(header::COOKIE, &admin_cookie)
-                .body(Full::new(Bytes::new()))?,
-        )
+    let partial_export = client
+        .request(admin_get("/api/logs/export?format=csv")?)
         .await?;
-    assert_eq!(bad_export.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(partial_export.status(), StatusCode::OK);
+    assert_eq!(
+        partial_export
+            .headers()
+            .get("x-silkgate-incomplete")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+    let partial_csv =
+        String::from_utf8_lossy(&partial_export.into_body().collect().await?.to_bytes())
+            .into_owned();
+    assert!(partial_csv.contains("/echo-upload") && partial_csv.contains("/ws-chat"));
 
-    let incomplete_query = client
-        .request(
-            Request::builder()
-                .method(Method::GET)
-                .uri(format!("http://{proxy_addr}{entry_path}/api/logs"))
-                .header(header::COOKIE, &admin_cookie)
-                .body(Full::new(Bytes::new()))?,
-        )
-        .await?;
+    let incomplete_query = client.request(admin_get("/api/logs")?).await?;
     let inc_json: serde_json::Value =
         serde_json::from_slice(&incomplete_query.into_body().collect().await?.to_bytes())?;
     assert_eq!(
@@ -580,21 +584,20 @@ async fn h2_cancellation_measured_bytes_ws_req_id_site_isolation_reload_and_h2_d
     );
     fs::remove_file(&corrupt_gz)?;
 
-    // Discovery metadata failure (`audit.jsonl.1` non-regular directory) MUST also reject export with HTTP 500:
+    // Discovery metadata failure (`audit.jsonl.1` directory) also exports readable rows with `x-silkgate-incomplete: true`:
     let bad_slot_dir = dir.join("audit.jsonl.1");
     fs::create_dir_all(&bad_slot_dir)?;
     let meta_err_export = client
-        .request(
-            Request::builder()
-                .method(Method::GET)
-                .uri(format!(
-                    "http://{proxy_addr}{entry_path}/api/logs/export?format=jsonl"
-                ))
-                .header(header::COOKIE, &admin_cookie)
-                .body(Full::new(Bytes::new()))?,
-        )
+        .request(admin_get("/api/logs/export?format=jsonl")?)
         .await?;
-    assert_eq!(meta_err_export.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(meta_err_export.status(), StatusCode::OK);
+    assert_eq!(
+        meta_err_export
+            .headers()
+            .get("x-silkgate-incomplete")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
     fs::remove_dir_all(&bad_slot_dir)?;
 
     // Deterministic HTTP/2 in-flight stream drain on listener shutdown (Notify-synchronized, zero sleep guesswork):

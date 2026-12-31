@@ -108,6 +108,7 @@ export function AuditLogsPanel({
   const [loading, setLoading] = useState(true);
   const [exportingFormat, setExportingFormat] = useState<"csv" | "jsonl" | null>(null);
   const [exportTruncatedCount, setExportTruncatedCount] = useState<number | null>(null);
+  const [exportIncompleteCount, setExportIncompleteCount] = useState<number | null>(null);
   const [lastLoadedAt, setLastLoadedAt] = useState<Date | null>(null);
   const [errorText, setErrorText] = useState("");
   const [data, setData] = useState<AuditLogQueryResponse | null>(null);
@@ -161,6 +162,7 @@ export function AuditLogsPanel({
     setLoading(true);
     setErrorText("");
     setExportTruncatedCount(null);
+    setExportIncompleteCount(null);
     adminApi
       .fetchAuditLogs(token, buildParams(150, debouncedQuery))
       .then((res) => {
@@ -204,19 +206,23 @@ export function AuditLogsPanel({
     const exportQuerySnapshot = query.trim();
     setExportingFormat(format);
     setExportTruncatedCount(null);
+    setExportIncompleteCount(null);
     try {
       const raw = await adminApi.exportAuditLogs(token, format, buildParams(5000, query));
       const result =
-        typeof raw === "string" ? { content: raw, truncated: false, count: 0 } : raw;
+        typeof raw === "string"
+          ? { content: raw, truncated: false, incomplete: false, count: 0 }
+          : raw;
       const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
       const mime = format === "csv" ? "text/csv;charset=utf-8" : "application/x-ndjson;charset=utf-8";
       downloadFile(`silkgate-audit-${stamp}.${format}`, result.content, mime);
-      if (
-        result.truncated &&
-        filterEpochRef.current === exportEpoch &&
-        query.trim() === exportQuerySnapshot
-      ) {
-        setExportTruncatedCount(result.count || 5000);
+      if (filterEpochRef.current === exportEpoch && query.trim() === exportQuerySnapshot) {
+        if (result.truncated) {
+          setExportTruncatedCount(result.count || 5000);
+        }
+        if (result.incomplete) {
+          setExportIncompleteCount(result.count);
+        }
       }
     } catch (err) {
       if (err instanceof UnauthorizedError) {
@@ -470,9 +476,14 @@ export function AuditLogsPanel({
           {errorText}
         </div>
       )}
-      {data?.incomplete && (
+      {data?.incomplete && exportIncompleteCount === null && (
         <div class="notice warn audit-inline-notice" role="alert">
           {copy.incompleteNotice}
+        </div>
+      )}
+      {exportIncompleteCount !== null && (
+        <div class="notice warn audit-inline-notice" role="status">
+          {copy.exportIncompleteNotice.replace("{count}", String(exportIncompleteCount))}
         </div>
       )}
       {exportTruncatedCount !== null && (

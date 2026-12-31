@@ -173,6 +173,8 @@ export const zhCnMessages = {
       "当前展示最新的 {count} 条匹配记录；可缩小时段筛选，或点击导出 CSV / JSONL（单次最多 5,000 条）。",
     incompleteNotice:
       "部分历史归档日志文件读取失败或损坏，下方仅显示正常读取的记录。",
+    exportIncompleteNotice:
+      "已导出 {count} 条正常读取的记录；损坏或无法读取的历史归档文件已自动跳过。",
     exportTruncatedNotice:
       "已导出最新的 {count} 条匹配记录（已达单次 5,000 条 / 64 MiB 扫描上限），可缩小时段分段导出更早记录。",
     empty: "当前及历史轮转日志中未找到匹配的请求记录。",
