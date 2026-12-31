@@ -496,6 +496,11 @@ async fn admin_authenticated_mutations_cover_config_toml_quick_rules_and_not_fou
         ),
         (
             Method::POST,
+            "/api/geoip/country-rule",
+            r#"{"country":"DE","mode":"escalate"}"#,
+        ),
+        (
+            Method::POST,
             "/api/security/ip-rule",
             r#"{"ip":"198.51.100.44/32","mode":"deny"}"#,
         ),
@@ -562,6 +567,7 @@ async fn admin_mutation_endpoints_enforce_body_bounds_and_reload_validation() ->
         (Method::POST, "/api/config/validate", 70),
         (Method::POST, "/api/routes/allowlist", 6),
         (Method::POST, "/api/geoip/asn-rule", 6),
+        (Method::POST, "/api/geoip/country-rule", 6),
         (Method::POST, "/api/security/ip-rule", 6),
     ] {
         let bad_json = client

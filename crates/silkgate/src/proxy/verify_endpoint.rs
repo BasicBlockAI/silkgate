@@ -26,6 +26,7 @@ use crate::core::challenge::{
     ChallengeVerifyContext,
 };
 use crate::core::cookie::CookieVerdict;
+use crate::core::country::evaluate_geoip_policy;
 use crate::core::metrics::TrendTrafficKind;
 use crate::core::metrics_lifecycle::ChallengeResolution;
 
@@ -72,6 +73,37 @@ pub(super) async fn handle_verify_post(
         site_trend_key,
         request_id: &trace.request_id,
     };
+    let bypassed_or_allowed = config.security.is_allowed_ip(security.client_ip)
+        || config.security.verify_bypass_token(header_str(
+            req.headers(),
+            crate::config::BYPASS_TOKEN_HEADER,
+        ));
+    let enforcing_geoip = !bypassed_or_allowed
+        && config.security.protection_mode == crate::config::ProtectionMode::Enforce;
+    let network_identity =
+        runtime
+            .geoip
+            .lookup(security.client_ip, &config.geoip, trace.started_unix);
+    let geoip_disposition = if enforcing_geoip {
+        evaluate_geoip_policy(
+            config
+                .geoip
+                .policy_input(GateLevel::Silent, &network_identity),
+        )
+    } else {
+        crate::core::country::GeoIpDisposition::PassThrough
+    };
+    if let Some((category, reason)) = geoip_disposition.deny_category_and_reason() {
+        return reject_geoip_denied_verify(
+            runtime,
+            config,
+            security,
+            audit_ctx,
+            &network_identity,
+            (category, reason),
+            &req,
+        );
+    }
     let accept_language =
         header_str(req.headers(), header::ACCEPT_LANGUAGE.as_str()).map(str::to_owned);
     let existing_session = extract_existing_pass_session(runtime, config, security, req.headers());
@@ -94,6 +126,36 @@ pub(super) async fn handle_verify_post(
         );
 
     match outcome {
+        ChallengeOutcome::PassMintCookie { solved_level, .. }
+            if geoip_disposition.is_escalate() && solved_level != GateLevel::Checkbox =>
+        {
+            match geoip_disposition {
+                crate::core::country::GeoIpDisposition::EscalateByCountry { .. } => {
+                    runtime.metrics.inc_country_escalation();
+                }
+                crate::core::country::GeoIpDisposition::EscalateByAsnOrDatacenter => {
+                    runtime.metrics.inc_datacenter_escalation();
+                }
+                crate::core::country::GeoIpDisposition::PassThrough
+                | crate::core::country::GeoIpDisposition::DenyByAsn
+                | crate::core::country::GeoIpDisposition::DenyByCountry { .. } => {}
+            }
+            let next_challenge = runtime.challenge_engine.issue_challenge(
+                &runtime.master_secret,
+                unix_now_ms(),
+                GateLevel::Checkbox,
+                security.proto_hash,
+            );
+            conclude_escalate_to_checkbox(
+                runtime,
+                config,
+                audit_ctx,
+                maybe_nonce,
+                geoip_disposition.escalation_reason(),
+                &next_challenge,
+                accept_language.as_deref(),
+            )
+        }
         ChallengeOutcome::PassMintCookie {
             session_id: fresh_session_id,
             solved_level,
@@ -112,7 +174,7 @@ pub(super) async fn handle_verify_post(
             config,
             audit_ctx,
             maybe_nonce,
-            forensic_detail,
+            forensic_detail.map(ChallengeForensicDetail::as_str),
             &next_challenge,
             accept_language.as_deref(),
         ),
@@ -200,17 +262,76 @@ fn conclude_pass_mint_cookie(
     response
 }
 
+fn reject_geoip_denied_verify(
+    runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
+    security: RequestSecurityContext,
+    audit_ctx: VerifyAuditContext<'_>,
+    network_identity: &crate::core::asn::IpNetworkIdentity,
+    (category, reason): (&'static str, &'static str),
+    req: &Request<Incoming>,
+) -> Response<ProxyBody> {
+    runtime.metrics.record_asn_traffic(
+        network_identity,
+        crate::core::asn::AsnTrafficOutcome::Denied,
+    );
+    runtime
+        .metrics
+        .inc_policy_denied_at(audit_ctx.timestamp_unix);
+    if let Some(site_key) = audit_ctx.site_trend_key {
+        runtime.metrics.record_site_trend_at(
+            audit_ctx.timestamp_unix,
+            site_key,
+            TrendTrafficKind::Blocked,
+        );
+    }
+    let ip_text = security.client_ip.to_string();
+    let proto_label = super::forward_origin::resolve_http_proto_label(
+        req.headers(),
+        req.version(),
+        security.via_trusted_proxy,
+    );
+    let _ = runtime.record_intercept_with_http_context(
+        config,
+        crate::core::metrics::InterceptEvent {
+            timestamp_unix: audit_ctx.timestamp_unix,
+            client_ip: &ip_text,
+            host: audit_ctx.host,
+            method: "POST",
+            path: "/__silkgate/verify",
+            user_agent: header_str(req.headers(), header::USER_AGENT.as_str()).unwrap_or(""),
+            category,
+            reason,
+            action: "deny_403",
+            network: Some(network_identity),
+        },
+        super::handlers::InterceptHttpContext {
+            status: Some(403),
+            request_id: audit_ctx.request_id,
+            headers: Some(req.headers()),
+            query: req.uri().query(),
+            proto: proto_label,
+            tls_tier: "",
+            session_id: None,
+            site_trend_key: audit_ctx.site_trend_key,
+        },
+    );
+    json_response(
+        StatusCode::FORBIDDEN,
+        r#"{"status":"rejected","reason":"geoip_denied"}"#,
+    )
+}
+
 fn conclude_escalate_to_checkbox(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
     audit_ctx: VerifyAuditContext<'_>,
     maybe_nonce: Option<u64>,
-    forensic_detail: Option<ChallengeForensicDetail>,
+    detail_code: Option<&'static str>,
     next_challenge: &crate::core::challenge::IssuedChallenge,
     accept_language: Option<&str>,
 ) -> Response<ProxyBody> {
     let now_unix = audit_ctx.timestamp_unix;
-    let detail_code = forensic_detail.map(ChallengeForensicDetail::as_str);
     let matched_id = maybe_nonce.and_then(|nonce| {
         runtime.metrics.resolve_challenge_nonce(
             nonce,

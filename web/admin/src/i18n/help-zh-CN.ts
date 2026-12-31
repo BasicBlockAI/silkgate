@@ -27,7 +27,7 @@ export const help = {
     zeroClick: "在已完成的浏览器验证中，无需点击就通过的占比。后台核验通常耗时不到 15 毫秒。首次验证完成前显示「—」。",
     exemptAssets: "默认免验的 .js、.css、图片、字体等静态资源，以及 /robots.txt 等标准路径和设为「直接放行」的路由，验证耗时均为 0 毫秒。",
     sessionIntegrity: "统计浏览器或 TLS 握手特征不符的凭证、验证失败和重放拦截。重放或篡改 X-Silkgate-Sig 的请求计入「接口拦截」。",
-    cloudEscalated: "来自云机房 ASN 的访问中，自动从无感验证升级为点击验证的次数。访客点击确认即可继续访问，避免直接返回 403。",
+    cloudEscalated: "来自云机房 ASN 或指定国家/地区的访问中，自动从无感验证升级为点击验证的次数。访客点击确认即可继续访问，避免直接返回 403。",
   },
   routes: {
     tier: "默认推荐无感验证，后台核验通常不到 15 毫秒。\n点击验证要求访客确认一次，适合 /login*、结账等重要入口。\n直接放行（0 毫秒）仅用于服务端 Webhook、健康检查或原生 App 专用接口。",
@@ -61,6 +61,9 @@ export const help = {
     escalateDatacenter: "云机房既有脚本，也有企业 VPN。让访客点一次确认，避免直接返回 403 误拦正常访问。",
     escalateAsns: "从总览的「来源网络」复制运营商编号（如 24940），要求该网络的访客点击确认。多个编号用英文逗号分隔。",
     denyAsns: "整个网络的访问都会收到 403。请谨慎使用，仅建议封禁确认没有正常访客的扫描机房。",
+    targetCountries: "可点击常用地区预设、搜索中文/英文名称，或直接粘贴逗号分隔的两位代码（如 CN, HK, TW, SG）。",
+    escalateCountries: "这些国家或地区的访客在无感路由上需点击确认；已通过无感验证的访客需再点击确认一次，原会话和限频计数保持不变。",
+    denyCountries: "对这些国家或地区的访问直接返回 HTTP 403（免验密钥、IP 白名单及置顶「直接放行」路由除外）。",
     cookieTtl: "验证通过后，凭证在 60–604800 秒内有效，默认 4 小时。过期后，单页应用还有一段短暂的宽限期。",
     cookieDomain: "填入 example.com 可让 www 和 api 等子域共用凭证。留空则仅对当前主机名有效。",
     verifyRpm: "限制同一网段（IPv4 /24 或 IPv6 /48）每分钟提交验证的次数。默认值 0 适合企业或高校共用出口。",
@@ -130,6 +133,8 @@ export const help = {
       },
       "[geoip]": {
         "asn_db_file, country_db_file": "本地 ASN 和国家或地区数据库的 .mmdb 文件路径。",
+        "target_countries, non_target_action": '目标地区列表（如 ["CN", "HK"]）沿用现有路由和网络规则，配合 non_target_action 将其他国家设为 "escalate"（点击验证）、"deny"（403）或 "none"。',
+        "escalate_countries, deny_countries": '按两位 ISO 代码单独指定点击验证或 403 封禁的国家列表，如 ["US", "DE"]。',
         escalate_datacenter_asn: "设为 true 时，云机房访客访问无感路由须点击确认。",
         "escalate_asns, deny_asns": "分别指定须点击验证和直接封禁的 ASN，填写数字列表，如 [24940]。",
       },

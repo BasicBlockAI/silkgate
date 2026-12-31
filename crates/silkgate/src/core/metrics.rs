@@ -9,6 +9,7 @@ use silkgate_proto::{BotAction, GateLevel};
 
 use super::asn::{AsnTelemetryItem, AsnTrafficOutcome, IpNetworkIdentity};
 use super::bots::CrawlerKind;
+use super::country::{CountryCode, CountryTelemetryItem};
 use super::diagnostics::ProxyTopologyDiagnostics;
 use super::gearbox::AutoGearbox;
 use super::metrics_trends::TrafficTrendsCollector;
@@ -16,7 +17,7 @@ pub use super::metrics_trends::{
     SiteTrendSeriesView, TrendBucketPoint, TrendTrafficKind, TrendsSnapshot,
 };
 pub(super) use super::metrics_types::{
-    AsnAtomicStats, RouteAtomicStats, current_unix_sec, truncate_str,
+    AsnAtomicStats, CountryAtomicStats, RouteAtomicStats, current_unix_sec, truncate_str,
 };
 use super::metrics_types::{AtomicCrawlerBucket, RollingWindow60s};
 pub use super::metrics_types::{
@@ -32,6 +33,9 @@ pub(super) const MAX_TRACKED_ROUTES: usize = 256;
 /// Maximum distinct Autonomous System Numbers tracked concurrently for Top-ASN aggregation.
 pub(super) const MAX_TRACKED_ASNS: usize = 256;
 
+/// Maximum distinct ISO 3166-1 alpha-2 country codes tracked concurrently (`250` valid codes).
+pub(super) const MAX_TRACKED_COUNTRIES: usize = 256;
+
 /// Shared zero-DB telemetry collector with lock-free hot-path counters and bounded ring buffers.
 #[derive(Debug)]
 pub struct GatewayMetrics {
@@ -46,6 +50,7 @@ pub struct GatewayMetrics {
     pub(super) checkbox_challenges_solved: AtomicU64,
     pub(super) challenges_escalated: AtomicU64,
     pub(super) datacenter_escalations_total: AtomicU64,
+    pub(super) country_escalations_total: AtomicU64,
     pub(super) challenges_rejected: AtomicU64,
     pub(super) cookie_exports_blocked: AtomicU64,
     pub(super) replays_or_pools_blocked: AtomicU64,
@@ -61,6 +66,7 @@ pub struct GatewayMetrics {
     pub(super) spoofed_seo: AtomicCrawlerBucket,
     pub(super) routes: DashMap<String, RouteAtomicStats>,
     pub(super) asns: DashMap<u32, AsnAtomicStats>,
+    pub(super) countries: DashMap<CountryCode, CountryAtomicStats>,
     pub(super) trends: TrafficTrendsCollector,
     /// Embedded lock-free Origin-Aware Auto-Gearbox controller.
     pub gearbox: AutoGearbox,
@@ -92,6 +98,7 @@ impl GatewayMetrics {
             checkbox_challenges_solved: AtomicU64::new(0),
             challenges_escalated: AtomicU64::new(0),
             datacenter_escalations_total: AtomicU64::new(0),
+            country_escalations_total: AtomicU64::new(0),
             challenges_rejected: AtomicU64::new(0),
             cookie_exports_blocked: AtomicU64::new(0),
             replays_or_pools_blocked: AtomicU64::new(0),
@@ -107,6 +114,7 @@ impl GatewayMetrics {
             spoofed_seo: AtomicCrawlerBucket::default(),
             routes: DashMap::with_shard_amount(32),
             asns: DashMap::with_shard_amount(32),
+            countries: DashMap::with_shard_amount(32),
             trends: TrafficTrendsCollector::new(),
             gearbox: AutoGearbox::new(),
             diagnostics: ProxyTopologyDiagnostics::new(),
@@ -191,8 +199,18 @@ impl GatewayMetrics {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Records traffic volume by ASN within a strictly bounded `256`-entry map.
+    /// Records a `Silent -> Checkbox` escalation caused by a `[geoip]` country rule.
+    pub fn inc_country_escalation(&self) {
+        self.country_escalations_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records traffic volume by ASN and ISO country within strictly bounded `256`-entry maps.
     pub fn record_asn_traffic(&self, identity: &IpNetworkIdentity, outcome: AsnTrafficOutcome) {
+        if let Some(country) = CountryCode::from_normalized_ascii(&identity.country_code) {
+            // `CountryCode` has at most 250 valid ISO values (< MAX_TRACKED_COUNTRIES = 256).
+            self.countries.entry(country).or_default().record(outcome);
+        }
         let Some(asn) = identity.asn else {
             return;
         };
@@ -203,9 +221,10 @@ impl GatewayMetrics {
         if self.asns.len() >= MAX_TRACKED_ASNS {
             return;
         }
-        let stats = AsnAtomicStats::new(identity);
-        stats.record(outcome);
-        self.asns.insert(asn, stats);
+        self.asns
+            .entry(asn)
+            .or_insert_with(|| AsnAtomicStats::new(identity))
+            .record(outcome);
     }
 
     /// Records a rejected challenge verification attempt.
@@ -512,6 +531,26 @@ impl GatewayMetrics {
         });
         top_asns.truncate(12);
 
+        let mut top_countries: Vec<CountryTelemetryItem> = self
+            .countries
+            .iter()
+            .map(|entry| CountryTelemetryItem {
+                country: entry.key().as_str().to_owned(),
+                allowed: entry.value().allowed.load(Ordering::Relaxed),
+                challenged: entry.value().challenged.load(Ordering::Relaxed),
+                denied: entry.value().denied.load(Ordering::Relaxed),
+            })
+            .collect();
+        top_countries.sort_by(|left, right| {
+            let left_intercepted = left.challenged.saturating_add(left.denied);
+            let right_intercepted = right.challenged.saturating_add(right.denied);
+            right_intercepted
+                .cmp(&left_intercepted)
+                .then_with(|| right.allowed.cmp(&left.allowed))
+                .then_with(|| left.country.cmp(&right.country))
+        });
+        top_countries.truncate(12);
+
         let now_sec = current_unix_sec();
         let (recent_60s_passed, recent_60s_intercepted) = self.rolling_60s.sum_recent_60s(now_sec);
 
@@ -527,6 +566,7 @@ impl GatewayMetrics {
             checkbox_challenges_solved: self.checkbox_challenges_solved.load(Ordering::Relaxed),
             challenges_escalated: self.challenges_escalated.load(Ordering::Relaxed),
             datacenter_escalations_total: self.datacenter_escalations_total.load(Ordering::Relaxed),
+            country_escalations_total: self.country_escalations_total.load(Ordering::Relaxed),
             challenges_rejected: self.challenges_rejected.load(Ordering::Relaxed),
             cookie_exports_blocked: self.cookie_exports_blocked.load(Ordering::Relaxed),
             replays_or_pools_blocked: self.replays_or_pools_blocked.load(Ordering::Relaxed),
@@ -542,6 +582,7 @@ impl GatewayMetrics {
             spoofed_seo: self.spoofed_seo.load(),
             top_routes,
             top_asns,
+            top_countries,
             gearbox: self.gearbox.snapshot(),
             trends: self.trends.snapshot_at(now_sec),
         }

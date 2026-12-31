@@ -232,6 +232,8 @@ Optional `[[bots.remote_feeds]]` entries start empty. Each needs a `name` and `u
 - `asn_db_file` uses `./data/silkgate-asn.mmdb` to identify the network operator. `country_db_file` uses `./data/silkgate-country.mmdb` for the country. Missing files skip those lookups.
 - `escalate_datacenter_asn = true` can ask new cloud visitors for one click after the network database is installed.
 - `escalate_asns` and `deny_asns` both start as `[]`. The first adds networks for click verification. The second blocks entire networks in Enforce.
+- `target_countries = []` and `non_target_action = "none"` set regional defaults: when `non_target_action` is `"escalate"` or `"deny"`, `target_countries` must contain at least one 2-letter ISO code (for example `["CN", "HK", "MO", "TW"]`). Target countries follow existing route and network rules; `"escalate"` requires a checkbox on `silent` routes for other countries (while verified crawlers still follow `[bots]` rules), and `"deny"` returns `HTTP 403`.
+- `escalate_countries` and `deny_countries` both start as `[]` (`ISO 3166-1 alpha-2` codes such as `["US", "DE"]`; use `"GB"` for the United Kingdom). The three country lists cannot overlap. Explicit `deny_countries` and `escalate_countries` take priority over `non_target_action` (so a country in `escalate_countries` receives a checkbox even when `non_target_action = "deny"`). Unmapped or private IPs fall back to the route's normal rule.
 
 ### `[gearbox]` · Busy servers
 

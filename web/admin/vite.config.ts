@@ -5,6 +5,7 @@ export default defineConfig({
   esbuild: {
     jsx: "automatic",
     jsxImportSource: "preact",
+    legalComments: "none",
   },
   build: {
     target: "es2022",
@@ -12,5 +13,8 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     cssCodeSplit: false,
+    modulePreload: {
+      polyfill: false,
+    },
   },
 });

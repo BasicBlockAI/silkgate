@@ -262,6 +262,7 @@ impl SilkGateConfig {
     /// Rebuilds all derived in-memory `O(log N)` lookup indexes and canonicalizes host patterns after parsing or mutation.
     pub fn rebuild_compiled_indexes(&mut self) {
         self.security.rebuild_ip_sets();
+        self.geoip.canonicalize_lists();
         for site in &mut self.sites {
             if let Ok(canonical) = crate::core::route_policy::canonicalize_host_pattern(&site.host)
             {

@@ -6,6 +6,7 @@ import type {
   RouteRule,
   SiteRule,
 } from "../api/client";
+import { canonicalizeCountryList } from "./country-helpers";
 import {
   type AdvancedPolicyDraft,
   canonicalizeRouteHostScope,
@@ -49,12 +50,15 @@ export function createDraft(config: AdminConfigResponse): PolicyDraft {
 export function advancedInputErrors(config: AdminConfigResponse, draft: AdvancedPolicyDraft) {
   // An existing gateway may allow wider deny ranges. Only validate fields being edited.
   const saved = createAdvancedPolicyDraft(config);
+  const nonTargetAction = draft.nonTargetAction ?? "none";
+  const targetCountries = canonicalizeCountryList(draft.targetCountries);
   return {
     cookieDomain: draft.cookieDomain !== saved.cookieDomain ? validateCookieDomainInput(draft.cookieDomain) : null,
     contactEmail: draft.contactEmail !== saved.contactEmail ? validateContactEmailInput(draft.contactEmail) : null,
     legalUrl: draft.legalUrl !== saved.legalUrl ? validateLegalUrlInput(draft.legalUrl) : null,
     allowIps: draft.allowIpsInput !== saved.allowIpsInput ? validateIpCidrListInput(draft.allowIpsInput, "allow") : null,
     denyIps: draft.denyIpsInput !== saved.denyIpsInput ? validateIpCidrListInput(draft.denyIpsInput, "deny") : null,
+    targetCountries: nonTargetAction !== "none" && targetCountries.length === 0 ? ("targetCountriesRequired" as const) : null,
   } as const;
 }
 
@@ -73,12 +77,17 @@ function toPatch(
     rawExcludeInput === savedAdvanced.loggingExcludePathsInput
       ? normalizeLoggingPatch(config.logging).exclude_paths
       : parseLogExcludePathsInput(rawExcludeInput);
+  const nonTargetAction = advanced.nonTargetAction ?? "none";
+  const targetCountries = canonicalizeCountryList(advanced.targetCountries);
+  const escalateCountries = canonicalizeCountryList(advanced.escalateCountries);
+  const denyCountries = canonicalizeCountryList(advanced.denyCountries);
   if (
     !escalate ||
     !deny ||
     !excludePaths ||
     !isValidLogSize(normalizedLogging.max_file_size_mb) ||
-    !isValidLogMaxFiles(normalizedLogging.max_files)
+    !isValidLogMaxFiles(normalizedLogging.max_files) ||
+    (nonTargetAction !== "none" && targetCountries.length === 0)
   ) {
     return null;
   }
@@ -123,6 +132,18 @@ function toPatch(
       escalate_datacenter_asn: advanced.escalateDatacenterAsn,
       escalate_asns: escalate,
       deny_asns: deny,
+      ...(JSON.stringify(targetCountries) !== JSON.stringify(savedAdvanced.targetCountries) && {
+        target_countries: targetCountries,
+      }),
+      ...(nonTargetAction !== savedAdvanced.nonTargetAction && {
+        non_target_action: nonTargetAction,
+      }),
+      ...(JSON.stringify(escalateCountries) !== JSON.stringify(savedAdvanced.escalateCountries) && {
+        escalate_countries: escalateCountries,
+      }),
+      ...(JSON.stringify(denyCountries) !== JSON.stringify(savedAdvanced.denyCountries) && {
+        deny_countries: denyCountries,
+      }),
     },
     gearbox: advanced.gearbox,
     routes: routes.map((rule) => {

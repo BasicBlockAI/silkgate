@@ -1,5 +1,13 @@
+import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
+import {
+  countryFlagEmoji,
+  formatCountryName,
+  resolveEffectiveCountryStatus,
+  resolveExplicitCountryOverride,
+} from "../utils/country-helpers";
 import { CopyButton, Icon } from "./Controls";
+import { resolveUiLocale } from "./CountryPolicySection";
 import { GeoIpDownloadButton } from "./GeoIpDownloadButton";
 import type { OverviewProps } from "./OverviewPanel";
 import { TabPanel, Tabs } from "./Tabs";
@@ -41,32 +49,47 @@ function NetworkMap() {
   );
 }
 
-function Networks(props: OverviewProps) {
-  const { config, metrics, messages, onSetAsnRule, busy } = props;
-  const { geoip } = config;
+function EmptyGeoIpMap({
+  props,
+  title,
+  readyText,
+  dbLoaded,
+}: {
+  props: OverviewProps;
+  title: string;
+  readyText: string;
+  dbLoaded: boolean;
+}) {
+  const { messages } = props;
   const geoCommand = messages.ui.geoCommand;
-  const { topAsns: copy, ui } = messages;
-  const [snapshot, setSnapshot] = useState<typeof metrics.top_asns | null>(null);
-  const rows = snapshot ?? metrics.top_asns;
-  if (!rows.length) {
-    return (
-      <div class="empty map">
-        <NetworkMap />
-        <strong>{copy.empty}</strong>
-        <p>{geoip.asn_db_loaded ? ui.networkReady : ui.networkTip}</p>
-        {!geoip.asn_db_loaded && (
-          <div class="tools geoip-tools">
-            <GeoIpDownloadButton {...props} />
-            <div class="command">
-              <Icon name="terminal" />
-              <code>{geoCommand}</code>
-              <CopyButton value={geoCommand} messages={messages} compact />
-            </div>
+  return (
+    <div class="empty map">
+      <NetworkMap />
+      <strong>{title}</strong>
+      <p>{dbLoaded ? readyText : messages.ui.networkTip}</p>
+      {!dbLoaded && (
+        <div class="tools geoip-tools">
+          <GeoIpDownloadButton {...props} />
+          <div class="command">
+            <Icon name="terminal" />
+            <code>{geoCommand}</code>
+            <CopyButton value={geoCommand} messages={messages} compact />
           </div>
-        )}
-      </div>
-    );
-  }
+        </div>
+      )}
+    </div>
+  );
+}
+
+function HoldableRows<T>({
+  liveRows,
+  renderRow,
+}: {
+  liveRows: readonly T[];
+  renderRow: (row: T) => ComponentChildren;
+}) {
+  const [snapshot, setSnapshot] = useState<readonly T[] | null>(null);
+  const rows = snapshot ?? liveRows;
   return (
     <div
       class="network-rows"
@@ -77,7 +100,29 @@ function Networks(props: OverviewProps) {
         if (!event.currentTarget.contains(event.relatedTarget as Node)) setSnapshot(null);
       }}
     >
-      {rows.map((row) => {
+      {rows.map(renderRow)}
+    </div>
+  );
+}
+
+function Networks(props: OverviewProps) {
+  const { config, metrics, messages, onSetAsnRule, busy } = props;
+  const { geoip } = config;
+  const { topAsns: copy, ui } = messages;
+  if (!metrics.top_asns.length) {
+    return (
+      <EmptyGeoIpMap
+        props={props}
+        title={copy.empty}
+        readyText={ui.networkReady}
+        dbLoaded={geoip.asn_db_loaded}
+      />
+    );
+  }
+  return (
+    <HoldableRows
+      liveRows={metrics.top_asns}
+      renderRow={(row) => {
         const denied = geoip.deny_asns.includes(row.asn);
         const escalated = geoip.escalate_asns.includes(row.asn);
         return (
@@ -119,13 +164,119 @@ function Networks(props: OverviewProps) {
             </div>
           </div>
         );
-      })}
-    </div>
+      }}
+    />
+  );
+}
+
+function Countries(props: OverviewProps) {
+  const { config, metrics, messages, onSetCountryRule, busy } = props;
+  const { geoip } = config;
+  const { topCountries: copy, ui } = messages;
+  const locale = resolveUiLocale(messages);
+  const liveRows = metrics.top_countries ?? [];
+
+  if (!liveRows.length) {
+    return (
+      <EmptyGeoIpMap
+        props={props}
+        title={copy.empty}
+        readyText={copy.countryReady}
+        dbLoaded={geoip.country_db_loaded}
+      />
+    );
+  }
+
+  const regionalActive = (geoip.non_target_action ?? "none") !== "none";
+  const targetCount = geoip.target_countries?.length ?? 0;
+
+  return (
+    <HoldableRows
+      liveRows={liveRows}
+      renderRow={(row) => {
+        const status = resolveEffectiveCountryStatus(row.country, geoip);
+        const explicit = resolveExplicitCountryOverride(row.country, geoip);
+        const isSoleTarget = regionalActive && status === "target" && targetCount <= 1;
+        const canReset = explicit !== null && !isSoleTarget;
+        const flag = countryFlagEmoji(row.country);
+        const displayName = formatCountryName(row.country, locale);
+        return (
+          <div class="network" key={row.country}>
+            <div>
+              <strong>{flag ? `${flag} ${displayName}` : displayName}</strong>
+              {displayName !== row.country && <small>{row.country}</small>}
+            </div>
+            <div class="network-counts">
+              <span class="ok">
+                {copy.colAllowed} {row.allowed.toLocaleString()}
+              </span>
+              <span class="warn">
+                {copy.colChallenged} {row.challenged.toLocaleString()}
+              </span>
+              <span class="err">
+                {copy.colDenied} {row.denied.toLocaleString()}
+              </span>
+            </div>
+            <div class="tools">
+              {status === "denied" && <span class="badge badge-err">{ui.blocked}</span>}
+              {status === "escalated" && <span class="badge badge-warn">{ui.verify}</span>}
+              {status === "target" && <span class="badge badge-ok">{copy.targetBadge}</span>}
+              {onSetCountryRule && regionalActive && status !== "target" && (
+                <button
+                  class="btn small"
+                  disabled={busy}
+                  onClick={() => onSetCountryRule(row.country, "target")}
+                >
+                  {copy.targetButton}
+                </button>
+              )}
+              {onSetCountryRule && status !== "escalated" && !isSoleTarget && (
+                <button
+                  class="btn small"
+                  disabled={busy}
+                  onClick={() => onSetCountryRule(row.country, "escalate")}
+                >
+                  {copy.escalateButton}
+                </button>
+              )}
+              {onSetCountryRule && status !== "denied" && !isSoleTarget && (
+                <button
+                  class="btn small err"
+                  disabled={busy}
+                  onClick={() => onSetCountryRule(row.country, "deny")}
+                >
+                  {copy.denyButton}
+                </button>
+              )}
+              {onSetCountryRule && canReset && (
+                <button
+                  class="btn small"
+                  disabled={busy}
+                  onClick={() => onSetCountryRule(row.country, "clear")}
+                >
+                  {regionalActive && (explicit === "escalate" || explicit === "deny")
+                    ? copy.useRegionalButton
+                    : copy.clearButton}
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }}
+    />
   );
 }
 
 export function Intelligence(props: OverviewProps) {
-  const [tab, setTab] = useState<"networks" | "routes">("networks");
+  const { geoip } = props.config;
+  const hasCountryPolicy =
+    (geoip.non_target_action ?? "none") !== "none" ||
+    (geoip.escalate_countries?.length ?? 0) > 0 ||
+    (geoip.deny_countries?.length ?? 0) > 0 ||
+    (!props.metrics.top_asns.length && (props.metrics.top_countries?.length ?? 0) > 0);
+  const [tab, setTab] = useState<"countries" | "networks" | "routes">(
+    hasCountryPolicy ? "countries" : "networks",
+  );
   const { topRoutes: routes, overview } = props.messages;
   return (
     <section class="panel intelligence">
@@ -136,6 +287,15 @@ export function Intelligence(props: OverviewProps) {
           label={props.messages.topAsns.sectionTitle}
           onChange={setTab}
           options={[
+            {
+              id: "countries",
+              label: (
+                <>
+                  <Icon name="flag" />
+                  {overview.intelTabCountries}
+                </>
+              ),
+            },
             {
               id: "networks",
               label: (
@@ -158,7 +318,9 @@ export function Intelligence(props: OverviewProps) {
         />
       </div>
       <TabPanel id="intel" value={tab}>
-        {tab === "networks" ? (
+        {tab === "countries" ? (
+          <Countries {...props} />
+        ) : tab === "networks" ? (
           <Networks {...props} />
         ) : props.metrics.top_routes.length ? (
           <table aria-label={routes.sectionTitle}>

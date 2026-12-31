@@ -43,6 +43,7 @@ pub(super) fn has_valid_or_grace_cookie_headers(
     cookie_headers: &[Option<HeaderValue>; MAX_SAME_NAME_COOKIE_CANDIDATES],
     proto_hash: ProtocolProfileHash,
     now_unix: u64,
+    min_assurance: GateLevel,
 ) -> bool {
     let params = CookieVerifyParams {
         now_unix,
@@ -70,10 +71,14 @@ pub(super) fn has_valid_or_grace_cookie_headers(
                 params,
                 Some(&runtime.cookie_cache),
             );
-            if matches!(
-                verdict,
-                CookieVerdict::Valid { .. } | CookieVerdict::SpaExpiredGrace { .. }
-            ) {
+            let satisfied = match verdict {
+                CookieVerdict::Valid { assurance, .. }
+                | CookieVerdict::SpaExpiredGrace { assurance, .. } => {
+                    min_assurance != GateLevel::Checkbox || assurance == GateLevel::Checkbox
+                }
+                CookieVerdict::Invalid(_) => false,
+            };
+            if satisfied {
                 return true;
             }
             if inspected >= MAX_SAME_NAME_COOKIE_CANDIDATES {
@@ -84,11 +89,16 @@ pub(super) fn has_valid_or_grace_cookie_headers(
     false
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal cookie evaluation stage accepting borrowed request, route, and GeoIP step-up flags"
+)]
 pub(super) fn evaluate_cookie_stage(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
     input: &GateEvalInput<'_>,
     matched_route: ResolvedRoutePolicy,
+    requires_country_checkbox: bool,
     network_identity: &IpNetworkIdentity,
     now_unix: u64,
     is_observe: bool,
@@ -131,6 +141,9 @@ pub(super) fn evaluate_cookie_stage(
     if matched_route.level == GateLevel::Checkbox && assurance != GateLevel::Checkbox {
         return Err("step_up_checkbox_required");
     }
+    if requires_country_checkbox && assurance != GateLevel::Checkbox {
+        return Err("country_step_up_checkbox_required");
+    }
 
     if let Some(shield_block) = evaluate_api_shield_controls(
         runtime,
@@ -151,11 +164,9 @@ pub(super) fn evaluate_cookie_stage(
     if config.gearbox.enabled {
         runtime.metrics.gearbox.record_existing_human_hit(now_unix);
     }
-    if network_identity.asn.is_some() {
-        runtime
-            .metrics
-            .record_asn_traffic(network_identity, AsnTrafficOutcome::Allowed);
-    }
+    runtime
+        .metrics
+        .record_asn_traffic(network_identity, AsnTrafficOutcome::Allowed);
     Ok((
         GateDecision::Forward(ForwardDecision {
             renew_cookie,

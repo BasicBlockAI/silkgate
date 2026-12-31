@@ -40,6 +40,7 @@ const paths = {
   layers: "M3 5h18v3.2H3zM5.5 10.4h13v3.2h-13zM8 15.8h8V19H8z",
   ban: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M6 6l12 12",
   mail: "M2 5h20v14H2zM2 6l10 8 10-8",
+  flag: "M5 3v18M5 4h13l-2.5 4L18 12H5",
 };
 
 export type IconName = keyof typeof paths;

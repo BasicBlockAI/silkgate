@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use silkgate_proto::BotAction;
 
 use super::asn::{AsnTelemetryItem, AsnTrafficOutcome, IpNetworkIdentity};
+use super::country::CountryTelemetryItem;
 use super::gearbox::GearboxTelemetrySnapshot;
 use super::metrics_trends::TrendsSnapshot;
 
@@ -130,6 +131,9 @@ pub struct MetricsSnapshot {
     /// `Silent -> Checkbox` escalations triggered pre-challenge by cloud datacenter ASNs.
     #[serde(default)]
     pub datacenter_escalations_total: u64,
+    /// `Silent -> Checkbox` escalations triggered by `[geoip]` country rules.
+    #[serde(default)]
+    pub country_escalations_total: u64,
     /// Challenge submissions rejected (invalid proof, expired, replay, or rate limit).
     pub challenges_rejected: u64,
     /// Pass cookies rejected due to TLS/protocol profile mismatch (cookie export defense).
@@ -164,6 +168,9 @@ pub struct MetricsSnapshot {
     /// Top observed Autonomous Systems ordered by intercepted (`challenged + denied`) traffic.
     #[serde(default)]
     pub top_asns: Vec<AsnTelemetryItem>,
+    /// Top observed visitor ISO countries ordered by intercepted (`challenged + denied`) traffic.
+    #[serde(default)]
+    pub top_countries: Vec<CountryTelemetryItem>,
     /// Experimental opt-in Origin-Aware Auto-Gearbox live state.
     #[serde(default)]
     pub gearbox: GearboxTelemetrySnapshot,
@@ -238,6 +245,29 @@ impl AsnAtomicStats {
         }
     }
 
+    pub(super) fn record(&self, outcome: AsnTrafficOutcome) {
+        match outcome {
+            AsnTrafficOutcome::Allowed => {
+                self.allowed.fetch_add(1, Ordering::Relaxed);
+            }
+            AsnTrafficOutcome::Challenged => {
+                self.challenged.fetch_add(1, Ordering::Relaxed);
+            }
+            AsnTrafficOutcome::Denied => {
+                self.denied.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct CountryAtomicStats {
+    pub(super) allowed: AtomicU64,
+    pub(super) challenged: AtomicU64,
+    pub(super) denied: AtomicU64,
+}
+
+impl CountryAtomicStats {
     pub(super) fn record(&self, outcome: AsnTrafficOutcome) {
         match outcome {
             AsnTrafficOutcome::Allowed => {

@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub(crate) mod mmdb_country;
+
 use std::fs;
 use std::io;
 use std::ops::Deref;

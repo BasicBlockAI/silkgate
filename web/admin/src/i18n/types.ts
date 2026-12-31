@@ -74,6 +74,9 @@ export interface AdminLocaleMessages {
     readonly broadCidr: string;
     readonly invalidIp: string;
     readonly reservedAsn: string;
+    readonly targetCountriesRequired: string;
+    readonly invalidCountryCode: string;
+    readonly countryOverlap: string;
     readonly cookieDomain: string;
     readonly contactEmail: string;
     readonly legalUrl: string;
@@ -89,6 +92,7 @@ export interface AdminLocaleMessages {
     readonly savedHotReloaded: string;
     readonly pathAllowlisted: string;
     readonly asnRuleUpdated: string;
+    readonly countryRuleUpdated: string;
     readonly geoIpUpdated: string;
     readonly geoIpUpdateFailed: string;
     readonly ipRuleUpdated: string;
@@ -127,6 +131,7 @@ export interface AdminLocaleMessages {
     readonly cloudEscalatedLabel: string;
     readonly sessionIntegrityLabel: string;
     readonly apiShieldBlockedLabel: string;
+    readonly intelTabCountries: string;
     readonly intelTabNetworks: string;
     readonly intelTabRoutes: string;
     readonly recentTitle: string;
@@ -228,6 +233,20 @@ export interface AdminLocaleMessages {
     readonly colMaxLatency: string;
     readonly empty: string;
     readonly unitMs: string;
+  };
+  readonly topCountries: {
+    readonly sectionTitle: string;
+    readonly colAllowed: string;
+    readonly colChallenged: string;
+    readonly colDenied: string;
+    readonly targetBadge: string;
+    readonly escalateButton: string;
+    readonly denyButton: string;
+    readonly targetButton: string;
+    readonly clearButton: string;
+    readonly useRegionalButton: string;
+    readonly empty: string;
+    readonly countryReady: string;
   };
   readonly topAsns: {
     readonly sectionTitle: string;
@@ -460,6 +479,28 @@ export interface AdminLocaleMessages {
     readonly escalateAsnsLabel: string;
     readonly denyAsnsLabel: string;
     readonly asnListPlaceholder: string;
+    readonly countrySectionTitle: string;
+    readonly countrySectionSubtitle: string;
+    readonly countryDbMissingNotice: string;
+    readonly nonTargetNoneTitle: string;
+    readonly nonTargetNoneDesc: string;
+    readonly nonTargetEscalateTitle: string;
+    readonly nonTargetEscalateDesc: string;
+    readonly nonTargetDenyTitle: string;
+    readonly nonTargetDenyDesc: string;
+    readonly nonTargetDenySeoNotice: string;
+    readonly targetCountriesLabel: string;
+    readonly countryPresetsLabel: string;
+    readonly presetCnMainland: string;
+    readonly presetGreaterChina: string;
+    readonly presetApac: string;
+    readonly presetNaEu: string;
+    readonly presetClear: string;
+    readonly escalateCountriesLabel: string;
+    readonly denyCountriesLabel: string;
+    readonly countryPickerPlaceholder: string;
+    readonly countryRemoveAria: string;
+    readonly countryNoMatches: string;
     readonly gearboxTitle: string;
     readonly gearboxEnabledLabel: string;
     readonly gearboxSensitivityLabel: string;
@@ -505,6 +546,10 @@ export interface AdminLocaleMessages {
     readonly allowlistedBadge: string;
     readonly blockIpButton: string;
     readonly unblockIpButton: string;
+    readonly escalateCountryButton: string;
+    readonly clearCountryButton: string;
+    readonly targetCountryButton: string;
+    readonly useRegionalCountryButton: string;
     readonly confirmBlockUntrustedCdnIp: string;
     readonly empty: string;
     readonly categories: Record<string, string>;

@@ -14,13 +14,14 @@ pub mod security;
 pub mod server;
 pub mod sites;
 pub mod store;
+mod store_geoip;
 mod toml_patch;
 pub(crate) mod validate;
 
 pub use bot_feeds::{BUILTIN_OFFICIAL_BOT_FEEDS, RemoteBotFeedConfig};
 pub use challenge::ChallengePageConfig;
 pub use gearbox::GearboxConfig;
-pub use geoip::{AsnRuleMode, GeoIpConfig, GeoIpPolicyPatch};
+pub use geoip::{AsnRuleMode, CountryRuleMode, GeoIpConfig, GeoIpPolicyPatch};
 pub use logging::{EventLogMode, LogDetail, LogScope, LoggingConfig, LoggingPolicyPatch};
 pub use raw_toml::{REDACTED_TOML_SECRET, TomlValidationSummary};
 pub use schema::{
@@ -36,6 +37,8 @@ pub use store::{AdminConfigPatch, ConfigStore};
 
 #[cfg(test)]
 mod tests_config;
+#[cfg(test)]
+mod tests_country_config;
 #[cfg(test)]
 mod tests_coverage;
 #[cfg(test)]

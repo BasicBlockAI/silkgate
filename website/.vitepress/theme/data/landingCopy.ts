@@ -31,7 +31,7 @@ function embeddedAssets(probe: string, challenge: string, sdk: string, admin: st
     { label: probe, kib: 16, size: "< 16 KiB", icon: "speed" },
     { label: challenge, kib: 4, size: "< 4 KiB", icon: "check" },
     { label: sdk, kib: 2, size: "< 2 KiB", icon: "api" },
-    { label: admin, kib: 100, size: "< 100 KiB", icon: "browser" },
+    { label: admin, kib: 120, size: "< 120 KiB", icon: "browser" },
   ] as const;
 }
 

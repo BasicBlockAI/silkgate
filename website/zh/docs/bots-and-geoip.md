@@ -35,6 +35,23 @@ feed_refresh_secs = 43200
 2. SilkGate 校验并加载两个 `.mmdb` 文件。一个查国家或地区，另一个查这段 IP 属于哪个网络。网络的编号叫 **ASN**。
 3. 访问一个页面，查看新日志。之后查询都在本机完成。没有下载时网站也能运行，只是缺少相应的归属信息。
 
+### 按国家或地区设验证规则
+
+主要面向特定地区的网站，可在控制台**防护策略 → 国家与地区策略**里选择预设（也可以在 `silkgate.toml` 的 `[geoip]` 里配置）：
+
+```toml
+[geoip]
+target_countries = ["CN", "HK", "MO", "TW"]
+non_target_action = "escalate"
+deny_countries = []
+```
+
+- **`non_target_action = "escalate"`（推荐）**：`target_countries` 里的地区沿用现有路由与网络规则；其他国家在无感路由上改为点一下勾选框（出国或使用异地网络的访客点一下就能进），已认证爬虫仍按 `[bots]` 规则处理。
+- **单独指定某个国家**：`escalate_countries` 和 `deny_countries` 填两位 ISO 国家代码（如 `"US"`、`"DE"`，英国填 `"GB"`），优先级高于 `non_target_action`，也可在**流量总览 → 来源国家**列表里一键切换。
+- **不会受影响的请求**：排在前面的 `exempt` 回调路径（如支付 Webhook）、`allow_ips`、`X-Silkgate-Bypass`、Let's Encrypt 证书校验路径以及控制台本身都会在国家规则之前处理。若把 `non_target_action` 设为 `"deny"`，除 `escalate_countries` 外，非目标地区的浏览器和搜索引擎节点都会收到 `403`。
+
+### 云机房 ASN
+
 同学开着 VPN 来看博客，出口地址可能正好在云机房。装好 ASN 库且保留 `escalate_datacenter_asn = true` 时，单凭这一点，只会让新访客从无感验证改为**点一下确认**。若手动把编号加进 `deny_asns`，整个网络都可能收到 `403`，要先弄清楚谁在共用它。
 
 ## 什么时候值得开启过载保护

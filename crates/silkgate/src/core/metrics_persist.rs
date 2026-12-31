@@ -6,10 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use super::asn::AsnTelemetryItem;
+use super::country::{CountryCode, CountryTelemetryItem};
 use super::metrics::{
-    AsnAtomicStats, CrawlerBucketCounts, GatewayMetrics, INTERCEPT_RING_CAPACITY, InterceptRecord,
-    MAX_TRACKED_ASNS, MAX_TRACKED_ROUTES, MetricsSnapshot, RouteAtomicStats, current_unix_sec,
-    truncate_str,
+    AsnAtomicStats, CountryAtomicStats, CrawlerBucketCounts, GatewayMetrics,
+    INTERCEPT_RING_CAPACITY, InterceptRecord, MAX_TRACKED_ASNS, MAX_TRACKED_COUNTRIES,
+    MAX_TRACKED_ROUTES, MetricsSnapshot, RouteAtomicStats, current_unix_sec, truncate_str,
 };
 use super::metrics_trends::TrendsSnapshot;
 
@@ -65,6 +66,9 @@ pub struct PersistedTelemetry {
     /// Pre-challenge `Silent -> Checkbox` escalations triggered by cloud datacenter ASNs.
     #[serde(default)]
     pub datacenter_escalations_total: u64,
+    /// `Silent -> Checkbox` escalations triggered by `[geoip]` country rules.
+    #[serde(default)]
+    pub country_escalations_total: u64,
     /// Challenge submissions rejected.
     #[serde(default)]
     pub challenges_rejected: u64,
@@ -107,6 +111,9 @@ pub struct PersistedTelemetry {
     /// Bounded Autonomous System aggregation table (`<= 256` entries).
     #[serde(default)]
     pub asns: Vec<AsnTelemetryItem>,
+    /// Bounded ISO country aggregation table (`<= 256` entries).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub countries: Vec<CountryTelemetryItem>,
     /// Next monotonic sequence ID for `intercepts`.
     #[serde(default)]
     pub next_intercept_id: u64,
@@ -143,6 +150,7 @@ impl GatewayMetrics {
         mix(self.checkbox_challenges_solved.load(Ordering::Relaxed));
         mix(self.challenges_escalated.load(Ordering::Relaxed));
         mix(self.datacenter_escalations_total.load(Ordering::Relaxed));
+        mix(self.country_escalations_total.load(Ordering::Relaxed));
         mix(self.challenges_rejected.load(Ordering::Relaxed));
         mix(self.cookie_exports_blocked.load(Ordering::Relaxed));
         mix(self.replays_or_pools_blocked.load(Ordering::Relaxed));
@@ -205,6 +213,19 @@ impl GatewayMetrics {
         asns.sort_by_key(|item| item.asn);
         asns.truncate(MAX_TRACKED_ASNS);
 
+        let mut countries: Vec<CountryTelemetryItem> = self
+            .countries
+            .iter()
+            .map(|entry| CountryTelemetryItem {
+                country: entry.key().as_str().to_owned(),
+                allowed: entry.value().allowed.load(Ordering::Relaxed),
+                challenged: entry.value().challenged.load(Ordering::Relaxed),
+                denied: entry.value().denied.load(Ordering::Relaxed),
+            })
+            .collect();
+        countries.sort_by(|left, right| left.country.cmp(&right.country));
+        countries.truncate(MAX_TRACKED_COUNTRIES);
+
         let intercepts: Vec<InterceptRecord> = {
             let ring = self
                 .intercepts
@@ -224,6 +245,7 @@ impl GatewayMetrics {
             checkbox_challenges_solved: self.checkbox_challenges_solved.load(Ordering::Relaxed),
             challenges_escalated: self.challenges_escalated.load(Ordering::Relaxed),
             datacenter_escalations_total: self.datacenter_escalations_total.load(Ordering::Relaxed),
+            country_escalations_total: self.country_escalations_total.load(Ordering::Relaxed),
             challenges_rejected: self.challenges_rejected.load(Ordering::Relaxed),
             cookie_exports_blocked: self.cookie_exports_blocked.load(Ordering::Relaxed),
             replays_or_pools_blocked: self.replays_or_pools_blocked.load(Ordering::Relaxed),
@@ -238,6 +260,7 @@ impl GatewayMetrics {
             spoofed_seo: self.spoofed_seo.load(),
             routes,
             asns,
+            countries,
             next_intercept_id: self.next_intercept_id.load(Ordering::Relaxed),
             intercepts,
             trends: self.trends.snapshot_at(current_unix_sec()),
@@ -267,6 +290,8 @@ impl GatewayMetrics {
             .store(saved.challenges_escalated, Ordering::Relaxed);
         self.datacenter_escalations_total
             .store(saved.datacenter_escalations_total, Ordering::Relaxed);
+        self.country_escalations_total
+            .store(saved.country_escalations_total, Ordering::Relaxed);
         self.challenges_rejected
             .store(saved.challenges_rejected, Ordering::Relaxed);
         self.cookie_exports_blocked
@@ -313,6 +338,23 @@ impl GatewayMetrics {
                     as_org: truncate_str(&item.as_org, 48),
                     country: truncate_str(&item.country, 4),
                     is_datacenter: item.is_datacenter,
+                    allowed: AtomicU64::new(item.allowed),
+                    challenged: AtomicU64::new(item.challenged),
+                    denied: AtomicU64::new(item.denied),
+                },
+            );
+        }
+
+        self.countries.clear();
+        for item in saved.countries.into_iter().take(MAX_TRACKED_COUNTRIES) {
+            let Some(code) = CountryCode::from_normalized_ascii(&item.country)
+                .or_else(|| CountryCode::parse(&item.country).ok())
+            else {
+                continue;
+            };
+            self.countries.insert(
+                code,
+                CountryAtomicStats {
                     allowed: AtomicU64::new(item.allowed),
                     challenged: AtomicU64::new(item.challenged),
                     denied: AtomicU64::new(item.denied),
@@ -379,6 +421,7 @@ impl GatewayMetrics {
             checkbox_challenges_solved: 0,
             challenges_escalated: 0,
             datacenter_escalations_total: 0,
+            country_escalations_total: 0,
             challenges_rejected: 0,
             cookie_exports_blocked: 0,
             replays_or_pools_blocked: 0,
@@ -393,6 +436,7 @@ impl GatewayMetrics {
             spoofed_seo: CrawlerBucketCounts::default(),
             routes: Vec::new(),
             asns: Vec::new(),
+            countries: Vec::new(),
             next_intercept_id: 1,
             intercepts: Vec::new(),
             trends: TrendsSnapshot::default(),

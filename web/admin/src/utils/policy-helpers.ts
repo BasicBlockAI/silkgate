@@ -9,10 +9,12 @@ import type {
   BotsConfig,
   GearboxConfig,
   LoggingPolicyPatch,
+  NonTargetCountryAction,
   RouteRule,
 } from "../api/client";
 import { DEFAULT_LOGGING } from "../api/client";
 import type { AdminLocaleMessages } from "../i18n/types";
+import { canonicalizeCountryList } from "./country-helpers";
 import { randomAlphanumeric } from "./random";
 import { splitIpCsvInput } from "./field-validators";
 import {
@@ -126,6 +128,10 @@ export interface AdvancedPolicyDraft {
   readonly escalateDatacenterAsn: boolean;
   readonly escalateAsnsInput: string;
   readonly denyAsnsInput: string;
+  readonly targetCountries: readonly string[];
+  readonly nonTargetAction: NonTargetCountryAction;
+  readonly escalateCountries: readonly string[];
+  readonly denyCountries: readonly string[];
   readonly gearbox: GearboxConfig;
 }
 
@@ -150,6 +156,10 @@ export function createAdvancedPolicyDraft(config: AdminConfigResponse): Advanced
     escalateDatacenterAsn: config.geoip.escalate_datacenter_asn,
     escalateAsnsInput: config.geoip.escalate_asns.join(", "),
     denyAsnsInput: config.geoip.deny_asns.join(", "),
+    targetCountries: canonicalizeCountryList(config.geoip.target_countries),
+    nonTargetAction: config.geoip.non_target_action ?? "none",
+    escalateCountries: canonicalizeCountryList(config.geoip.escalate_countries),
+    denyCountries: canonicalizeCountryList(config.geoip.deny_countries),
     gearbox: config.gearbox,
   };
 }
@@ -674,6 +684,10 @@ export interface AdvancedCustomizationSummaryInput {
   readonly escalateDatacenterAsn: boolean;
   readonly escalateAsnsInput: string;
   readonly denyAsnsInput: string;
+  readonly targetCountries?: readonly string[];
+  readonly nonTargetAction?: NonTargetCountryAction;
+  readonly escalateCountries?: readonly string[];
+  readonly denyCountries?: readonly string[];
   readonly cookieDomain: string;
   readonly strictIp: boolean;
   readonly exemptStaticAssets?: boolean;
@@ -698,6 +712,11 @@ export function countAdvancedCustomizations(input: AdvancedCustomizationSummaryI
   if (!input.escalateDatacenterAsn) count += 1;
   if (input.escalateAsnsInput.trim().length > 0) count += 1;
   if (input.denyAsnsInput.trim().length > 0) count += 1;
+  if ((input.nonTargetAction && input.nonTargetAction !== "none") || (input.targetCountries?.length ?? 0) > 0) {
+    count += 1;
+  }
+  if ((input.escalateCountries?.length ?? 0) > 0) count += 1;
+  if ((input.denyCountries?.length ?? 0) > 0) count += 1;
   if (input.cookieDomain.trim().length > 0) count += 1;
   if (input.strictIp) count += 1;
   if (input.exemptStaticAssets === false) count += 1;

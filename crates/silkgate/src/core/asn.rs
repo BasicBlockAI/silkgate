@@ -106,8 +106,16 @@ impl IpNetworkIdentity {
             .map_or_else(String::new, |text| text.chars().take(48).collect());
         let normalized_country = country_code
             .map(str::trim)
-            .filter(|code| code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()))
-            .map_or_else(String::new, str::to_ascii_uppercase);
+            .and_then(|code| {
+                if code.eq_ignore_ascii_case("UK") {
+                    Some(String::from("GB"))
+                } else {
+                    super::country::CountryCode::parse(code)
+                        .ok()
+                        .map(|valid| valid.as_str().to_owned())
+                }
+            })
+            .unwrap_or_default();
         let is_datacenter = asn.is_some_and(|number| {
             is_known_datacenter_asn(
                 number,

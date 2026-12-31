@@ -105,6 +105,11 @@ country_db_file = "./data/silkgate-country.mmdb"
 escalate_datacenter_asn = true
 escalate_asns = []            # Additional ASNs forced to escalate `silent -> checkbox` (e.g. [24940, 14061])
 deny_asns = []                # Emergency ASNs blocked immediately with HTTP 403
+# Optional ISO 3166-1 alpha-2 country policy (requires `country_db_file`; unmapped/private IPs fail open safely):
+target_countries = []         # Primary visitor countries keeping default route verification (e.g. ["CN", "HK", "MO", "TW"])
+non_target_action = "none"    # "none" (default) | "escalate" (recommended: 1-click checkbox, preserves verified SEO crawlers) | "deny" (HTTP 403)
+escalate_countries = []       # Specific countries forced to escalate `silent -> checkbox` (e.g. ["RU", "BR"])
+deny_countries = []           # Specific countries blocked immediately with HTTP 403
 
 [gearbox]
 # [Experimental] Opt-in Origin-Aware Auto-Gearbox (`enabled = false` by default).

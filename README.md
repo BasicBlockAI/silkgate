@@ -132,7 +132,7 @@ SilkGate Reverse Proxy (pass + headers)  #######                        36,500  
 | :--- | ---: | :--- |
 | **Static Linux binary (`silkgate`)** | **`9.8 MiB`** | Statically linked with `musl`, no dynamic library dependencies (`< 10 MiB` CI limit) |
 | **Resident memory (`VmRSS`)** | **`13.1 MiB` idle** | **`30.8 MiB`** with 64 concurrent connections (`< 50 MiB` with offline Country and ASN `.mmdb` databases loaded) |
-| **Embedded web assets** | **`15.6 KiB` WASM** | `3.9 KiB` verification page · `1.98 KiB` signing SDK · `95.0 KiB` Web Console (page, SDK, and console sizes are gzipped; WASM is uncompressed) |
+| **Embedded web assets** | **`15.6 KiB` WASM** | `3.9 KiB` verification page · `1.98 KiB` signing SDK · `101.7 KiB` Web Console (page, SDK, and console sizes are gzipped; WASM is uncompressed) |
 | **Pass cookie check (1 core)** | **`137.6 ns`** (`7.27 M/s`) | Includes TLS/HTTP profile checks on session cache hit (`3.09 µs` for full `AES-256-GCM` decrypt on cache miss) |
 | **API signature & replay check (1 core)** | **`1.11 µs`** (`900 K/s`) | Verifies `X-Silkgate-Sig` MAC and checks replays across a `2,048`-request sliding window |
 | **IP range lookup (1 core)** | **`22.5 ns`** (`44.5 M/s`) | Binary search across `8,192` merged IPv4 `/24` ranges |

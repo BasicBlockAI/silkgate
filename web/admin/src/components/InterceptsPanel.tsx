@@ -1,7 +1,17 @@
 import type { ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
-import type { AdminConfigResponse, InterceptRecord, IpRuleMode } from "../api/client";
+import type {
+  AdminConfigResponse,
+  CountryRuleMode,
+  InterceptRecord,
+  IpRuleMode,
+} from "../api/client";
 import type { AdminLocaleMessages } from "../i18n/types";
+import {
+  normalizeCountryCode,
+  resolveEffectiveCountryStatus,
+  resolveExplicitCountryOverride,
+} from "../utils/country-helpers";
 import { downloadFile } from "../utils/download";
 import {
   type InterceptFilterKind,
@@ -30,6 +40,7 @@ interface InterceptsProps {
   modeSwitcher?: ComponentChildren;
   onAllowlist: (path: string, host?: string) => Promise<boolean>;
   onSetIpRule: (ip: string, mode: IpRuleMode) => Promise<boolean>;
+  onSetCountryRule?: (country: string, mode: CountryRuleMode) => Promise<boolean>;
 }
 
 export function InterceptsPanel({
@@ -40,6 +51,7 @@ export function InterceptsPanel({
   modeSwitcher,
   onAllowlist,
   onSetIpRule,
+  onSetCountryRule,
 }: InterceptsProps) {
   const [filter, setFilter] = useState<InterceptFilterKind>("all");
   const [domainFilter, setDomainFilter] = useState("");
@@ -106,6 +118,15 @@ export function InterceptsPanel({
   function remedies(row: InterceptRecord) {
     const blocked = isIpInDenyList(row.client_ip, config.security.deny_ips);
     const exempt = isPathExemptByFirstMatch(row.path, config.routes, row.host);
+    const countryCode = onSetCountryRule ? normalizeCountryCode(row.country ?? "") : null;
+    const regionalActive = (config.geoip.non_target_action ?? "none") !== "none";
+    const countryStatus = countryCode ? resolveEffectiveCountryStatus(countryCode, config.geoip) : "default";
+    const countryExplicit = countryCode ? resolveExplicitCountryOverride(countryCode, config.geoip) : null;
+    const isSoleTarget =
+      regionalActive &&
+      countryStatus === "target" &&
+      (config.geoip.target_countries?.length ?? 0) <= 1;
+
     return (
       <>
         {exempt ? (
@@ -121,6 +142,40 @@ export function InterceptsPanel({
             </button>
           )
         )}
+        {countryCode && onSetCountryRule && regionalActive && countryStatus !== "target" && (
+          <button
+            class="btn small"
+            disabled={busy}
+            onClick={() => onSetCountryRule(countryCode, "target")}
+          >
+            {copy.targetCountryButton.replace("{country}", countryCode)}
+          </button>
+        )}
+        {countryCode && onSetCountryRule && (countryExplicit === "escalate" || countryExplicit === "deny") && (
+          <button
+            class="btn small"
+            disabled={busy}
+            onClick={() => onSetCountryRule(countryCode, "clear")}
+          >
+            {(regionalActive ? copy.useRegionalCountryButton : copy.clearCountryButton).replace(
+              "{country}",
+              countryCode,
+            )}
+          </button>
+        )}
+        {countryCode &&
+          onSetCountryRule &&
+          countryExplicit === null &&
+          countryStatus === "default" &&
+          !isSoleTarget && (
+            <button
+              class="btn small"
+              disabled={busy}
+              onClick={() => onSetCountryRule(countryCode, "escalate")}
+            >
+              {copy.escalateCountryButton.replace("{country}", countryCode)}
+            </button>
+          )}
         {!isLoopbackIp(row.client_ip) && (
           <button
             class={`btn small ${blocked ? "ok" : "err"}`}

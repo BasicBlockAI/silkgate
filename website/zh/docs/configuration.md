@@ -232,6 +232,8 @@ level = "silent"
 - `asn_db_file` 用 `./data/silkgate-asn.mmdb` 查网络运营方，`country_db_file` 用 `./data/silkgate-country.mmdb` 查国家或地区。缺少相应文件会跳过查询。
 - `escalate_datacenter_asn = true`，安装网络归属库后，来自云机房的新访客可能需要点一下。
 - `escalate_asns` 和 `deny_asns` 初始都是 `[]`。前者给指定网络增加点击验证，后者在正式防护时直接封禁整个网络。
+- `target_countries = []` 与 `non_target_action = "none"` 用于按地区设置默认策略：当 `non_target_action` 设为 `"escalate"` 或 `"deny"` 时，`target_countries` 至少填写一个两位 ISO 代码（如 `["CN", "HK", "MO", "TW"]`）。目标地区沿用现有路由与网络规则；`"escalate"` 会让其他国家在无感路由上改为点击验证（已认证爬虫仍按 `[bots]` 规则处理），`"deny"` 则直接返回 `403`。
+- `escalate_countries` 和 `deny_countries` 初始都是 `[]`（填写两位 `ISO 3166-1` 国家或地区代码，如 `["US", "DE"]`，英国填 `"GB"`）。三个国家列表不能重叠；`deny_countries` 与 `escalate_countries` 的优先级高于 `non_target_action`（例如 `non_target_action = "deny"` 时，列入 `escalate_countries` 的国家仍走点击验证而非 `403`）。内网 IP 或未查到归属的 IP 按原路由规则处理。
 
 ### `[gearbox]` · 网站忙不过来时
 

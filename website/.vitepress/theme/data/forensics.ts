@@ -6,11 +6,13 @@ const reasons: Record<string, keyof ShowcaseLocaleCopy["signals"]> = {
   dynamic_sig_replay_blocked: "repeated", cookie_expired: "expired",
   cookie_expired_refresh: "expired", missing_dynamic_sig: "missing", session_rate_limited: "quota", session_rpm_exceeded: "quota",
   cookie_proto_mismatch: "profile", cookie_integrity: "cookie", datacenter_asn_escalated: "cloud",
+  country_escalated: "country", non_target_country_escalated: "country", country_step_up_checkbox_required: "country",
+  country_denied: "country", non_target_country_denied: "country",
   missing_cookie: "first", step_up_checkbox_required: "route", fcrdns_or_cidr_failed: "spoofed",
 };
 const categories: Record<string, keyof ShowcaseLocaleCopy["signals"]> = {
   spoofed_seo: "spoofed", ai_training: "training", ai_coding: "reader",
-  cookie_integrity: "cookie", api_shield: "api",
+  cookie_integrity: "cookie", api_shield: "api", geoip_policy: "country",
 };
 const actions: Record<string, keyof ShowcaseLocaleCopy["decisions"]> = {
   passed_silent: "silent", passed_checkbox: "clicked", failed_challenge: "failed",

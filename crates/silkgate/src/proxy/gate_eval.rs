@@ -3,27 +3,23 @@
 //! Short-circuits disabled optional features (`allow_ips`, `deny_ips`, `gearbox`, `expose_identity_headers`)
 //! in `~1-2 ns` with zero eager heap allocations on the verified-human fast path.
 
-use http::{HeaderMap, HeaderValue, Method, header};
+use http::{HeaderMap, Method, header};
 use silkgate_proto::GateLevel;
 
-use super::gate_stages::{
-    conclude_deny_or_observe, evaluate_cookie_stage, evaluate_crawler_stage,
-    has_valid_or_grace_cookie_headers,
-};
-use super::handlers::{
-    IngressTrace, InterceptHttpContext, MAX_SAME_NAME_COOKIE_CANDIDATES, ProxyRuntime, header_str,
-};
+use super::gate_stages::{conclude_deny_or_observe, evaluate_cookie_stage, evaluate_crawler_stage};
+use super::handlers::{InterceptHttpContext, ProxyRuntime, header_str};
 use super::rfc9110::UpstreamIdentityHeaders;
-use crate::config::{
-    BYPASS_TOKEN_HEADER, EventLogMode, LogDetail, ProtectionMode, ResolvedRoutePolicy,
-    SilkGateConfig,
+pub(super) use super::static_mime_guard::{
+    StaticMimeCheckOutcome, UnverifiedStaticMimeGuard, evaluate_unverified_static_mime_leak,
 };
-use crate::core::asn::{AsnDisposition, AsnTrafficOutcome, IpNetworkIdentity, evaluate_asn_policy};
+use crate::config::{BYPASS_TOKEN_HEADER, ProtectionMode, ResolvedRoutePolicy, SilkGateConfig};
+use crate::core::asn::{AsnTrafficOutcome, IpNetworkIdentity};
 use crate::core::bots::{
     ProtocolExemptionRequest, has_exempt_static_extension, is_denied_ai_training_user_agent,
     is_rfc_protocol_handshake,
 };
 use crate::core::cookie::{CanonicalSubnet, ProtocolProfileHash};
+use crate::core::country::{GeoIpDisposition, evaluate_geoip_policy};
 use crate::core::gearbox::GearboxGear;
 use crate::core::metrics::{InterceptEvent, TrendTrafficKind};
 
@@ -160,15 +156,18 @@ async fn evaluate_gate_policy_inner(
         .geoip
         .lookup(input.client_ip, &config.geoip, now_unix);
     let route_level = matched_route.level;
-    let asn_disposition = evaluate_asn_policy(
-        route_level,
-        &network_identity,
-        config.geoip.escalate_datacenter_asn,
-        &config.geoip.escalate_asns,
-        &config.geoip.deny_asns,
-    );
-    if asn_disposition == AsnDisposition::Deny403 {
-        record_denied_asn_intercept(runtime, config, &input, &network_identity, is_observe);
+    let geoip_disposition =
+        evaluate_geoip_policy(config.geoip.policy_input(route_level, &network_identity));
+    if let Some((category, reason)) = geoip_disposition.deny_category_and_reason() {
+        record_denied_geoip_intercept(
+            runtime,
+            config,
+            &input,
+            &network_identity,
+            is_observe,
+            category,
+            reason,
+        );
         return (
             conclude_deny_or_observe(is_observe, network_identity),
             Some(TrendTrafficKind::Blocked),
@@ -212,6 +211,7 @@ async fn evaluate_gate_policy_inner(
         config,
         &input,
         matched_route,
+        geoip_disposition.requires_country_checkbox(),
         &network_identity,
         now_unix,
         is_observe,
@@ -243,7 +243,7 @@ async fn evaluate_gate_policy_inner(
             &input,
             VisitorChallengeOutcomeInput {
                 route_level,
-                asn_disposition,
+                geoip_disposition,
                 reject_reason_label,
                 user_agent,
                 network_identity,
@@ -257,7 +257,7 @@ async fn evaluate_gate_policy_inner(
 
 struct VisitorChallengeOutcomeInput<'a> {
     route_level: GateLevel,
-    asn_disposition: AsnDisposition,
+    geoip_disposition: GeoIpDisposition,
     reject_reason_label: &'static str,
     user_agent: &'a str,
     network_identity: IpNetworkIdentity,
@@ -265,12 +265,14 @@ struct VisitorChallengeOutcomeInput<'a> {
     is_observe: bool,
 }
 
-fn record_denied_asn_intercept(
+fn record_denied_geoip_intercept(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
     input: &GateEvalInput<'_>,
     network_identity: &IpNetworkIdentity,
     is_observe: bool,
+    category: &'static str,
+    reason: &'static str,
 ) {
     let ip_text = input.client_ip.to_string();
     let user_agent = header_str(input.headers, header::USER_AGENT.as_str()).unwrap_or("");
@@ -287,8 +289,8 @@ fn record_denied_asn_intercept(
             method: input.method.as_str(),
             path: input.path,
             user_agent,
-            category: "asn_policy",
-            reason: "asn_denied",
+            category,
+            reason,
             action: if is_observe {
                 "observe_deny_403"
             } else {
@@ -444,152 +446,6 @@ fn evaluate_ip_and_exempt_fast_stages(
     None
 }
 
-/// Zero-heap-allocation (`Bytes`-refcounted) request metadata captured on catch-all static-extension
-/// guesses so cookie verification and telemetry run ONLY if the origin responds with dynamic `2xx` MIME.
-pub(super) struct UnverifiedStaticMimeGuard {
-    client_ip: std::net::IpAddr,
-    proto_hash: ProtocolProfileHash,
-    method: Method,
-    query: Option<String>,
-    user_agent: Option<HeaderValue>,
-    referer: Option<HeaderValue>,
-    cookie_headers: [Option<HeaderValue>; MAX_SAME_NAME_COOKIE_CANDIDATES],
-}
-
-impl UnverifiedStaticMimeGuard {
-    #[must_use]
-    pub(super) fn capture(
-        config: &SilkGateConfig,
-        client_ip: std::net::IpAddr,
-        proto_hash: ProtocolProfileHash,
-        method: &Method,
-        query: Option<&str>,
-        headers: &HeaderMap,
-    ) -> Self {
-        let mut cookie_headers: [Option<HeaderValue>; MAX_SAME_NAME_COOKIE_CANDIDATES] =
-            std::array::from_fn(|_| None);
-        for (slot, val) in cookie_headers
-            .iter_mut()
-            .zip(headers.get_all(header::COOKIE).iter())
-        {
-            *slot = Some(val.clone());
-        }
-        let is_forensic = config.logging.event_log != EventLogMode::Off
-            && config.logging.detail == LogDetail::Forensic;
-        Self {
-            client_ip,
-            proto_hash,
-            method: method.clone(),
-            query: is_forensic.then(|| query.map(str::to_owned)).flatten(),
-            user_agent: headers.get(header::USER_AGENT).cloned(),
-            referer: is_forensic
-                .then(|| headers.get(header::REFERER).cloned())
-                .flatten(),
-            cookie_headers,
-        }
-    }
-}
-
-/// Disposition when a catch-all static-extension request receives a dynamic `2xx` `Content-Type`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StaticMimeCheckOutcome {
-    AuthorizedByCookie,
-    Block403,
-    ObservedIntercept,
-}
-
-/// Evaluates lazily on the cold path when a catch-all static-extension request receives a dynamic
-/// `2xx` `Content-Type`: permits verified-cookie holders (`0%` false positives) and blocks/observes scrapers.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Private cold-path post-origin MIME check accepting borrowed request and transport metadata"
-)]
-pub(super) fn evaluate_unverified_static_mime_leak(
-    runtime: &ProxyRuntime,
-    config: &SilkGateConfig,
-    guard: &UnverifiedStaticMimeGuard,
-    trace: &IngressTrace,
-    site_trend_key: Option<&str>,
-    request_host: Option<&str>,
-    request_path: &str,
-    proto: &str,
-    tls_tier: &str,
-    origin_status: u16,
-) -> StaticMimeCheckOutcome {
-    let now_unix = trace.started_unix;
-    if has_valid_or_grace_cookie_headers(
-        runtime,
-        config,
-        &guard.cookie_headers,
-        guard.proto_hash,
-        now_unix,
-    ) {
-        return StaticMimeCheckOutcome::AuthorizedByCookie;
-    }
-    let is_observe = config.security.protection_mode == ProtectionMode::Observe;
-    let network_identity = runtime
-        .geoip
-        .lookup(guard.client_ip, &config.geoip, now_unix);
-    runtime
-        .metrics
-        .inc_challenge_issued_at(now_unix, GateLevel::Silent);
-    if let Some(site_key) = site_trend_key {
-        runtime
-            .metrics
-            .record_site_trend_at(now_unix, site_key, TrendTrafficKind::Challenged);
-    }
-    if config.gearbox.enabled {
-        runtime.metrics.gearbox.record_new_visitor_event(now_unix);
-    }
-    runtime
-        .metrics
-        .record_asn_traffic(&network_identity, AsnTrafficOutcome::Challenged);
-    let ip_text = guard.client_ip.to_string();
-    let ua_str = guard
-        .user_agent
-        .as_ref()
-        .and_then(|val| val.to_str().ok())
-        .unwrap_or("");
-    let mut ref_headers = HeaderMap::new();
-    if let Some(ref_val) = &guard.referer {
-        ref_headers.insert(header::REFERER, ref_val.clone());
-    }
-    let _ = runtime.record_intercept_with_http_context(
-        config,
-        InterceptEvent {
-            timestamp_unix: now_unix,
-            client_ip: &ip_text,
-            host: request_host.unwrap_or(""),
-            method: guard.method.as_str(),
-            path: request_path,
-            user_agent: ua_str,
-            category: "visitor",
-            reason: "static_ext_dynamic_mime",
-            action: if is_observe {
-                "observe_api_403"
-            } else {
-                "api_403_json"
-            },
-            network: Some(&network_identity),
-        },
-        InterceptHttpContext {
-            status: Some(if is_observe { origin_status } else { 403 }),
-            request_id: &trace.request_id,
-            headers: Some(&ref_headers),
-            query: guard.query.as_deref(),
-            proto,
-            tls_tier,
-            session_id: None,
-            site_trend_key,
-        },
-    );
-    if is_observe {
-        StaticMimeCheckOutcome::ObservedIntercept
-    } else {
-        StaticMimeCheckOutcome::Block403
-    }
-}
-
 fn conclude_visitor_challenge_or_observe(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
@@ -604,19 +460,37 @@ fn conclude_visitor_challenge_or_observe(
     } else {
         GearboxGear::Normal
     };
-    let effective_level = if ctx.asn_disposition == AsnDisposition::EscalateToCheckbox {
-        runtime.metrics.inc_datacenter_escalation();
-        if ctx.reject_reason_label == "missing_cookie" {
-            ctx.reject_reason_label = "datacenter_asn_escalated";
+    let effective_level = match ctx.geoip_disposition {
+        GeoIpDisposition::EscalateByCountry { is_non_target } => {
+            runtime.metrics.inc_country_escalation();
+            if ctx.reject_reason_label == "missing_cookie" {
+                ctx.reject_reason_label = if is_non_target {
+                    "non_target_country_escalated"
+                } else {
+                    "country_escalated"
+                };
+            }
+            GateLevel::Checkbox
         }
-        GateLevel::Checkbox
-    } else if ctx.route_level == GateLevel::Silent && active_gear == GearboxGear::Escalated {
-        if ctx.reject_reason_label == "missing_cookie" {
-            ctx.reject_reason_label = "gearbox_auto_escalated";
+        GeoIpDisposition::EscalateByAsnOrDatacenter => {
+            runtime.metrics.inc_datacenter_escalation();
+            if ctx.reject_reason_label == "missing_cookie" {
+                ctx.reject_reason_label = "datacenter_asn_escalated";
+            }
+            GateLevel::Checkbox
         }
-        GateLevel::Checkbox
-    } else {
-        ctx.route_level
+        GeoIpDisposition::PassThrough
+        | GeoIpDisposition::DenyByAsn
+        | GeoIpDisposition::DenyByCountry { .. } => {
+            if ctx.route_level == GateLevel::Silent && active_gear == GearboxGear::Escalated {
+                if ctx.reject_reason_label == "missing_cookie" {
+                    ctx.reject_reason_label = "gearbox_auto_escalated";
+                }
+                GateLevel::Checkbox
+            } else {
+                ctx.route_level
+            }
+        }
     };
 
     runtime

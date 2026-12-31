@@ -130,6 +130,10 @@ struct GeoIpView {
     escalate_datacenter_asn: bool,
     escalate_asns: Vec<u32>,
     deny_asns: Vec<u32>,
+    target_countries: Vec<String>,
+    non_target_action: &'static str,
+    escalate_countries: Vec<String>,
+    deny_countries: Vec<String>,
 }
 
 impl From<&GeoIpConfig> for GeoIpView {
@@ -142,6 +146,22 @@ impl From<&GeoIpConfig> for GeoIpView {
             escalate_datacenter_asn: geoip.escalate_datacenter_asn,
             escalate_asns: geoip.escalate_asns.clone(),
             deny_asns: geoip.deny_asns.clone(),
+            target_countries: geoip
+                .target_countries
+                .iter()
+                .map(|c| c.as_str().to_owned())
+                .collect(),
+            non_target_action: geoip.non_target_action.as_str(),
+            escalate_countries: geoip
+                .escalate_countries
+                .iter()
+                .map(|c| c.as_str().to_owned())
+                .collect(),
+            deny_countries: geoip
+                .deny_countries
+                .iter()
+                .map(|c| c.as_str().to_owned())
+                .collect(),
         }
     }
 }

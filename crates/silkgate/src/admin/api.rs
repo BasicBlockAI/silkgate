@@ -20,8 +20,8 @@ use super::credentials::AdminCredentialManager;
 use super::telemetry_store::TelemetrySnapshotStore;
 use super::ui_assets::{serve_embedded_ui_asset_for_headers, stamp_admin_privacy_headers};
 use crate::config::{
-    AdminConfigPatch, AsnRuleMode, ConfigError, ConfigStore, GeoIpConfig, IpRuleMode, MasterSecret,
-    SilkGateConfig,
+    AdminConfigPatch, AsnRuleMode, ConfigError, ConfigStore, CountryRuleMode, GeoIpConfig,
+    IpRuleMode, MasterSecret, SilkGateConfig,
 };
 use crate::core::metrics::GatewayMetrics;
 use crate::proxy::bot_feeds::BotFeedManager;
@@ -181,6 +181,12 @@ struct AsnRuleRequest {
 }
 
 #[derive(Debug, Deserialize)]
+struct CountryRuleRequest {
+    country: String,
+    mode: CountryRuleMode,
+}
+
+#[derive(Debug, Deserialize)]
 struct IpRuleRequest {
     ip: String,
     mode: IpRuleMode,
@@ -337,6 +343,10 @@ async fn dispatch_authorized_admin_route(
         (&Method::POST, "/api/geoip/asn-rule") => {
             drop(config);
             handle_post_asn_rule(state, request).await
+        }
+        (&Method::POST, "/api/geoip/country-rule") => {
+            drop(config);
+            handle_post_country_rule(state, request).await
         }
         (&Method::POST, "/api/geoip/update") => {
             let geoip_snapshot = config.geoip.clone();
@@ -515,6 +525,24 @@ async fn handle_post_asn_rule(
         };
     config_mutation_response(
         state.config.upsert_asn_rule(payload.asn, payload.mode),
+        state,
+    )
+}
+
+async fn handle_post_country_rule(
+    state: &AdminState,
+    request: Request<Incoming>,
+) -> Response<AdminBody> {
+    let payload: CountryRuleRequest =
+        match read_bounded_json(request, MAX_QUICK_RULE_BYTES, "malformed_country_rule_json").await
+        {
+            Ok(parsed) => parsed,
+            Err(error_response) => return error_response,
+        };
+    config_mutation_response(
+        state
+            .config
+            .upsert_country_rule(&payload.country, payload.mode),
         state,
     )
 }

@@ -6,6 +6,7 @@ import type {
   AsnRuleMode,
   AuditLogQueryParams,
   AuditLogQueryResponse,
+  CountryRuleMode,
   InterceptRecord,
   IpRuleMode,
   MetricsSnapshot,
@@ -196,6 +197,11 @@ export const adminApi = {
     apiFetch<AdminConfigResponse>("api/geoip/asn-rule", token, {
       method: "POST",
       body: JSON.stringify({ asn, mode }),
+    }),
+  setCountryRule: (token: string, country: string, mode: CountryRuleMode) =>
+    apiFetch<AdminConfigResponse>("api/geoip/country-rule", token, {
+      method: "POST",
+      body: JSON.stringify({ country, mode }),
     }),
   setIpRule: (token: string, ip: string, mode: IpRuleMode) =>
     apiFetch<AdminConfigResponse>("api/security/ip-rule", token, {

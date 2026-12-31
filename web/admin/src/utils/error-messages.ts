@@ -14,6 +14,12 @@ const gatewayErrors: readonly [RegExp, ErrorKey][] = [
   [/invalid IP(?: address)? or CIDR/i, "invalidIp"],
   [/too broad|overly broad|prefix length|minimum prefix/i, "broadCidr"],
   [/reserved|private(?:-use)? ASN|\bASN\s*0\b/i, "reservedAsn"],
+  [
+    /non_target_action[\s\S]*at least one|target_countries[\s\S]*(?:at least one|empty)|only country in `geoip\.target_countries`/i,
+    "targetCountriesRequired",
+  ],
+  [/ISO 3166-1|use [`']GB[`'] for United Kingdom|invalid country code/i, "invalidCountryCode"],
+  [/cannot appear in both `geoip\./i, "countryOverlap"],
   [/checksum|sha-?256 mismatch|\.mmdb|geoip.*(?:download|update|network)|download.*geoip/i, "geoIp"],
   [/network(?:error| error)|failed to fetch|fetch failed|HTTP request failed/i, "network"],
   [

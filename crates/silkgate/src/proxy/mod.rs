@@ -27,6 +27,7 @@ pub mod reverse_proxy;
 mod rfc7239;
 pub mod rfc9110;
 pub mod sni_tls;
+mod static_mime_guard;
 #[cfg(test)]
 mod tests_fcrdns;
 #[cfg(test)]

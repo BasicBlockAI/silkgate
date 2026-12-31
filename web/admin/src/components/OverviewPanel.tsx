@@ -1,4 +1,10 @@
-import type { AdminConfigResponse, AsnRuleMode, InterceptRecord, MetricsSnapshot } from "../api/client";
+import type {
+  AdminConfigResponse,
+  AsnRuleMode,
+  CountryRuleMode,
+  InterceptRecord,
+  MetricsSnapshot,
+} from "../api/client";
 import type { Sample } from "../api/useGateway";
 import type { AdminLocaleMessages } from "../i18n/types";
 import { overviewCards, crawlerTraffic } from "../utils/overview";
@@ -14,6 +20,7 @@ export interface OverviewProps extends GeoIpDownloadProps {
   events: readonly InterceptRecord[];
   history: readonly Sample[];
   onSetAsnRule: (asn: number, mode: AsnRuleMode) => Promise<boolean>;
+  onSetCountryRule?: (country: string, mode: CountryRuleMode) => Promise<boolean>;
   onOpenPolicies: () => void;
   onOpenIntercepts: () => void;
   onInspectTrendWindow?: (selection: TrendWindowSelection) => void;

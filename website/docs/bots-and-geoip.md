@@ -35,6 +35,23 @@ In **Policy Studio**, scan your app for `/robots.txt`, sitemaps and `/llms.txt`.
 2. SilkGate checks and loads two `.mmdb` files. One maps an IP to a country. The other identifies its network by a number called an **ASN**.
 3. Visit a page and inspect a new event. Lookups read the local files. If the files are missing, the site still runs without those labels.
 
+### Country and regional rules
+
+For a site serving selected regions, configure country rules under **Policy Studio → Region & country rules** (or edit `[geoip]` in `silkgate.toml`):
+
+```toml
+[geoip]
+target_countries = ["CN", "HK", "MO", "TW"]
+non_target_action = "escalate"
+deny_countries = []
+```
+
+- **`non_target_action = "escalate"` (recommended):** Visitors in `target_countries` follow your existing route and network rules. On `silent` routes, browsers from other countries confirm once with a checkbox (so someone traveling abroad can still get in), and verified crawlers continue to follow `[bots]` rules.
+- **Specific country overrides:** `escalate_countries` and `deny_countries` accept 2-letter ISO codes (`"US"`, `"DE"`, `"GB"` for the United Kingdom) and take priority over `non_target_action`. You can also toggle them in one click under **Overview → Countries**.
+- **What stays unaffected:** Top-ordered `exempt` routes (such as payment webhooks), `allow_ips`, `X-Silkgate-Bypass`, Let's Encrypt HTTP-01 checks, and the Web Console itself are checked before country rules. Choosing `non_target_action = "deny"` returns `403` to both browsers and crawlers outside `target_countries` unless listed in `escalate_countries`.
+
+### Cloud datacenter ASNs
+
 A student using a VPN can appear to be visiting from a cloud server. With ASN data and `escalate_datacenter_asn = true`, that signal alone changes a new visitor's `silent` check into a **one-click checkbox**. A separate `deny_asns` rule can block everyone on that network. Check who uses it before adding one.
 
 ## When to try overload protection

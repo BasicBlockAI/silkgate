@@ -2,6 +2,8 @@ export type BotPolicyAction = "allow" | "challenge" | "deny";
 export type BotCategoryField = "seo_engines" | "ai_search" | "ai_coding" | "ai_training";
 export type RouteGateLevel = "exempt" | "silent" | "checkbox";
 export type AsnRuleMode = "clear" | "escalate" | "deny";
+export type CountryRuleMode = "clear" | "escalate" | "deny" | "target";
+export type NonTargetCountryAction = "none" | "escalate" | "deny";
 export type IpRuleMode = "clear" | "allow" | "deny";
 export type ProtectionMode = "enforce" | "observe";
 export type GearboxSensitivity = "relaxed" | "balanced" | "strict";
@@ -66,6 +68,13 @@ export interface AsnTelemetryItem {
   readonly denied: number;
 }
 
+export interface CountryTelemetryItem {
+  readonly country: string;
+  readonly allowed: number;
+  readonly challenged: number;
+  readonly denied: number;
+}
+
 export interface TrendBucketPoint {
   readonly ts: number;
   readonly passed?: number;
@@ -99,6 +108,7 @@ export interface MetricsSnapshot {
   readonly checkbox_challenges_solved: number;
   readonly challenges_escalated: number;
   readonly datacenter_escalations_total: number;
+  readonly country_escalations_total?: number;
   readonly challenges_rejected: number;
   readonly cookie_exports_blocked: number;
   readonly replays_or_pools_blocked: number;
@@ -115,6 +125,7 @@ export interface MetricsSnapshot {
   readonly spoofed_seo: CrawlerBucketCounts;
   readonly top_routes: readonly RouteTelemetryItem[];
   readonly top_asns: readonly AsnTelemetryItem[];
+  readonly top_countries?: readonly CountryTelemetryItem[];
   readonly gearbox: GearboxTelemetrySnapshot;
   readonly trends?: TrendsSnapshot;
 }
@@ -186,12 +197,20 @@ export interface GeoIpView {
   readonly escalate_datacenter_asn: boolean;
   readonly escalate_asns: readonly number[];
   readonly deny_asns: readonly number[];
+  readonly target_countries?: readonly string[];
+  readonly non_target_action?: NonTargetCountryAction;
+  readonly escalate_countries?: readonly string[];
+  readonly deny_countries?: readonly string[];
 }
 
 export interface GeoIpPolicyPatch {
   readonly escalate_datacenter_asn: boolean;
   readonly escalate_asns: readonly number[];
   readonly deny_asns: readonly number[];
+  readonly target_countries?: readonly string[];
+  readonly non_target_action?: NonTargetCountryAction;
+  readonly escalate_countries?: readonly string[];
+  readonly deny_countries?: readonly string[];
 }
 
 export interface TopologyDiagnosticsView {

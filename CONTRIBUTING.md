@@ -58,7 +58,7 @@ Reviews evaluate **whether the underlying problem is valid**, **whether the appr
 | **Architecture & DAG** | Respects `proto -> core -> proxy/admin` one-way flow; zero network/OS imports in `core/`; single source of truth for config (`ArcSwap`). |
 | **Zero False Positives** | Ambiguous signals degrade to Level 2 Checkbox instead of hard `403`; dual-stack IPv4/IPv6, multi-tab concurrency, and CSR SPAs remain unbroken. |
 | **Security & Crypto** | Trusted-proxy boundary enforced before reading `X-Forwarded-For`; zero client-side `if is_bot` oracle in WASM; checked arithmetic at input boundaries; zero secret leakage in logs. |
-| **Performance & Budgets** | Lock-free `ArcSwap` policy reads & atomic counters; capacity-bounded sharded state with zero unbounded allocations; stripped WASM `<= 16 KiB`; Admin UI `<= 100 KiB` gzipped. |
+| **Performance & Budgets** | Lock-free `ArcSwap` policy reads & atomic counters; capacity-bounded sharded state with zero unbounded allocations; stripped WASM `<= 16 KiB`; Admin UI `<= 120 KiB` gzipped. |
 | **UI & i18n** | Zero hardcoded UI strings in components; keyboard (`Tab + Space`) & touch accessibility preserved. |
 | **Living Documentation** | Docs describe ONLY the current system state (no historical changelog prose inside `docs/`); `en` and `zh-CN` user guides remain synchronized. |
 

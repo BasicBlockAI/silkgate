@@ -88,6 +88,16 @@ impl GatewayMetrics {
             "silkgate_datacenter_escalations_total {}",
             snap.datacenter_escalations_total
         );
+        let _ = writeln!(
+            out,
+            "# HELP silkgate_country_escalations_total Silent routes escalated to Checkbox due to GeoIP country rules."
+        );
+        let _ = writeln!(out, "# TYPE silkgate_country_escalations_total counter");
+        let _ = writeln!(
+            out,
+            "silkgate_country_escalations_total {}",
+            snap.country_escalations_total
+        );
 
         let _ = writeln!(
             out,
@@ -209,6 +219,27 @@ fn append_crawler_and_asn_prometheus(out: &mut String, snap: &MetricsSnapshot) {
                     out,
                     "silkgate_asn_requests_total{{asn=\"AS{}\",country=\"{}\",datacenter=\"{dc_flag}\",action=\"{outcome}\"}} {count}",
                     item.asn, item.country
+                );
+            }
+        }
+    }
+
+    if !snap.top_countries.is_empty() {
+        let _ = writeln!(
+            out,
+            "# HELP silkgate_country_requests_total Top ISO country traffic observed by outcome."
+        );
+        let _ = writeln!(out, "# TYPE silkgate_country_requests_total counter");
+        for item in &snap.top_countries {
+            for (outcome, count) in [
+                ("allow", item.allowed),
+                ("challenge", item.challenged),
+                ("deny", item.denied),
+            ] {
+                let _ = writeln!(
+                    out,
+                    "silkgate_country_requests_total{{country=\"{}\",action=\"{outcome}\"}} {count}",
+                    item.country
                 );
             }
         }

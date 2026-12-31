@@ -636,3 +636,32 @@ http {
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn static_fast_bypass_disables_when_country_deny_policy_is_active() {
+    use super::guard_templates::can_fast_bypass_static_assets;
+    use crate::core::country::{CountryCode, NonTargetCountryAction};
+
+    let cn = CountryCode::parse("CN").unwrap_or_else(|_| unreachable!());
+    let de = CountryCode::parse("DE").unwrap_or_else(|_| unreachable!());
+
+    let mut cfg = SilkGateConfig::default_local();
+    assert!(can_fast_bypass_static_assets(&cfg));
+
+    // Escalation-only country rules still allow pure-static Nginx fast-bypass:
+    cfg.geoip.target_countries = vec![cn];
+    cfg.geoip.non_target_action = NonTargetCountryAction::Escalate;
+    cfg.geoip.escalate_countries = vec![de];
+    assert!(can_fast_bypass_static_assets(&cfg));
+
+    // Regional `non_target_action = "deny"` disables static fast-bypass so blocked countries receive 403 on static assets too:
+    cfg.geoip.escalate_countries.clear();
+    cfg.geoip.non_target_action = NonTargetCountryAction::Deny;
+    assert!(!can_fast_bypass_static_assets(&cfg));
+
+    // Explicit `deny_countries` also disables static fast-bypass:
+    cfg.geoip.non_target_action = NonTargetCountryAction::None;
+    cfg.geoip.target_countries.clear();
+    cfg.geoip.deny_countries = vec![de];
+    assert!(!can_fast_bypass_static_assets(&cfg));
+}

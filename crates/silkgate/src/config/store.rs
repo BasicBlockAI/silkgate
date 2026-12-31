@@ -13,7 +13,7 @@ use toml_edit::DocumentMut;
 use super::atomic_fs::{AtomicFileMode, write_atomic_with_mode};
 use super::challenge::ChallengePageConfig;
 use super::gearbox::GearboxConfig;
-use super::geoip::{AsnRuleMode, GeoIpPolicyPatch};
+use super::geoip::GeoIpPolicyPatch;
 use super::logging::LoggingPolicyPatch;
 use super::schema::{
     BotsConfig, ConfigError, IpRuleMode, ProtectionMode, RouteGateLevel, RouteRule, SilkGateConfig,
@@ -293,14 +293,14 @@ impl ConfigStore {
         self.try_apply_patch_locked_and_commit(|_| Ok(Some(patch.clone())), preflight, commit)
     }
 
-    fn apply_patch_locked(
+    pub(super) fn apply_patch_locked(
         &self,
         build_patch: impl FnOnce(&SilkGateConfig) -> Option<AdminConfigPatch>,
     ) -> Result<Arc<SilkGateConfig>, ConfigError> {
         self.try_apply_patch_locked(|current| Ok(build_patch(current)))
     }
 
-    fn try_apply_patch_locked(
+    pub(super) fn try_apply_patch_locked(
         &self,
         build_patch: impl FnOnce(&SilkGateConfig) -> Result<Option<AdminConfigPatch>, ConfigError>,
     ) -> Result<Arc<SilkGateConfig>, ConfigError> {
@@ -466,53 +466,6 @@ impl ConfigStore {
             |_| Ok(()),
             |committed, ()| on_commit(committed),
         )
-    }
-
-    /// Applies a 1-click ASN rule override (`escalate`, `deny`, or `clear`) and hot-reloads `silkgate.toml`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigError`] if `asn` is reserved/private or disk persistence fails.
-    pub fn upsert_asn_rule(
-        &self,
-        asn: u32,
-        mode: AsnRuleMode,
-    ) -> Result<Arc<SilkGateConfig>, ConfigError> {
-        self.apply_patch_locked(move |current| {
-            let mut escalate_asns: Vec<u32> = current
-                .geoip
-                .escalate_asns
-                .iter()
-                .copied()
-                .filter(|&item| item != asn)
-                .collect();
-            let mut deny_asns: Vec<u32> = current
-                .geoip
-                .deny_asns
-                .iter()
-                .copied()
-                .filter(|&item| item != asn)
-                .collect();
-
-            match mode {
-                AsnRuleMode::Clear => {}
-                AsnRuleMode::Escalate => escalate_asns.push(asn),
-                AsnRuleMode::Deny => deny_asns.push(asn),
-            }
-            escalate_asns.sort_unstable();
-            escalate_asns.dedup();
-            deny_asns.sort_unstable();
-            deny_asns.dedup();
-
-            Some(AdminConfigPatch {
-                geoip: Some(GeoIpPolicyPatch {
-                    escalate_datacenter_asn: current.geoip.escalate_datacenter_asn,
-                    escalate_asns,
-                    deny_asns,
-                }),
-                ..AdminConfigPatch::default()
-            })
-        })
     }
 
     /// Applies a 1-click IP / CIDR access rule (`allow`, `deny`, or `clear`) and hot-reloads `silkgate.toml`.

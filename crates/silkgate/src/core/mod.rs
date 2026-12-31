@@ -11,6 +11,7 @@ mod challenge_physics;
 mod challenge_token;
 pub mod cookie;
 mod cookie_domain;
+pub mod country;
 pub mod diagnostics;
 pub(crate) mod epoch_cache;
 mod exemptions;
@@ -39,6 +40,8 @@ mod tests_challenge;
 mod tests_checkbox;
 #[cfg(test)]
 mod tests_core_coverage;
+#[cfg(test)]
+mod tests_country;
 #[cfg(test)]
 mod tests_crypto;
 #[cfg(test)]

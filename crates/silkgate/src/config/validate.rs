@@ -93,6 +93,7 @@ impl SilkGateConfig {
         validate_route_rules(&self.routes)?;
         validate_asn_list(&self.geoip.escalate_asns, "geoip.escalate_asns")?;
         validate_asn_list(&self.geoip.deny_asns, "geoip.deny_asns")?;
+        validate_geoip_countries(&self.geoip)?;
         self.challenge.validate()?;
         self.logging.validate()?;
         Ok(())
@@ -255,6 +256,51 @@ fn validate_asn_list(asns: &[u32], field_name: &str) -> Result<(), ConfigError> 
         if is_private_or_reserved_asn(asn) {
             return Err(ConfigError::Validation(format!(
                 "`{field_name}` contains reserved or private-use ASN `{asn}` (RFC 6996)"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_geoip_countries(geoip: &super::GeoIpConfig) -> Result<(), ConfigError> {
+    use crate::core::country::NonTargetCountryAction;
+
+    for (list, field_name) in [
+        (&geoip.target_countries, "geoip.target_countries"),
+        (&geoip.escalate_countries, "geoip.escalate_countries"),
+        (&geoip.deny_countries, "geoip.deny_countries"),
+    ] {
+        if list.len() > 256 {
+            return Err(ConfigError::Validation(format!(
+                "`{field_name}` must not exceed 256 country codes"
+            )));
+        }
+    }
+
+    if geoip.non_target_action != NonTargetCountryAction::None && geoip.target_countries.is_empty()
+    {
+        return Err(ConfigError::Validation(format!(
+            "`geoip.target_countries` must contain at least one ISO country code when `geoip.non_target_action` is `{}`",
+            geoip.non_target_action.as_str()
+        )));
+    }
+
+    for &code in &geoip.deny_countries {
+        if geoip.escalate_countries.contains(&code) {
+            return Err(ConfigError::Validation(format!(
+                "country `{code}` cannot appear in both `geoip.escalate_countries` and `geoip.deny_countries`"
+            )));
+        }
+        if geoip.target_countries.contains(&code) {
+            return Err(ConfigError::Validation(format!(
+                "country `{code}` cannot appear in both `geoip.target_countries` and `geoip.deny_countries`"
+            )));
+        }
+    }
+    for &code in &geoip.escalate_countries {
+        if geoip.target_countries.contains(&code) {
+            return Err(ConfigError::Validation(format!(
+                "country `{code}` cannot appear in both `geoip.target_countries` and `geoip.escalate_countries`"
             )));
         }
     }

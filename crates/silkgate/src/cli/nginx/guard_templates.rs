@@ -129,6 +129,7 @@ pub(super) fn can_fast_bypass_static_assets(config: &SilkGateConfig) -> bool {
     config.security.exempt_static_assets
         && config.security.deny_ips.is_empty()
         && config.geoip.deny_asns.is_empty()
+        && !config.geoip.has_country_deny_policy()
         && config.routes.iter().all(|rule| {
             (rule.pattern == "/*" && rule.session_rpm.is_none() && !rule.require_dynamic_sig)
                 || rule.level == RouteGateLevel::Exempt

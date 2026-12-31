@@ -123,6 +123,31 @@ pub(super) fn apply_patch_to_document(document: &mut DocumentMut, patch: &AdminC
                 deny_array.push(i64::from(asn));
             }
             set_table_item(geoip_table, "deny_asns", value(deny_array));
+
+            if let Some(targets) = &geoip.target_countries {
+                let mut arr = Array::new();
+                for code in targets {
+                    arr.push(code.as_str());
+                }
+                set_table_item(geoip_table, "target_countries", value(arr));
+            }
+            if let Some(action) = geoip.non_target_action {
+                set_table_item(geoip_table, "non_target_action", value(action.as_str()));
+            }
+            if let Some(escalates) = &geoip.escalate_countries {
+                let mut arr = Array::new();
+                for code in escalates {
+                    arr.push(code.as_str());
+                }
+                set_table_item(geoip_table, "escalate_countries", value(arr));
+            }
+            if let Some(denies) = &geoip.deny_countries {
+                let mut arr = Array::new();
+                for code in denies {
+                    arr.push(code.as_str());
+                }
+                set_table_item(geoip_table, "deny_countries", value(arr));
+            }
         });
     }
 

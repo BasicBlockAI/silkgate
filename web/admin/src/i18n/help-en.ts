@@ -25,7 +25,7 @@ export const help = {
     zeroClick: "Share of completed browser checks that needed no click. The silent check typically takes < 15 ms. A dash (—) appears until the first check completes.",
     exemptAssets: "By default, .js, .css, images, fonts and standard paths like /robots.txt pass through with 0 ms of verification time. Exempt routes do too.",
     sessionIntegrity: "Counts rejected checks, replays and cookies that fail the browser or TLS match. Replayed or tampered X-Silkgate-Sig requests count under API Shield.",
-    cloudEscalated: "Visits from cloud datacenter ASNs that moved from silent verification to a single click. Visitors can still proceed without a 403.",
+    cloudEscalated: "Visits from cloud datacenter ASNs or step-up countries that moved from silent verification to a single click. Visitors can still proceed without a 403.",
   },
   routes: {
     tier: "Use Silent WASM by default for a background check (< 15 ms).\nChoose Checkbox for a single confirmation on /login* or at checkout.\nReserve Exempt (0 ms) for server webhooks, health checks and native app APIs.",
@@ -59,6 +59,9 @@ export const help = {
     escalateDatacenter: "Cloud networks also host company VPNs. A single click on silent routes lets people through without a blanket 403.",
     escalateAsns: "Enter an ASN such as 24940 from Source networks to require a click for visitors from that network.",
     denyAsns: "Blocks the entire network with 403. Use only for scanners with no legitimate traffic.",
+    targetCountries: "Pick your primary audience regions, or paste comma-separated ISO codes such as CN, HK, TW, SG.",
+    escalateCountries: "Visitors from these countries confirm with a checkbox on Silent routes. Visitors with a silent pass confirm once; their session and rate-limit usage are preserved.",
+    denyCountries: "Returns HTTP 403 immediately for traffic from these countries unless exempted by X-Silkgate-Bypass, allowed IPs or an Exempt route.",
     cookieTtl: "Visitors stay verified for 60–604800 seconds (default 4 hours). Single-page apps get a short grace period after expiry.",
     cookieDomain: "Use example.com to share a pass across www and api. Leave blank to limit it to this host.",
     verifyRpm: "Limits submissions per IPv4 /24 or IPv6 /48. Keep the default of 0 for shared office or campus networks.",
@@ -128,6 +131,8 @@ export const help = {
       },
       "[geoip]": {
         "asn_db_file, country_db_file": "Paths to local .mmdb files.",
+        "target_countries, non_target_action": 'Target ISO codes like ["CN", "HK"] follow existing route and network rules while non_target_action sets "escalate", "deny" or "none" for other countries.',
+        "escalate_countries, deny_countries": 'Per-country ISO overrides such as ["US", "DE"] for checkbox verification or HTTP 403 blocks.',
         escalate_datacenter_asn: "true requires a click on silent routes for cloud networks.",
         "escalate_asns, deny_asns": "Numeric lists such as [24940] for checkbox and block rules respectively.",
       },

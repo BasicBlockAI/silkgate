@@ -308,6 +308,12 @@ export function Gateway(props: GatewayProps) {
                   onSetAsnRule={(asn, mode) =>
                     quickChange(() => adminApi.setAsnRule(token, asn, mode), "asnRuleUpdated")
                   }
+                  onSetCountryRule={(country, mode) =>
+                    quickChange(
+                      () => adminApi.setCountryRule(token, country, mode),
+                      "countryRuleUpdated",
+                    )
+                  }
                   onOpenPolicies={() => {
                     setCrawlerJump((value) => value + 1);
                     open("policies");
@@ -359,6 +365,12 @@ export function Gateway(props: GatewayProps) {
                         onSetIpRule={(ip, mode) =>
                           quickChange(() => adminApi.setIpRule(token, ip, mode), "ipRuleUpdated")
                         }
+                        onSetCountryRule={(country, mode) =>
+                          quickChange(
+                            () => adminApi.setCountryRule(token, country, mode),
+                            "countryRuleUpdated",
+                          )
+                        }
                       />
                     ) : (
                       <AuditLogsPanel
@@ -388,6 +400,8 @@ export function Gateway(props: GatewayProps) {
                     token,
                     write,
                     busy,
+                    updatingGeoIp,
+                    onUpdateGeoIp,
                     expired,
                     setDirty,
                     crawlerJump,

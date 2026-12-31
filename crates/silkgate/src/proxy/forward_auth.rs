@@ -33,8 +33,8 @@ use super::rfc9110::stamp_upstream_identity_headers;
 use super::verify_endpoint::handle_verify_post;
 use crate::config::SilkGateConfig;
 use crate::core::api_shield::DynamicApiShield;
-use crate::core::asn::{AsnDisposition, evaluate_asn_policy};
 use crate::core::cookie::CookieVerdict;
+use crate::core::country::evaluate_geoip_policy;
 use crate::core::gearbox::GearboxGear;
 use crate::core::metrics::{InterceptEvent, TrendTrafficKind};
 
@@ -106,24 +106,61 @@ fn handle_challenge_get(
         GateLevel::Checkbox => GateLevel::Checkbox,
         GateLevel::Exempt | GateLevel::Silent => GateLevel::Silent,
     };
+    let bypassed_or_allowed = config.security.is_allowed_ip(security.client_ip)
+        || config
+            .security
+            .verify_bypass_token(header_str(headers, crate::config::BYPASS_TOKEN_HEADER));
+    let enforcing_geoip = config.security.protection_mode == crate::config::ProtectionMode::Enforce
+        && !bypassed_or_allowed
+        && route_level != GateLevel::Exempt;
     let now_unix = trace.started_unix;
     let network_identity = runtime
         .geoip
         .lookup(security.client_ip, &config.geoip, now_unix);
-    let asn_disposition = evaluate_asn_policy(
-        base_level,
-        &network_identity,
-        config.geoip.escalate_datacenter_asn,
-        &config.geoip.escalate_asns,
-        &config.geoip.deny_asns,
-    );
-    if asn_disposition == AsnDisposition::Deny403 {
+    let geoip_disposition = if enforcing_geoip {
+        evaluate_geoip_policy(config.geoip.policy_input(base_level, &network_identity))
+    } else {
+        crate::core::country::GeoIpDisposition::PassThrough
+    };
+    if let Some((category, reason)) = geoip_disposition.deny_category_and_reason() {
+        runtime.metrics.record_asn_traffic(
+            &network_identity,
+            crate::core::asn::AsnTrafficOutcome::Denied,
+        );
         runtime.metrics.inc_policy_denied_at(now_unix);
         if let Some(site_key) = site_trend_key {
             runtime
                 .metrics
                 .record_site_trend_at(now_unix, site_key, TrendTrafficKind::Blocked);
         }
+        let ip_text = security.client_ip.to_string();
+        let proto_label =
+            resolve_http_proto_label(headers, http::Version::HTTP_11, security.via_trusted_proxy);
+        let _ = runtime.record_intercept_with_http_context(
+            config,
+            InterceptEvent {
+                timestamp_unix: now_unix,
+                client_ip: &ip_text,
+                host: normalized_host.as_deref().unwrap_or(""),
+                method: Method::GET.as_str(),
+                path: "/__silkgate/challenge",
+                user_agent: header_str(headers, header::USER_AGENT.as_str()).unwrap_or(""),
+                category,
+                reason,
+                action: "deny_403",
+                network: Some(&network_identity),
+            },
+            InterceptHttpContext {
+                status: Some(403),
+                request_id: &trace.request_id,
+                headers: Some(headers),
+                query: raw_query,
+                proto: proto_label,
+                tls_tier: "",
+                session_id: None,
+                site_trend_key,
+            },
+        );
         return forbidden_response("silkgate_denied", &config.challenge);
     }
     let active_gear = runtime.metrics.gearbox.effective_gear(
@@ -131,8 +168,10 @@ fn handle_challenge_get(
         config.gearbox.sensitivity,
         now_unix,
     );
-    let challenge_level = if asn_disposition == AsnDisposition::EscalateToCheckbox
-        || (base_level == GateLevel::Silent && active_gear == GearboxGear::Escalated)
+    let challenge_level = if geoip_disposition.is_escalate()
+        || (enforcing_geoip
+            && base_level == GateLevel::Silent
+            && active_gear == GearboxGear::Escalated)
     {
         GateLevel::Checkbox
     } else {

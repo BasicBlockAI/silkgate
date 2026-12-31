@@ -7,6 +7,13 @@ import { hasMultiDomainPolicy, prependDiscoveredExemptRoutes } from "../utils/po
 import { AdvancedPolicyDrawer } from "./AdvancedPolicyDrawer";
 import { BotPresetsCard } from "./BotPresetsCard";
 import { Icon } from "./Controls";
+import {
+  CountryPolicySection,
+  EMPTY_COUNTRY_PENDING,
+  applyResolvedPendingCountryDraft,
+  resolveUiLocale,
+  type CountryPendingQueries,
+} from "./CountryPolicySection";
 import { RoutesShieldCard } from "./RoutesShieldCard";
 import { StudioDock } from "./StudioDock";
 import { useSaveShortcut } from "./useSaveShortcut";
@@ -21,6 +28,8 @@ export interface StudioProps {
   droppedEvents?: number;
   messages: AdminLocaleMessages;
   busy: boolean;
+  updatingGeoIp?: boolean;
+  onUpdateGeoIp?: () => Promise<boolean>;
   active: boolean;
   crawlerJump: number;
   tomlJump: number;
@@ -35,6 +44,7 @@ export function PolicyEditorPanel(props: StudioProps) {
   const { policyEditor: copy, ui } = messages;
   const [mode, setMode] = useState<StudioMode>("visual");
   const [changes, setChanges] = useState<PolicyDraft | null>(null);
+  const [countryPending, setCountryPending] = useState<CountryPendingQueries>(EMPTY_COUNTRY_PENDING);
   const [rawDirty, setRawDirty] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState(false);
@@ -45,7 +55,12 @@ export function PolicyEditorPanel(props: StudioProps) {
   const draft = changes ?? createDraft(config);
   const errors = advancedInputErrors(config, draft.advanced);
   const patch = changes ? changedPolicy(config, draft, errors) : {};
-  const dirty = rawDirty || !patch || Object.keys(patch).length > 0;
+  const hasPendingCountry = Boolean(
+    (draft.advanced.nonTargetAction !== "none" && countryPending.target.trim()) ||
+      countryPending.escalate.trim() ||
+      countryPending.deny.trim(),
+  );
+  const dirty = rawDirty || hasPendingCountry || !patch || Object.keys(patch).length > 0;
   const multiDomainActive = hasMultiDomainPolicy(draft.sites, draft.routes);
   const showEnforceHint =
     draft.mode === "enforce" &&
@@ -55,13 +70,17 @@ export function PolicyEditorPanel(props: StudioProps) {
     ["protection", copy.postureStepTitle],
     ["routes", copy.routesTitle],
     ["crawlers", copy.botsTitle],
+    ["countries", copy.countrySectionTitle],
     ["advanced", copy.advancedDrawerTitle],
   ];
 
   useLayoutEffect(() => setDirty(dirty), [dirty, setDirty]);
   useLayoutEffect(() => {
-    // Feed sync can finish while unrelated visual edits are still pending.
-    if (!syncing) setChanges(null);
+    // Feed sync or GeoIP DB download can finish while unrelated visual edits are still pending.
+    if (!syncing) {
+      setChanges(null);
+      setCountryPending(EMPTY_COUNTRY_PENDING);
+    }
   }, [config]);
 
   function edit(fields: Partial<PolicyDraft>) {
@@ -71,6 +90,7 @@ export function PolicyEditorPanel(props: StudioProps) {
 
   function discard() {
     setChanges(null);
+    setCountryPending(EMPTY_COUNTRY_PENDING);
     setRawDirty(false);
     setError(false);
   }
@@ -115,10 +135,36 @@ export function PolicyEditorPanel(props: StudioProps) {
 
   async function save() {
     if (busy || !active || !dirty) return;
+    let effectiveDraft = draft;
+    let effectivePatch = patch;
+    if (hasPendingCountry) {
+      const resolved = applyResolvedPendingCountryDraft(
+        draft.advanced,
+        countryPending,
+        resolveUiLocale(messages),
+      );
+      if (resolved.hasInvalidPending) {
+        setError(true);
+        requestAnimationFrame(() => {
+          const pendingInvalid = form.current?.querySelector<HTMLElement>("input[aria-invalid=true]");
+          pendingInvalid?.focus();
+          pendingInvalid?.scrollIntoView({ block: "center" });
+        });
+        return;
+      }
+      effectiveDraft = { ...draft, advanced: resolved.nextAdvanced };
+      const effectiveErrors = advancedInputErrors(config, effectiveDraft.advanced);
+      effectivePatch = changedPolicy(config, effectiveDraft, effectiveErrors);
+      setChanges(effectiveDraft);
+      setCountryPending(EMPTY_COUNTRY_PENDING);
+      if (effectivePatch && Object.keys(effectivePatch).length === 0) {
+        return;
+      }
+    }
     const invalid = form.current?.querySelector<HTMLElement>(
       "input:invalid, textarea:invalid, select:invalid, input[aria-invalid=true], textarea[aria-invalid=true], select[aria-invalid=true]",
     );
-    if (!patch || invalid) {
+    if (!effectivePatch || invalid) {
       setError(true);
       const group = invalid?.closest("details");
       if (group) group.open = true;
@@ -126,7 +172,7 @@ export function PolicyEditorPanel(props: StudioProps) {
       invalid?.scrollIntoView({ block: "center" });
       return;
     }
-    await write(() => adminApi.updateConfig(token, patch), "savedHotReloaded");
+    await write(() => adminApi.updateConfig(token, effectivePatch), "savedHotReloaded");
   }
 
   useSaveShortcut(active && mode === "visual", save);
@@ -135,6 +181,15 @@ export function PolicyEditorPanel(props: StudioProps) {
     setSyncing(true);
     await write(() => adminApi.syncBotFeeds(token), "botFeedsSynced");
     setSyncing(false);
+  }
+
+  async function updateGeoIpPreservingDraft() {
+    setSyncing(true);
+    const ok = props.onUpdateGeoIp
+      ? await write(() => adminApi.updateGeoIp(token), "geoIpUpdated")
+      : false;
+    setSyncing(false);
+    return ok;
   }
 
   return (
@@ -264,6 +319,32 @@ export function PolicyEditorPanel(props: StudioProps) {
                   onSync={syncFeeds}
                   expired={props.expired}
                   feedsChanged={draft.bots.auto_sync_official_feeds !== config.bots.auto_sync_official_feeds}
+                />
+                <CountryPolicySection
+                  messages={messages}
+                  config={config}
+                  draft={draft.advanced}
+                  errors={errors}
+                  pendingQueries={countryPending}
+                  onPendingQueriesChange={(next) => {
+                    setCountryPending(next);
+                    setError(false);
+                  }}
+                  forceValidatePending={error}
+                  multiDomainActive={multiDomainActive}
+                  busy={busy}
+                  updatingGeoIp={props.updatingGeoIp}
+                  onUpdateGeoIp={props.onUpdateGeoIp ? updateGeoIpPreservingDraft : undefined}
+                  update={(fields) => {
+                    setChanges((current) => {
+                      const activeDraft = current ?? createDraft(config);
+                      return {
+                        ...activeDraft,
+                        advanced: { ...activeDraft.advanced, ...fields },
+                      };
+                    });
+                    setError(false);
+                  }}
                 />
                 <AdvancedPolicyDrawer
                   messages={messages}

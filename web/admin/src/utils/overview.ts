@@ -78,7 +78,11 @@ export function overviewCards(
         [labels.botsBlockedLabel, summary.botDeniedTotal],
         [labels.apiShieldBlockedLabel, summary.apiShieldTotal],
         [labels.sessionIntegrityLabel, summary.sessionIntegrityTotal, "sessionIntegrity"],
-        [labels.cloudEscalatedLabel, metrics.datacenter_escalations_total, "cloudEscalated"],
+        [
+          labels.cloudEscalatedLabel,
+          metrics.datacenter_escalations_total + (metrics.country_escalations_total ?? 0),
+          "cloudEscalated",
+        ],
       ],
     },
   ];
