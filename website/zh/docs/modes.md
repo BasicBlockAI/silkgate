@@ -90,7 +90,7 @@ level = "silent"
 
 - **请求转给哪个后端**：先找 `"chat.example.com"` 这样的完整域名，再找通配符。多个通配符都匹配时，选后缀最长的一个。没有匹配的 `[[sites]]` 时，转给 `[server].target`。`[[routes]]` 仍按从上往下的顺序匹配，命中第一条就停。
 - **HTTPS 用哪张证书**：`*.example.com` 的证书可以用于 `chat.example.com`，不能用于 `a.b.example.com` 或 `example.com`。如果目标域名配置的证书与当前 TLS 连接使用的证书不同，SilkGate 会返回 `HTTP 421`。浏览器可以为该域名另建连接后重试。
-- **让子域名共用验证结果**：默认情况下，访客需要在 `www.example.com` 和 `chat.example.com` 分别验证。如果确认 `example.com` 下的所有子域名都可信，可以在现有的 `[security]` 配置段中加入 `cookie_domain = "example.com"`，让这些站点和 `api.example.com` 共用通行 Cookie。如果只想共享通行 Cookie，请保留原来的 `protection_mode` 设置：
+- **让子域名共用验证结果**：默认情况下，访客需要在 `www.example.com` 和 `chat.example.com` 分别验证。如果确认 `example.com` 下的所有子域名都可信，可以在现有的 `[security]` 配置段中加入 `cookie_domain = "example.com"`，让这些站点和 `api.example.com` 共用通行 Cookie 以及[跨子域 `sdk.js` 接口签名](/zh/docs/api-shield#cross-subdomain)。如果只想共享通行凭证与签名，请保留原来的 `protection_mode` 设置：
 
 ```toml
 [security]

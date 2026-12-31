@@ -10,12 +10,13 @@ use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use silkgate_proto::api_sig::{
     API_SIG_HEX_LEN, API_SIG_RAW_LEN, ApiSigKeySchedule, compute_api_sig_tag_128,
-    compute_request_target_hash, decrypt_verified_api_sig_header,
+    compute_request_target_hash_with_host, decrypt_verified_api_sig_header,
 };
 use silkgate_proto::{ReplayVerdict, ReplayWindow};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
+use super::api_ticket::split_compound_api_sig_header;
 use super::cookie::ProtocolProfileHash;
 use super::secret::MasterSecret;
 pub use super::session_rate::{SessionRateVerdict, SessionRouteRateLimiter};
@@ -63,6 +64,15 @@ pub struct SdkInitMaterial {
     pub prog_lo_hex: String,
     /// 16-char hex of the upper 64-bit micro-VM program word.
     pub prog_hi_hex: String,
+    /// Optional canonical domain suffixes authorized for cross-subdomain `X-Silkgate-Sig` signing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
+    /// Optional 60-character domain-scoped AEAD session ticket attached to cross-origin sibling signatures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+    /// Remaining lifetime in seconds of `ticket`, allowing `sdk.js` to refresh before ticket expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_ttl: Option<u32>,
 }
 
 /// Specific reason an incoming `X-Silkgate-Sig` dynamic API signature was rejected.
@@ -128,6 +138,8 @@ pub struct VerifyApiSigInput<'a> {
     pub now_unix: u64,
     /// HTTP request method (`"GET"`, `"POST"`, etc.).
     pub method: &'a str,
+    /// Canonical lowercase destination hostname without port (e.g. `Some("api.example.com")`).
+    pub host: Option<&'a str>,
     /// HTTP request path (`"/api/search"`).
     pub path: &'a str,
     /// Optional raw query string without leading `?` (`Some("q=rust")`).
@@ -181,6 +193,9 @@ impl DynamicApiShield {
             map_hex: format_u64_hex(schedule.opcode_map_le),
             prog_lo_hex: format_u64_hex(schedule.program_lo_le),
             prog_hi_hex: format_u64_hex(schedule.program_hi_le),
+            domains: Vec::new(),
+            ticket: None,
+            ticket_ttl: None,
         };
         wipe_schedule(&mut schedule);
         material
@@ -192,11 +207,13 @@ impl DynamicApiShield {
     ///
     /// Returns [`ApiSigRejectReason`] whenever the header is missing, malformed, tampered, replayed, or automated.
     pub fn verify_request(&self, input: VerifyApiSigInput<'_>) -> Result<(), ApiSigRejectReason> {
-        let raw_hex = input
+        let raw_header = input
             .raw_sig_header
             .map(str::trim)
             .filter(|val| !val.is_empty())
             .ok_or(ApiSigRejectReason::MissingHeader)?;
+        let (_, raw_hex) =
+            split_compound_api_sig_header(raw_header).ok_or(ApiSigRejectReason::MalformedHeader)?;
         let wire_bytes = decode_fixed_hex_32(raw_hex).ok_or(ApiSigRejectReason::MalformedHeader)?;
 
         let wire_epoch_lsb = wire_bytes.first().copied().unwrap_or(0);
@@ -220,7 +237,12 @@ impl DynamicApiShield {
             input.session_id,
             input.proto_hash,
         );
-        let target_hash = compute_request_target_hash(input.method, input.path, input.query);
+        let target_hash = compute_request_target_hash_with_host(
+            input.method,
+            input.host,
+            input.path,
+            input.query,
+        );
         let expected_tag = compute_api_sig_tag_128(schedule, &header_16, target_hash);
         let tag_matches = bool::from(expected_tag.ct_eq(&wire_tag_16));
         if !tag_matches {

@@ -24,6 +24,7 @@ use super::handlers::{
     resolve_effective_request_host, unix_now_secs,
 };
 use super::reverse_proxy::ProxyBody;
+use super::sdk_inject::OutboundSdkCorsPlan;
 use super::trusted_ip::ResolvedClient;
 use crate::config::{EventLogMode, LogDetail, LogScope, LoggingConfig, SilkGateConfig};
 use crate::core::bots::{has_exempt_static_extension, is_dynamic_mime_for_static_asset};
@@ -276,12 +277,14 @@ pub(crate) async fn forward_verified_request(
         _ => request_path.clone(),
     };
 
-    if config.logging.propagate_request_id
-        && !trace.request_id.is_empty()
-        && let Ok(hv) = HeaderValue::from_str(&trace.request_id)
-    {
-        request.headers_mut().insert("x-request-id", hv);
-    }
+    let sdk_cors_plan = OutboundSdkCorsPlan::prepare(
+        config,
+        &mut request,
+        normalized_host.as_deref(),
+        &request_path,
+        client.is_https,
+        &trace.request_id,
+    );
 
     let static_mime_guard = forward.unverified_static_guess.then(|| {
         UnverifiedStaticMimeGuard::capture(
@@ -380,6 +383,7 @@ pub(crate) async fn forward_verified_request(
             request_host: raw_request_host.as_deref(),
         },
     );
+    let response = sdk_cors_plan.apply_to_response(response);
 
     finalize_origin_audit_response(
         &config.logging,

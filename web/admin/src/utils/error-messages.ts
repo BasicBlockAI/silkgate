@@ -8,7 +8,7 @@ const gatewayErrors: readonly [RegExp, ErrorKey][] = [
   [/csrf_origin_mismatch/i, "csrfOrigin"],
   [/rate_limited|^HTTP 429$/i, "rateLimited"],
   [/immutable over HTTP hot reload|requires? a process restart|startup listener|restart or send SIGHUP/i, "immutable"],
-  [/cookie_domain/i, "cookieDomain"],
+  [/cookie_domain|api_sig_domains/i, "cookieDomain"],
   [/contact_email/i, "contactEmail"],
   [/legal_url/i, "legalUrl"],
   [/invalid IP(?: address)? or CIDR/i, "invalidIp"],

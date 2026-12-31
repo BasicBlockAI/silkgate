@@ -32,7 +32,8 @@ export const help = {
   routes: {
     tier: "默认推荐无感验证，后台核验通常不到 15 毫秒。\n点击验证要求访客确认一次，适合 /login*、结账等重要入口。\n直接放行（0 毫秒）仅用于服务端 Webhook、健康检查或原生 App 专用接口。",
     sessionRpm: "每条路由按加密凭证中的 session_id 单独计数。即使 200 位同事共用办公室 Wi-Fi，各自的会话额度也互不影响。超限后返回 HTTP 429，Retry-After 会提示多久后可以重试。",
-    dynamicSig: "同源 fetch 和 XHR 请求须携带 sdk.js 生成的一次性 X-Silkgate-Sig，防止凭证被盗用或 URL 参数被篡改。滑动窗口可识别最近 2,048 个请求的重放。服务端 Webhook 回调请勿开启。",
+    dynamicSig:
+      "浏览器发起的同源或同信任域跨子域 fetch / XHR 须携带 sdk.js 生成的一次性 X-Silkgate-Sig（同时绑定目标域名与路径，2,048 请求滑动窗口防重放）。服务端 Webhook 回调请勿开启。",
   },
   allowPath: "「放行路径」会在「路由规则」顶部添加一条精确匹配该路径的「直接放行」规则，立即生效。",
   bots: {
@@ -65,7 +66,10 @@ export const help = {
     escalateCountries: "这些国家或地区的访客在无感路由上需点击确认；已通过无感验证的访客需再点击确认一次，原会话和限频计数保持不变。",
     denyCountries: "对这些国家或地区的访问直接返回 HTTP 403（免验密钥、IP 白名单及置顶「直接放行」路由除外）。",
     cookieTtl: "验证通过后，凭证在 60–604800 秒内有效，默认 4 小时。过期后，单页应用还有一段短暂的宽限期。",
-    cookieDomain: "填入 example.com 可让 www 和 api 等子域共用凭证。留空则仅对当前主机名有效。",
+    cookieDomain:
+      "填入 example.com 可让 www.example.com 与 api.example.com 共享凭证，并自动开启跨子域 X-Silkgate-Sig 验签与 CORS 预检适配（前端无论是否携带跨域 Cookie 均生效）。留空则仅限当前主机名。",
+    apiSigDomains:
+      "可选的跨子域签名域名列表（多个域名用英文逗号分隔，如 example.com, second-brand.com）：既可用于只允许子域之间共用 sdk.js 接口签名而不共享网页通行 Cookie，也可用于同一网关托管多套主域名时补充验签范围。",
     verifyRpm: "限制同一网段（IPv4 /24 或 IPv6 /48）每分钟提交验证的次数。默认值 0 适合企业或高校共用出口。",
     socialRpm: "默认每个网段每分钟最多抓取 12 次，防止大量伪造的预览请求拖慢源站。",
     aiCodingRpm: "仅在「AI 助手与阅读器」设为「放行」时生效，默认每个网段每分钟最多抓取 10 次。",
@@ -98,7 +102,9 @@ export const help = {
         protection_mode: '"enforce" 正式防护，"observe" 仅记录处理结果。',
         cookie_ttl_secs: "凭证有效期为 60–604800 秒，默认 14400 秒。",
         spa_grace_secs: "单页应用的凭证过期宽限期，单位为秒。",
-        cookie_domain: '省略则仅限当前主机。填 "example.com" 可跨子域共享。',
+        cookie_domain: '省略则仅限当前主机。填 "example.com" 可跨子域共享凭证并自动支持跨子域 sdk.js 验签。',
+        auto_inject_sdk: "设为 true 时在反向代理模式下自动向网页 <head> 注入 sdk.js，默认 false。",
+        api_sig_domains: '可选的额外跨主域验签列表，如 ["api-other.com"]。',
         strict_ip_binding: "设为 true 绑定客户端网段，默认 false。",
         exempt_static_assets: "设为 false 时对 /* 下的静态图片与脚本也执行验证，默认 true。",
         verify_rate_limit_per_min: "单网段每分钟验证上限，0 为不限，最大 10000。",

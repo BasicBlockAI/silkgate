@@ -31,7 +31,7 @@ Proactively load and execute the matching repository skill(s) based on user inte
 
 ## 3. Non-Negotiable Engineering Guardrails & Session Continuity
 
-1. **Zero Upstream Mutation & Zero False Positives**: Never mutate upstream HTML/JS/JSON served to verified humans; degrade ambiguous signals to the Level 2 Checkbox rather than issuing hard `403` blocks.
+1. **Zero Default Upstream Mutation & Zero False Positives**: Never mutate upstream HTML/JS/JSON served to verified humans by default (only explicit operator opt-in `security.auto_inject_sdk = true` may splice `<script src="/__silkgate/sdk.js">` into reverse-proxied `200 OK` HTML `<head>`); degrade ambiguous signals to the Level 2 Checkbox rather than issuing hard `403` blocks.
 2. **Compiler & Architecture DAG Locks**: Workspace lints forbid `unsafe_code` (except justified WASM ABI exports) and deny `unwrap_used`, `expect_used`, `panic`, and `indexing_slicing`. `crates/silkgate/src/core/` MUST stay 100% free of network/control-plane imports (`crates/silkgate/tests/architecture.rs`).
 3. **Living Documentation**: `docs/` describes ONLY the current system state and contracts; only `CHANGELOG.md` records historical version changes.
 4. **Single-Command Verification Gate**: Always run `cargo xtask verify` (and `$agent-browser` when available for UI changes) before concluding an implementation task, and stop expanding scope once authorized requirements and checks pass.

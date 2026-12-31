@@ -167,10 +167,16 @@ impl From<&GeoIpConfig> for GeoIpView {
 }
 
 #[derive(Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "1:1 JSON projection of independent [security] toggle switches for Web Admin UI"
+)]
 struct SecurityView {
     protection_mode: ProtectionMode,
     cookie_name: String,
     cookie_domain: Option<String>,
+    auto_inject_sdk: bool,
+    api_sig_domains: Vec<String>,
     cookie_ttl_secs: u32,
     spa_grace_secs: u32,
     strict_ip_binding: bool,
@@ -187,6 +193,8 @@ impl From<&SecurityConfig> for SecurityView {
             protection_mode: security.protection_mode,
             cookie_name: security.cookie_name.clone(),
             cookie_domain: security.cookie_domain.clone(),
+            auto_inject_sdk: security.auto_inject_sdk,
+            api_sig_domains: security.api_sig_domains.clone(),
             cookie_ttl_secs: security.cookie_ttl_secs,
             spa_grace_secs: security.spa_grace_secs,
             strict_ip_binding: security.strict_ip_binding,

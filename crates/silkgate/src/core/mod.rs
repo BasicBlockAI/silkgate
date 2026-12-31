@@ -2,6 +2,7 @@
 
 pub mod agent_readiness;
 pub mod api_shield;
+pub mod api_ticket;
 pub mod asn;
 pub mod bot_feeds;
 pub mod bot_policy;
@@ -25,6 +26,7 @@ pub mod metrics_trends;
 mod metrics_types;
 mod prometheus;
 pub mod route_policy;
+pub mod sdk_html_scan;
 pub mod secret;
 pub mod session_rate;
 
@@ -48,5 +50,7 @@ mod tests_crypto;
 mod tests_gearbox;
 #[cfg(test)]
 mod tests_metrics_trends;
+#[cfg(test)]
+mod tests_sdk_cross_origin;
 #[cfg(test)]
 mod tests_vhost_policy;

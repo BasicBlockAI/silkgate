@@ -361,6 +361,14 @@ impl SilkGateConfig {
         {
             self.logging.detail = parsed_detail;
         }
+        if let Ok(auto_inject_override) = std::env::var("SILKGATE_AUTO_INJECT_SDK") {
+            let normalized = auto_inject_override.trim();
+            if normalized.eq_ignore_ascii_case("true") || normalized == "1" {
+                self.security.auto_inject_sdk = true;
+            } else if normalized.eq_ignore_ascii_case("false") || normalized == "0" {
+                self.security.auto_inject_sdk = false;
+            }
+        }
     }
 
     /// Resolves the first matching [`ResolvedRoutePolicy`] for `request_path` without a `Host` filter.

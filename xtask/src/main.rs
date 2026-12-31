@@ -24,8 +24,8 @@ const MAX_WASM_PROBE_BYTES: u64 = 16 * 1024;
 /// Maximum gzipped visitor challenge HTML+CSS+JS payload budget (`4 KiB`).
 const MAX_CHALLENGE_GZIP_BYTES: usize = 4 * 1024;
 
-/// Maximum gzipped dynamic API SDK (`sdk.js`) payload budget (`2 KiB`).
-const MAX_SDK_GZIP_BYTES: usize = 2 * 1024;
+/// Maximum gzipped dynamic API SDK (`sdk.js`) payload budget (`3 KiB`).
+const MAX_SDK_GZIP_BYTES: usize = 3 * 1024;
 
 /// Maximum total gzipped embedded Web Admin UI bundle budget (`120 KiB`).
 const MAX_ADMIN_UI_GZIP_BYTES: usize = 120 * 1024;

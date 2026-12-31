@@ -35,6 +35,7 @@ fn collect_all_schema_keys() -> TestResult<BTreeSet<String>> {
     sample.admin.auth_token = Some(String::from("sg_adm_123456789012345678901234"));
     sample.admin.metrics_token = Some(String::from("sg_met_123456789012345678901234"));
     sample.security.cookie_domain = Some(String::from("example.com"));
+    sample.security.api_sig_domains = vec![String::from("example.com")];
     sample.security.bypass_token = Some(String::from("sg_byp_123456789012345678901234"));
     sample.challenge.contact_email = Some(String::from("support@example.com"));
     sample.challenge.legal_url = Some(String::from("/privacy"));

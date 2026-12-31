@@ -104,7 +104,7 @@ sudo systemctl reload silkgate
 
 通行 Cookie 默认只对当前域名生效。如果确认 `example.com` 下的所有子域名都可信，可以在 `[security]` 里填 `cookie_domain = "example.com"`。同一个 SilkGate 服务上的其他域名仍使用各自的 Cookie。
 
-网页从 `www.example.com` 调用 `api.example.com` 时，还要按[接口指南](/zh/docs/api-shield)设置 Cookie 发送方式和跨域权限。这些请求保留 `require_dynamic_sig = false`。需要 SDK 签名时，请在网页所在域名下将 `/api/*` 反向代理到 API 后端，让前端调用同源地址。
+填好 `cookie_domain = "example.com"`（或 `api_sig_domains = ["example.com"]`）且后端接口正常返回 `Access-Control-Allow-Origin: https://www.example.com` 后，页面上的 `sdk.js` 也会自动给 `www.example.com` 发往 `api.example.com` 的请求加签名（包括只传 `Authorization: Bearer` JWT、不带跨域 Cookie 的请求），无需把接口反代回同一域名下。详见[接口防刷指南](/zh/docs/api-shield#cross-subdomain)。
 
 ### 为什么看到 HTTP 421 Misdirected Request？
 

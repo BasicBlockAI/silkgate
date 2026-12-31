@@ -368,6 +368,7 @@ proptest! {
             proto_hash: proto,
             now_unix,
             method: "GET",
+            host: None,
             path: "/api/fuzz",
             query: None,
             raw_sig_header: Some(&arbitrary_text),
@@ -410,10 +411,130 @@ proptest! {
             proto_hash: proto,
             now_unix,
             method: "POST",
+            host: None,
             path: "/api/fuzz",
             query: Some("k=1"),
             raw_sig_header: Some(&flipped_hex),
         });
         prop_assert!(verify_result.is_err());
+    }
+
+    #[test]
+    fn fuzz_api_ticket_and_html_head_scanner_never_panic_or_corrupt_streams(
+        arbitrary_text in "\\PC*",
+        raw_html in prop::collection::vec(any::<u8>(), 0..512),
+        chunk_step in 1_usize..64_usize,
+        raw_key in prop::array::uniform32(any::<u8>()),
+        proto_bytes in prop::array::uniform16(any::<u8>()),
+        flip_byte_idx in 0_usize..PASS_COOKIE_RAW_LEN,
+        flip_bit in 0_u8..8_u8,
+        now_unix in 100_000_u64..4_000_000_000_u64,
+        session_id in any::<u64>(),
+    ) {
+        use silkgate::core::api_ticket::{
+            ApiTrustScopeHash, MintApiTicketInput, VerifyApiTicketInput, mint_api_sig_ticket,
+            split_compound_api_sig_header, verify_api_sig_ticket,
+        };
+        use silkgate::core::sdk_html_scan::{
+            HtmlSdkScanDecision, build_csp_compatible_sdk_script_tag,
+            scan_html_head_for_sdk_injection,
+        };
+
+        let _ = split_compound_api_sig_header(&arbitrary_text);
+        let _ = build_csp_compatible_sdk_script_tag(&[arbitrary_text.as_str()]);
+        let decision = scan_html_head_for_sdk_injection(&raw_html, true);
+        if let HtmlSdkScanDecision::InjectAt(offset) = decision {
+            prop_assert!(offset <= raw_html.len());
+        }
+        let mut cursor = 0_usize;
+        let mut accum = Vec::new();
+        while cursor < raw_html.len() {
+            let end = (cursor + chunk_step).min(raw_html.len());
+            if let Some(slice) = raw_html.get(cursor..end) {
+                accum.extend_from_slice(slice);
+            }
+            cursor = end;
+            let _ = scan_html_head_for_sdk_injection(&accum, cursor == raw_html.len());
+        }
+
+        let master = MasterSecret::from_bytes(raw_key);
+        let proto = ProtocolProfileHash::from_bytes(proto_bytes);
+        let Some(scope_a) = ApiTrustScopeHash::from_canonical_domains(&[String::from("a.example")]) else {
+            return Ok(());
+        };
+        let Some(scope_b) = ApiTrustScopeHash::from_canonical_domains(&[String::from("b.example")]) else {
+            return Ok(());
+        };
+        let _ = verify_api_sig_ticket(
+            &master,
+            VerifyApiTicketInput {
+                encoded_ticket: &arbitrary_text,
+                now_unix,
+                proto_hash: proto,
+                scope_hash: scope_a,
+            },
+            None,
+        );
+
+        let ticket = mint_api_sig_ticket(
+            &master,
+            MintApiTicketInput {
+                now_unix,
+                ttl_secs: 3_600,
+                session_id,
+                assurance: GateLevel::Silent,
+                proto_hash: proto,
+                scope_hash: scope_a,
+            },
+        );
+        // Ticket must never authenticate on another scope or as a pass cookie:
+        prop_assert_eq!(
+            verify_api_sig_ticket(
+                &master,
+                VerifyApiTicketInput {
+                    encoded_ticket: &ticket,
+                    now_unix,
+                    proto_hash: proto,
+                    scope_hash: scope_b,
+                },
+                None,
+            ),
+            None
+        );
+        let as_cookie = verify_pass_cookie(
+            &master,
+            &ticket,
+            CookieVerifyParams {
+                now_unix,
+                ttl_secs: 14_400,
+                spa_grace_secs: 300,
+                proto_hash: proto,
+            },
+            None,
+        );
+        prop_assert!(matches!(as_cookie, CookieVerdict::Invalid(_)));
+
+        let mut wire = [0_u8; PASS_COOKIE_RAW_LEN];
+        prop_assert_eq!(
+            URL_SAFE_NO_PAD.decode_slice(ticket.as_bytes(), &mut wire),
+            Ok(PASS_COOKIE_RAW_LEN)
+        );
+        if let Some(slot) = wire.get_mut(flip_byte_idx) {
+            *slot ^= 1_u8 << flip_bit;
+        }
+        let tampered = URL_SAFE_NO_PAD.encode(wire);
+        prop_assert_eq!(
+            verify_api_sig_ticket(
+                &master,
+                VerifyApiTicketInput {
+                    encoded_ticket: &tampered,
+                    now_unix,
+                    proto_hash: proto,
+                    scope_hash: scope_a,
+                },
+                None,
+            ),
+            None
+        );
     }
 }

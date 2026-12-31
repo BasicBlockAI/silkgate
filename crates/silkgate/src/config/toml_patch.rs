@@ -67,6 +67,8 @@ pub(super) fn apply_patch_to_document(document: &mut DocumentMut, patch: &AdminC
     if patch.protection_mode.is_some()
         || patch.cookie_ttl_secs.is_some()
         || patch.cookie_domain.is_some()
+        || patch.auto_inject_sdk.is_some()
+        || patch.api_sig_domains.is_some()
         || patch.strict_ip_binding.is_some()
         || patch.exempt_static_assets.is_some()
         || patch.verify_rate_limit_per_min.is_some()
@@ -347,6 +349,25 @@ fn apply_security_patch(security_table: &mut Table, patch: &AdminConfigPatch) {
         } else {
             let stored = canonicalize_cookie_domain(trimmed).unwrap_or_else(|_| trimmed.to_owned());
             set_table_item(security_table, "cookie_domain", value(stored));
+        }
+    }
+    if let Some(auto_inject) = patch.auto_inject_sdk {
+        set_table_item(security_table, "auto_inject_sdk", value(auto_inject));
+    }
+    if let Some(sig_domains) = &patch.api_sig_domains {
+        let mut array = Array::new();
+        for raw in sig_domains {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let stored =
+                    canonicalize_cookie_domain(trimmed).unwrap_or_else(|_| trimmed.to_owned());
+                array.push(stored);
+            }
+        }
+        if array.is_empty() {
+            security_table.remove("api_sig_domains");
+        } else {
+            set_table_item(security_table, "api_sig_domains", value(array));
         }
     }
     if let Some(strict) = patch.strict_ip_binding {

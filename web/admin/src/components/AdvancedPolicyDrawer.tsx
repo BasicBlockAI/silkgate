@@ -104,6 +104,19 @@ export function AdvancedPolicyDrawer(props: AdvancedProps) {
             onInput={(event) => update({ cookieDomain: event.currentTarget.value })}
           />
         </Field>
+        <SwitchToggle
+          checked={draft.autoInjectSdk}
+          label={copy.routesSdkAutoInjectLabel}
+          description={copy.routesSdkAutoInjectDesc}
+          onChange={(autoInjectSdk) => update({ autoInjectSdk })}
+        />
+        <Field label={copy.apiSigDomainsLabel} description={help.apiSigDomains} error={errorFor("apiSigDomains")}>
+          <input
+            placeholder={copy.apiSigDomainsPlaceholder}
+            value={draft.apiSigDomainsInput}
+            onInput={(event) => update({ apiSigDomainsInput: event.currentTarget.value })}
+          />
+        </Field>
         <Limit
           label={copy.verifyRpmLabel}
           description={help.verifyRpm}

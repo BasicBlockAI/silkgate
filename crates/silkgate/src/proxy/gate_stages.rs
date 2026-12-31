@@ -9,8 +9,12 @@ use super::handlers::{
     InterceptHttpContext, MAX_SAME_NAME_COOKIE_CANDIDATES, ProxyRuntime, extract_named_cookies,
     header_str,
 };
+use super::sdk_endpoints::{
+    has_compound_api_sig_ticket, try_authenticate_cross_domain_api_ticket,
+    verify_dynamic_sig_with_fallback,
+};
 use crate::config::{ResolvedRoutePolicy, SilkGateConfig};
-use crate::core::api_shield::{SessionRateVerdict, VerifyApiSigInput};
+use crate::core::api_shield::SessionRateVerdict;
 use crate::core::asn::{AsnTrafficOutcome, IpNetworkIdentity};
 use crate::core::bots::{
     InitialBotClassification, classify_user_agent, resolve_verified_crawler_disposition,
@@ -103,40 +107,104 @@ pub(super) fn evaluate_cookie_stage(
     now_unix: u64,
     is_observe: bool,
 ) -> Result<(GateDecision, Option<TrendTrafficKind>), &'static str> {
-    let cookie_verdict = select_best_pass_cookie_verdict(runtime, config, input, now_unix);
+    let mut cookie_verdict = select_best_pass_cookie_verdict(runtime, config, input, now_unix);
+    if matches!(
+        cookie_verdict,
+        CookieVerdict::Invalid(CookieRejectReason::ProtocolOrCryptoMismatch)
+    ) && config.security.cookie_domain.is_some()
+        && let Some(tier3_hash) = input.tier3_fallback_hash
+    {
+        let fallback_verdict = select_best_pass_cookie_verdict_from_headers(
+            runtime,
+            config,
+            input.headers,
+            tier3_hash,
+            now_unix,
+        );
+        if matches!(
+            fallback_verdict,
+            CookieVerdict::Valid { .. } | CookieVerdict::SpaExpiredGrace { .. }
+        ) {
+            cookie_verdict = fallback_verdict;
+        }
+    }
 
     let can_renew_cookie = input.is_navigation
         || is_renewable_spa_subrequest(input.headers, config.security.cookie_domain.is_some());
-    let (session_id, assurance, renew_cookie) = match cookie_verdict {
-        CookieVerdict::Valid {
-            session_id,
-            assurance,
-            should_renew,
-            ..
-        } => (
-            session_id,
-            assurance,
-            (should_renew && can_renew_cookie).then_some((session_id, assurance)),
-        ),
-        CookieVerdict::SpaExpiredGrace {
-            session_id,
-            assurance,
-        } if !input.is_navigation => (session_id, assurance, None),
-        CookieVerdict::SpaExpiredGrace { .. } => return Err("cookie_expired_refresh"),
-        CookieVerdict::Invalid(reason) => {
-            return match reason {
-                CookieRejectReason::ProtocolOrCryptoMismatch => {
-                    runtime.metrics.inc_cookie_export_blocked();
-                    Err("cookie_proto_mismatch")
-                }
-                CookieRejectReason::Expired => Err("cookie_expired"),
-                CookieRejectReason::Missing
-                | CookieRejectReason::MalformedLength
-                | CookieRejectReason::MalformedBase64
-                | CookieRejectReason::EpochOutOfRange => Err("missing_cookie"),
-            };
-        }
+    let has_compound_ticket = !input.is_navigation && has_compound_api_sig_ticket(input.headers);
+    let verified_compound_ticket = if has_compound_ticket {
+        try_authenticate_cross_domain_api_ticket(runtime, config, input, now_unix)
+    } else {
+        None
     };
+
+    let (session_id, assurance, renew_cookie, authenticated_by_ticket_proto) =
+        if let Some((ticket_sid, ticket_assurance, ticket_proto)) = verified_compound_ticket {
+            let shared_cookie_renew = match cookie_verdict {
+                CookieVerdict::Valid {
+                    session_id: cookie_sid,
+                    assurance: cookie_assurance,
+                    should_renew: true,
+                    ..
+                } if cookie_sid == ticket_sid && can_renew_cookie => {
+                    Some((cookie_sid, cookie_assurance))
+                }
+                _ => None,
+            };
+            (
+                ticket_sid,
+                ticket_assurance,
+                shared_cookie_renew,
+                Some(ticket_proto),
+            )
+        } else {
+            match cookie_verdict {
+                CookieVerdict::Valid {
+                    session_id,
+                    assurance,
+                    should_renew,
+                    ..
+                } => (
+                    session_id,
+                    assurance,
+                    (should_renew && can_renew_cookie).then_some((session_id, assurance)),
+                    None,
+                ),
+                CookieVerdict::SpaExpiredGrace {
+                    session_id,
+                    assurance,
+                } if !input.is_navigation => (session_id, assurance, None, None),
+                CookieVerdict::SpaExpiredGrace { .. } => return Err("cookie_expired_refresh"),
+                CookieVerdict::Invalid(reason) => {
+                    if has_compound_ticket {
+                        let decision = reject_dynamic_sig_stage(
+                            runtime,
+                            config,
+                            input,
+                            SigRejectionContext {
+                                network_identity,
+                                now_unix,
+                                is_observe,
+                                session_id: None,
+                                reason_str: "invalid_api_sig_ticket",
+                            },
+                        );
+                        return Ok((decision, Some(TrendTrafficKind::Blocked)));
+                    }
+                    return match reason {
+                        CookieRejectReason::ProtocolOrCryptoMismatch => {
+                            runtime.metrics.inc_cookie_export_blocked();
+                            Err("cookie_proto_mismatch")
+                        }
+                        CookieRejectReason::Expired => Err("cookie_expired"),
+                        CookieRejectReason::Missing
+                        | CookieRejectReason::MalformedLength
+                        | CookieRejectReason::MalformedBase64
+                        | CookieRejectReason::EpochOutOfRange => Err("missing_cookie"),
+                    };
+                }
+            }
+        };
 
     if matched_route.level == GateLevel::Checkbox && assurance != GateLevel::Checkbox {
         return Err("step_up_checkbox_required");
@@ -152,6 +220,8 @@ pub(super) fn evaluate_cookie_stage(
         ApiShieldStageContext {
             matched_route,
             session_id,
+            has_compound_ticket,
+            ticket_proto_override: authenticated_by_ticket_proto,
             network_identity,
             now_unix,
             is_observe,
@@ -266,9 +336,78 @@ pub(super) fn select_best_pass_cookie_verdict_from_headers(
 struct ApiShieldStageContext<'a> {
     matched_route: ResolvedRoutePolicy,
     session_id: u64,
+    has_compound_ticket: bool,
+    ticket_proto_override: Option<ProtocolProfileHash>,
     network_identity: &'a IpNetworkIdentity,
     now_unix: u64,
     is_observe: bool,
+}
+
+#[derive(Clone, Copy)]
+struct SigRejectionContext<'a> {
+    network_identity: &'a IpNetworkIdentity,
+    now_unix: u64,
+    is_observe: bool,
+    session_id: Option<u64>,
+    reason_str: &'static str,
+}
+
+fn reject_dynamic_sig_stage(
+    runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
+    input: &GateEvalInput<'_>,
+    ctx: SigRejectionContext<'_>,
+) -> GateDecision {
+    let ip_text = input.client_ip.to_string();
+    let user_agent = header_str(input.headers, header::USER_AGENT.as_str()).unwrap_or("");
+    runtime.metrics.inc_dynamic_sig_blocked_at(ctx.now_unix);
+    runtime
+        .metrics
+        .record_asn_traffic(ctx.network_identity, AsnTrafficOutcome::Denied);
+    let _ = runtime.record_intercept_with_http_context(
+        config,
+        InterceptEvent {
+            timestamp_unix: ctx.now_unix,
+            client_ip: &ip_text,
+            host: input.request_host.unwrap_or(""),
+            method: input.method.as_str(),
+            path: input.path,
+            user_agent,
+            category: "api_shield",
+            reason: ctx.reason_str,
+            action: if ctx.is_observe {
+                "observe_sig_403"
+            } else {
+                "sig_403_json"
+            },
+            network: Some(ctx.network_identity),
+        },
+        InterceptHttpContext {
+            status: if ctx.is_observe {
+                input.statuses.observe
+            } else {
+                Some(input.statuses.sig_reject)
+            },
+            request_id: input.request_id,
+            headers: Some(input.headers),
+            query: input.query,
+            proto: input.proto,
+            tls_tier: input.tls_tier,
+            session_id: ctx.session_id,
+            site_trend_key: input.site_trend_key,
+        },
+    );
+    if ctx.is_observe {
+        GateDecision::Forward(ForwardDecision {
+            renew_cookie: None,
+            traffic_class: "observed",
+            human_session_id: ctx.session_id,
+            network: Some(ctx.network_identity.clone()),
+            unverified_static_guess: false,
+        })
+    } else {
+        GateDecision::RequireDynamicSig(ctx.reason_str)
+    }
 }
 
 fn evaluate_api_shield_controls(
@@ -280,73 +419,35 @@ fn evaluate_api_shield_controls(
     let ApiShieldStageContext {
         matched_route,
         session_id,
+        has_compound_ticket,
+        ticket_proto_override,
         network_identity,
         now_unix,
         is_observe,
     } = stage;
-    if matched_route.require_dynamic_sig
-        && let Err(sig_reject) = runtime.api_shield.verify_request(VerifyApiSigInput {
-            master_secret: &runtime.master_secret,
+    let must_verify_sig =
+        matched_route.require_dynamic_sig || has_compound_ticket || ticket_proto_override.is_some();
+    if must_verify_sig
+        && let Err(sig_reject) = verify_dynamic_sig_with_fallback(
+            runtime,
+            input,
             session_id,
-            proto_hash: input.proto_hash,
+            ticket_proto_override,
             now_unix,
-            method: input.method.as_str(),
-            path: input.path,
-            query: input.query,
-            raw_sig_header: header_str(input.headers, "x-silkgate-sig"),
-        })
+        )
     {
-        let reason_str = sig_reject.as_reason_str();
-        let ip_text = input.client_ip.to_string();
-        let user_agent = header_str(input.headers, header::USER_AGENT.as_str()).unwrap_or("");
-        runtime.metrics.inc_dynamic_sig_blocked_at(now_unix);
-        runtime
-            .metrics
-            .record_asn_traffic(network_identity, AsnTrafficOutcome::Denied);
-        let _ = runtime.record_intercept_with_http_context(
+        return Some(reject_dynamic_sig_stage(
+            runtime,
             config,
-            InterceptEvent {
-                timestamp_unix: now_unix,
-                client_ip: &ip_text,
-                host: input.request_host.unwrap_or(""),
-                method: input.method.as_str(),
-                path: input.path,
-                user_agent,
-                category: "api_shield",
-                reason: reason_str,
-                action: if is_observe {
-                    "observe_sig_403"
-                } else {
-                    "sig_403_json"
-                },
-                network: Some(network_identity),
-            },
-            InterceptHttpContext {
-                status: if is_observe {
-                    input.statuses.observe
-                } else {
-                    Some(input.statuses.sig_reject)
-                },
-                request_id: input.request_id,
-                headers: Some(input.headers),
-                query: input.query,
-                proto: input.proto,
-                tls_tier: input.tls_tier,
+            input,
+            SigRejectionContext {
+                network_identity,
+                now_unix,
+                is_observe,
                 session_id: Some(session_id),
-                site_trend_key: input.site_trend_key,
+                reason_str: sig_reject.as_reason_str(),
             },
-        );
-        return Some(if is_observe {
-            GateDecision::Forward(ForwardDecision {
-                renew_cookie: None,
-                traffic_class: "observed",
-                human_session_id: Some(session_id),
-                network: Some(network_identity.clone()),
-                unverified_static_guess: false,
-            })
-        } else {
-            GateDecision::RequireDynamicSig(reason_str)
-        });
+        ));
     }
 
     if let Some(limit_rpm) = matched_route.session_rpm

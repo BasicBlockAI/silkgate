@@ -117,6 +117,8 @@ export interface AdvancedPolicyDraft {
   readonly exposeIdentityHeaders: boolean;
   readonly cookieTtl: number;
   readonly cookieDomain: string;
+  readonly autoInjectSdk: boolean;
+  readonly apiSigDomainsInput: string;
   readonly verifyRpm: number;
   readonly allowIpsInput: string;
   readonly denyIpsInput: string;
@@ -145,6 +147,8 @@ export function createAdvancedPolicyDraft(config: AdminConfigResponse): Advanced
     exposeIdentityHeaders: config.expose_identity_headers,
     cookieTtl: config.security.cookie_ttl_secs,
     cookieDomain: config.security.cookie_domain ?? "",
+    autoInjectSdk: Boolean(config.security.auto_inject_sdk),
+    apiSigDomainsInput: (config.security.api_sig_domains ?? []).join(", "),
     verifyRpm: config.security.verify_rate_limit_per_min,
     allowIpsInput: config.security.allow_ips.join(", "),
     denyIpsInput: config.security.deny_ips.join(", "),
@@ -321,6 +325,176 @@ export function upsertQuickRouteTemplate(
  */
 export function hasAnyDynamicSigRoute(routes: readonly RouteRule[]): boolean {
   return routes.some((rule) => rule.level !== "exempt" && Boolean(rule.require_dynamic_sig));
+}
+
+const MULTI_LABEL_PUBLIC_SUFFIXES = new Set([
+  "com.cn",
+  "net.cn",
+  "org.cn",
+  "gov.cn",
+  "edu.cn",
+  "ac.cn",
+  "com.hk",
+  "com.tw",
+  "co.uk",
+  "org.uk",
+  "co.jp",
+  "ne.jp",
+  "or.jp",
+  "com.au",
+  "net.au",
+  "org.au",
+  "com.sg",
+  "co.nz",
+  "org.nz",
+  "net.nz",
+  "com.br",
+  "org.br",
+  "co.in",
+  "net.in",
+  "org.in",
+  "co.kr",
+  "or.kr",
+  "co.za",
+  "com.mx",
+  "com.tr",
+  "com.ar",
+  "co.il",
+  "co.th",
+  "com.vn",
+  "com.my",
+  "com.ph",
+  "co.id",
+]);
+
+const SHARED_HOSTING_PUBLIC_SUFFIXES = new Set([
+  "github.io",
+  "pages.dev",
+  "workers.dev",
+  "vercel.app",
+  "netlify.app",
+  "onrender.com",
+  "fly.dev",
+  "railway.app",
+  "web.app",
+  "firebaseapp.com",
+  "herokuapp.com",
+  "azurewebsites.net",
+  "cloudfront.net",
+]);
+
+export function extractRegistrableBaseDomain(rawHost: string): string | null {
+  const cleaned = rawHost
+    .trim()
+    .replace(/^\*\./, "")
+    .replace(/^\.+|\.+$/g, "")
+    .toLowerCase();
+  if (!cleaned || cleaned.includes(":") || /^\d+(?:\.\d+){3}$/.test(cleaned)) {
+    return null;
+  }
+  const labels = cleaned.split(".");
+  if (
+    labels.length < 2 ||
+    !/[a-z]/i.test(labels.at(-1) ?? "") ||
+    !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
+  ) {
+    return null;
+  }
+  const tailTwo = labels.slice(-2).join(".");
+  if (SHARED_HOSTING_PUBLIC_SUFFIXES.has(tailTwo)) {
+    // Shared multi-tenant hosting suffixes (`github.io`, `pages.dev`, `vercel.app`) are PSL public suffixes;
+    // only suggest a tenant-owned 3-label base when a deeper subdomain (`api.tenant.github.io`) exists.
+    return labels.length >= 4 ? labels.slice(-3).join(".") : null;
+  }
+  if (MULTI_LABEL_PUBLIC_SUFFIXES.has(tailTwo)) {
+    return labels.length >= 3 ? labels.slice(-3).join(".") : null;
+  }
+  return tailTwo;
+}
+
+export function activeCrossSubdomainScopes(
+  cookieDomain: string,
+  apiSigDomainsInput: string,
+): string[] {
+  const out = new Set<string>();
+  const cleanCookie = cookieDomain.trim().replace(/^\./, "").toLowerCase();
+  if (cleanCookie) {
+    out.add(cleanCookie);
+  }
+  for (const part of apiSigDomainsInput.split(/[,\r\n]/)) {
+    const cleaned = part.trim().replace(/^\./, "").toLowerCase();
+    if (cleaned) {
+      out.add(cleaned);
+    }
+  }
+  return Array.from(out);
+}
+
+/**
+ * Suggests a shared parent domain (such as `"example.com"` or `"company.com.cn"`) when dynamic API
+ * signing is active on a multi-subdomain configuration without `cookie_domain` or `api_sig_domains` covering it.
+ */
+export function suggestCrossSubdomainScope(
+  sites: readonly { readonly host: string }[] | undefined,
+  routes: readonly RouteRule[],
+  cookieDomain: string,
+  apiSigDomainsInput: string,
+): string | null {
+  if (!hasAnyDynamicSigRoute(routes)) {
+    return null;
+  }
+  const covered = activeCrossSubdomainScopes(cookieDomain, apiSigDomainsInput);
+  const coveredMatches = (candidate: string): boolean =>
+    covered.some(
+      (dom) => candidate === dom || (candidate.length > dom.length && candidate.endsWith(`.${dom}`)),
+    );
+
+  const hostsByBase = new Map<string, Set<string>>();
+  const recordHost = (rawHost?: string | null): string | null => {
+    const canon = canonicalizeRouteHostScope(rawHost);
+    if (!canon) {
+      return null;
+    }
+    const bare = canon.replace(/^\*\./, "");
+    const base = extractRegistrableBaseDomain(bare);
+    if (!base) {
+      return null;
+    }
+    const bucket = hostsByBase.get(base) ?? new Set<string>();
+    bucket.add(canon);
+    hostsByBase.set(base, bucket);
+    return base;
+  };
+
+  for (const site of sites ?? []) {
+    recordHost(site.host);
+  }
+  let sigSubdomainBase: string | null = null;
+  for (const rule of routes) {
+    const base = recordHost(rule.host);
+    if (
+      rule.level !== "exempt" &&
+      rule.require_dynamic_sig &&
+      base &&
+      rule.host &&
+      rule.host.trim().toLowerCase() !== base
+    ) {
+      sigSubdomainBase = sigSubdomainBase ?? base;
+    }
+  }
+
+  if (sigSubdomainBase && !coveredMatches(sigSubdomainBase)) {
+    return sigSubdomainBase;
+  }
+  for (const [base, distinctHosts] of hostsByBase) {
+    if (
+      (distinctHosts.size >= 2 || Array.from(distinctHosts).some((h) => h.startsWith("*."))) &&
+      !coveredMatches(base)
+    ) {
+      return base;
+    }
+  }
+  return null;
 }
 
 /**
@@ -689,6 +863,8 @@ export interface AdvancedCustomizationSummaryInput {
   readonly escalateCountries?: readonly string[];
   readonly denyCountries?: readonly string[];
   readonly cookieDomain: string;
+  readonly autoInjectSdk?: boolean;
+  readonly apiSigDomainsInput?: string;
   readonly strictIp: boolean;
   readonly exemptStaticAssets?: boolean;
   readonly exposeIdentityHeaders: boolean;
@@ -718,6 +894,8 @@ export function countAdvancedCustomizations(input: AdvancedCustomizationSummaryI
   if ((input.escalateCountries?.length ?? 0) > 0) count += 1;
   if ((input.denyCountries?.length ?? 0) > 0) count += 1;
   if (input.cookieDomain.trim().length > 0) count += 1;
+  if (input.autoInjectSdk) count += 1;
+  if ((input.apiSigDomainsInput?.trim().length ?? 0) > 0) count += 1;
   if (input.strictIp) count += 1;
   if (input.exemptStaticAssets === false) count += 1;
   if (input.exposeIdentityHeaders) count += 1;

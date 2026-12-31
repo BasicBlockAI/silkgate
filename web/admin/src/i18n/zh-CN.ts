@@ -337,7 +337,15 @@ export const zhCnMessages = {
     tplFeedExempt: "+ RSS 订阅放行",
     tplAuthCheckbox: "+ 登录页点击验证",
     routesSdkActiveTitle: "前端接入动态请求签名",
-    routesSdkActiveDesc: "在页面 <head> 中引入一次以下脚本，即可自动为同源 fetch / XHR 请求附加防重放签名。",
+    routesSdkActiveDesc:
+      "反向代理模式下可直接开启下方自动注入（免改前端代码）；旁路 ForwardAuth 或前端托管在外部静态平台时，请在页面 <head> 引入以下标签。",
+    routesSdkAutoInjectLabel: "自动向网页 HTML 注入 sdk.js（免改前端代码）",
+    routesSdkAutoInjectDesc:
+      "反向代理转发顶层 200 OK 网页时，自动在 <head> 插入签名脚本（页面已包含则自动跳过，不影响接口、SSE 与静态资源压缩）。",
+    routesSdkCrossDomainActive: "跨子域签名已覆盖：{domains}",
+    routesSdkSuggestDomainNotice:
+      "检测到多子域名配置（{domain}）：开启主域共享后，跨子域请求（如 www 调 api）与已允许来源的 CORS 预检将自动适配签名头。",
+    routesSdkEnableDomainButton: "一键开启 {domain} 跨子域签名",
     routesSdkHint: "仅对下方开启了「校验 X-Silkgate-Sig」的接口路由生效。",
     copySdkButton: "复制接入代码",
     copiedSdkButton: "已复制 ✓",
@@ -434,8 +442,10 @@ export const zhCnMessages = {
     loggingPath: "日志文件",
     loggingDropped: "累计丢弃事件数",
     cookieTtlLabel: "通行凭证有效期（秒）",
-    cookieDomainLabel: "跨子域共享域名",
+    cookieDomainLabel: "跨子域共享与验签主域名",
     cookieDomainPlaceholder: "example.com",
+    apiSigDomainsLabel: "额外跨主域接口验签域名（选填）",
+    apiSigDomainsPlaceholder: "api-other.com",
     verifyRpmLabel: "单网段验证限频（次/分钟）",
     socialRpmLabel: "社交预览抓取限频（次/分钟/网段）",
     aiCodingRpmLabel: "AI 阅读器抓取限频（次/分钟/网段）",

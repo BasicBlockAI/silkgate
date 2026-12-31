@@ -285,9 +285,49 @@ export function PolicyEditorPanel(props: StudioProps) {
                   sites={draft.sites ?? []}
                   defaultTarget={draft.upstreamTarget ?? config.upstream_target}
                   exemptStaticAssets={draft.advanced.exemptStaticAssets}
+                  autoInjectSdk={draft.advanced.autoInjectSdk}
+                  cookieDomain={draft.advanced.cookieDomain}
+                  apiSigDomainsInput={draft.advanced.apiSigDomainsInput}
                   onChange={(routes) => edit({ routes })}
                   onChangeSites={(sites) => edit({ sites })}
                   onChangeDefaultTarget={(upstreamTarget) => edit({ upstreamTarget })}
+                  onChangeAutoInjectSdk={(autoInjectSdk) => {
+                    setChanges((current) => {
+                      const activeDraft = current ?? createDraft(config);
+                      return {
+                        ...activeDraft,
+                        advanced: { ...activeDraft.advanced, autoInjectSdk },
+                      };
+                    });
+                    setError(false);
+                  }}
+                  onEnableSharedDomain={(suggestedDomain) => {
+                    setChanges((current) => {
+                      const activeDraft = current ?? createDraft(config);
+                      const existingCookieDomain = activeDraft.advanced.cookieDomain.trim();
+                      if (!existingCookieDomain) {
+                        return {
+                          ...activeDraft,
+                          advanced: { ...activeDraft.advanced, cookieDomain: suggestedDomain },
+                        };
+                      }
+                      const existingExtras = activeDraft.advanced.apiSigDomainsInput
+                        .split(/[,\r\n]/)
+                        .map((item) => item.trim())
+                        .filter(Boolean);
+                      const nextExtras = existingExtras.includes(suggestedDomain)
+                        ? existingExtras
+                        : [...existingExtras, suggestedDomain];
+                      return {
+                        ...activeDraft,
+                        advanced: {
+                          ...activeDraft.advanced,
+                          apiSigDomainsInput: nextExtras.join(", "),
+                        },
+                      };
+                    });
+                    setError(false);
+                  }}
                 />
                 <BotPresetsCard
                   token={token}

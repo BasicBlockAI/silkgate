@@ -104,7 +104,7 @@ Only listener ports and startup credential file paths require restarting SilkGat
 
 Pass cookies apply only to the current host by default. If you trust every subdomain under `example.com`, set `cookie_domain = "example.com"` under `[security]`. Other domains served by the same SilkGate instance keep separate cookies.
 
-For browser calls from `www.example.com` to `api.example.com`, also configure credentials and CORS as shown in the [API guide](/docs/api-shield). Keep `require_dynamic_sig = false` on these calls. To use SDK signatures, proxy `/api/*` through the page's own domain.
+With `cookie_domain = "example.com"` (or `api_sig_domains = ["example.com"]`) configured and your API returning `Access-Control-Allow-Origin: https://www.example.com`, `sdk.js` also signs browser calls from `www.example.com` to `api.example.com` automatically—including `Authorization: Bearer` JWT calls that do not send cross-origin cookies. See the [API guide](/docs/api-shield#cross-subdomain).
 
 ### Why do I see HTTP 421 Misdirected Request?
 

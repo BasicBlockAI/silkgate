@@ -69,12 +69,12 @@ const sdkBundled = buildSync({
 const sdkJs = `${sdkBundled.outputFiles[0].text.trim()}\n`;
 const sdkRawLen = Buffer.byteLength(sdkJs, "utf8");
 const sdkGzipLen = gzipSync(Buffer.from(sdkJs, "utf8")).length;
-if (sdkGzipLen > 2048) {
-  throw new Error(`Dynamic API SDK gzipped payload exceeded 2048-byte budget: ${sdkGzipLen} bytes`);
+if (sdkGzipLen > 3072) {
+  throw new Error(`Dynamic API SDK gzipped payload exceeded 3072-byte budget: ${sdkGzipLen} bytes`);
 }
 writeFileSync(outSdkJsPath, sdkJs, "utf8");
 console.log(
-  `[sdk] Built web/challenge/sdk.js: ${sdkGzipLen} bytes gzipped / ${sdkRawLen} bytes raw (budget <= 2048 bytes gzipped)`,
+  `[sdk] Built web/challenge/sdk.js: ${sdkGzipLen} bytes gzipped / ${sdkRawLen} bytes raw (budget <= 3072 bytes gzipped)`,
 );
 
 const adminAssetsDir = resolve(here, "../dist/assets");

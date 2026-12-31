@@ -30,7 +30,8 @@ export const help = {
   routes: {
     tier: "Use Silent WASM by default for a background check (< 15 ms).\nChoose Checkbox for a single confirmation on /login* or at checkout.\nReserve Exempt (0 ms) for server webhooks, health checks and native app APIs.",
     sessionRpm: "Each route counts requests by the session_id in the encrypted cookie. Even 200 people on one office Wi-Fi network have separate quotas. Excess requests get HTTP 429 with Retry-After.",
-    dynamicSig: "Each same-origin fetch or XHR needs a single-use X-Silkgate-Sig from sdk.js. This protects against stolen cookies, altered URL parameters and replays within a sliding window of 2,048 requests. Leave off for server-to-server webhooks.",
+    dynamicSig:
+      "Each browser fetch or XHR (same-origin or within your shared signing domain) needs a single-use X-Silkgate-Sig from sdk.js, bound to the destination host and URL within a 2,048-request replay window. Leave off for server-to-server webhooks.",
   },
   allowPath: "“Exempt path” puts an exact match at the top of Route rules and reloads the policy immediately.",
   bots: {
@@ -63,7 +64,10 @@ export const help = {
     escalateCountries: "Visitors from these countries confirm with a checkbox on Silent routes. Visitors with a silent pass confirm once; their session and rate-limit usage are preserved.",
     denyCountries: "Returns HTTP 403 immediately for traffic from these countries unless exempted by X-Silkgate-Bypass, allowed IPs or an Exempt route.",
     cookieTtl: "Visitors stay verified for 60–604800 seconds (default 4 hours). Single-page apps get a short grace period after expiry.",
-    cookieDomain: "Use example.com to share a pass across www and api. Leave blank to limit it to this host.",
+    cookieDomain:
+      "Use example.com to share pass cookies and allow cross-subdomain X-Silkgate-Sig signing across www.example.com and api.example.com (works with or without cross-origin cookies). Leave blank for a single host.",
+    apiSigDomains:
+      "Optional comma-separated parent domains (e.g. example.com, second-brand.com) allowed to share sdk.js API signatures across subdomains without sharing the navigation pass cookie, or across multiple domains hosted on this gateway.",
     verifyRpm: "Limits submissions per IPv4 /24 or IPv6 /48. Keep the default of 0 for shared office or campus networks.",
     socialRpm: "The default of 12 previews per subnet per minute protects the origin from floods of fake previews.",
     aiCodingRpm: "If you allow AI readers and IDEs, each subnet gets 10 requests per minute by default.",
@@ -96,7 +100,9 @@ export const help = {
         protection_mode: '"enforce" applies rules. "observe" only logs decisions.',
         cookie_ttl_secs: "60–604800 seconds, default 14400.",
         spa_grace_secs: "Grace period after expiry, in seconds.",
-        cookie_domain: 'Omit for this host only or set "example.com" to share.',
+        cookie_domain: 'Omit for this host only or set "example.com" to share pass cookies and cross-subdomain sdk.js signing.',
+        auto_inject_sdk: "true injects sdk.js into <head> on top-level HTML pages in reverse-proxy mode. Defaults to false.",
+        api_sig_domains: 'Optional extra domains sharing sdk.js signing trust, e.g. ["api-other.com"].',
         strict_ip_binding: "true binds sessions to a subnet. Defaults to false.",
         exempt_static_assets: "true exempts non-navigation static media under /*. Defaults to true.",
         verify_rate_limit_per_min: "0 disables the subnet cap. Maximum 10000.",

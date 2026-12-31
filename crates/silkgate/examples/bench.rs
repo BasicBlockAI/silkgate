@@ -182,6 +182,7 @@ fn run_single_core_hotpath_benches() -> BenchResult {
             proto_hash,
             now_unix,
             method: "POST",
+            host: None,
             path: "/api/v1/search",
             query: Some("q=silkgate"),
             raw_sig_header: Some(sig_hex),

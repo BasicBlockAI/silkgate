@@ -42,6 +42,12 @@ pub struct AdminConfigPatch {
     /// Updated cross-subdomain cookie domain (`Some("")` clears back to host-only `None`).
     #[serde(default)]
     pub cookie_domain: Option<String>,
+    /// Updated automatic HTML `<head>` `sdk.js` injection flag.
+    #[serde(default)]
+    pub auto_inject_sdk: Option<bool>,
+    /// Updated cross-origin `X-Silkgate-Sig` allowed signing domain list.
+    #[serde(default)]
+    pub api_sig_domains: Option<Vec<String>>,
     /// Updated strict IP subnet binding flag.
     #[serde(default)]
     pub strict_ip_binding: Option<bool>,

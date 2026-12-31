@@ -458,4 +458,60 @@ describe("Advanced setting interactions", () => {
       ],
     });
   });
+
+  it("exposes 1-click HTML sdk.js auto-injection and cross-subdomain scope enablement inside RoutesShieldCard", async (context) => {
+    const multiSubStudio = {
+      ...studio,
+      config: {
+        ...studio.config,
+        sites: [
+          { host: "www.example.com", target: "http://127.0.0.1:3000" },
+          { host: "api.example.com", target: "http://127.0.0.1:4000" },
+          { host: "www.second.org", target: "http://127.0.0.1:5000" },
+          { host: "api.second.org", target: "http://127.0.0.1:6000" },
+        ],
+      },
+    };
+    const update = context.mock.method(adminApi, "updateConfig", async () => multiSubStudio.config);
+    const root = mount(context, PolicyEditorPanel, multiSubStudio);
+
+    // Enable Dynamic API Shield via the quick route template:
+    await act(() => root.button(messages.policyEditor.tplApiShield).click());
+
+    // Both the `auto_inject_sdk` switch and the 1-click `example.com` cross-subdomain banner appear:
+    const autoInjectSwitch = Array.from(root.querySelectorAll("[role=switch]")).find((el) =>
+      el.textContent.includes(messages.policyEditor.routesSdkAutoInjectLabel),
+    );
+    assert.ok(autoInjectSwitch, "expected autoInjectSdk switch inside RoutesShieldCard");
+    await act(() => autoInjectSwitch.click());
+
+    const sharedDomainBtn = root.button(
+      messages.policyEditor.routesSdkEnableDomainButton.replace("{domain}", "example.com"),
+    );
+    await act(() => sharedDomainBtn.click());
+
+    // Second hosted domain pair (`second.org`) now offers a 1-click button that preserves `cookie_domain = "example.com"`
+    // and appends `"second.org"` into `api_sig_domains` without overwriting the first domain!
+    const secondDomainBtn = root.button(
+      messages.policyEditor.routesSdkEnableDomainButton.replace("{domain}", "second.org"),
+    );
+    await act(() => secondDomainBtn.click());
+
+    // Active scope badge now confirms both `example.com` and `second.org` are enabled:
+    assert.ok(
+      root.textContent.includes(
+        messages.policyEditor.routesSdkCrossDomainActive.replace(
+          "{domains}",
+          "example.com, *.example.com · second.org, *.second.org",
+        ),
+      ),
+    );
+    await act(() => root.button(messages.policyEditor.saveHotReload).click());
+    assert.equal(update.mock.callCount(), 1);
+    const sentPatch = update.mock.calls[0].arguments[1];
+    assert.equal(sentPatch.auto_inject_sdk, true);
+    assert.equal(sentPatch.cookie_domain, "example.com");
+    assert.deepEqual(sentPatch.api_sig_domains, ["second.org"]);
+    assert.ok(sentPatch.routes.some((r) => r.require_dynamic_sig === true));
+  });
 });

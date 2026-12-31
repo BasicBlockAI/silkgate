@@ -360,6 +360,11 @@ export interface AdminLocaleMessages {
     readonly tplAuthCheckbox: string;
     readonly routesSdkActiveTitle: string;
     readonly routesSdkActiveDesc: string;
+    readonly routesSdkAutoInjectLabel: string;
+    readonly routesSdkAutoInjectDesc: string;
+    readonly routesSdkCrossDomainActive: string;
+    readonly routesSdkSuggestDomainNotice: string;
+    readonly routesSdkEnableDomainButton: string;
     readonly routesSdkHint: string;
     readonly copySdkButton: string;
     readonly copiedSdkButton: string;
@@ -458,6 +463,8 @@ export interface AdminLocaleMessages {
     readonly cookieTtlLabel: string;
     readonly cookieDomainLabel: string;
     readonly cookieDomainPlaceholder: string;
+    readonly apiSigDomainsLabel: string;
+    readonly apiSigDomainsPlaceholder: string;
     readonly verifyRpmLabel: string;
     readonly socialRpmLabel: string;
     readonly aiCodingRpmLabel: string;

@@ -200,8 +200,7 @@ pub fn extract_protocol_fingerprint(
     }
 
     // Tier 3: Terminating CDN or plain HTTP fallback (`User-Agent + Accept-Encoding`).
-    let proto_hash =
-        ProtocolProfileHash::compute(&[b"tier3-http", user_agent, accept_encoding], strict_subnet);
+    let proto_hash = compute_tier3_http_profile_hash(headers, strict_subnet);
     let encoding_str = std::str::from_utf8(accept_encoding).unwrap_or("");
     let contradiction =
         claims_chromium && !encoding_str.contains("br") && !encoding_str.contains("zstd");
@@ -210,6 +209,18 @@ pub fn extract_protocol_fingerprint(
         proto_hash,
         tls_contradiction: contradiction,
     }
+}
+
+/// Computes the Tier-3 HTTP-trait protocol profile hash (`User-Agent + Accept-Encoding`) used on
+/// CDN-terminated frontends and cross-subdomain CDN-to-direct-origin fallback checks.
+#[must_use]
+pub fn compute_tier3_http_profile_hash(
+    headers: &HeaderMap,
+    strict_subnet: Option<CanonicalSubnet>,
+) -> ProtocolProfileHash {
+    let user_agent = header_bytes(headers, "user-agent");
+    let accept_encoding = header_bytes(headers, "accept-encoding");
+    ProtocolProfileHash::compute(&[b"tier3-http", user_agent, accept_encoding], strict_subnet)
 }
 
 const fn is_rfc8701_grease(val: u16) -> bool {

@@ -45,6 +45,25 @@ export function validateCookieDomainInput(raw: string) {
   return !raw || isDomain(raw.replace(/^\./, "")) ? null : "cookieDomain";
 }
 
+export function splitDomainCsvInput(rawText: string): string[] {
+  const seen = new Set<string>();
+  for (const segment of rawText.split(/[,\r\n]/)) {
+    const cleaned = segment.trim().replace(/^\./, "").toLowerCase();
+    if (cleaned) {
+      seen.add(cleaned);
+    }
+  }
+  return Array.from(seen);
+}
+
+export function validateDomainListInput(raw: string) {
+  const items = splitDomainCsvInput(raw);
+  if (items.length > 64) {
+    return "cookieDomain" as const;
+  }
+  return items.every((item) => isDomain(item)) ? null : ("cookieDomain" as const);
+}
+
 export function validateContactEmailInput(raw: string) {
   if (!raw) return null;
   const match = /^[a-z0-9._+-]+@([^@]+)$/i.exec(raw);

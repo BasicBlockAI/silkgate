@@ -122,4 +122,34 @@ describe("Visual policy changes", () => {
     const advanced = { ...draft.advanced, denyAsnsInput: "bad" };
     assert.equal(changedPolicy(config, { ...draft, advanced }), null);
   });
+
+  it("diffs auto_inject_sdk and canonicalizes api_sig_domains while rejecting bare TLDs or IPs", () => {
+    assert.equal(draft.advanced.autoInjectSdk, false);
+    assert.equal(draft.advanced.apiSigDomainsInput, "");
+    assert.deepEqual(editAdvanced(config, { autoInjectSdk: true }), { auto_inject_sdk: true });
+    assert.deepEqual(
+      editAdvanced(config, {
+        apiSigDomainsInput: " .Example.COM , sub.brand.org , example.com ",
+      }),
+      { api_sig_domains: ["example.com", "sub.brand.org"] },
+    );
+
+    const configured = {
+      ...config,
+      security: {
+        ...config.security,
+        auto_inject_sdk: true,
+        api_sig_domains: ["example.com"],
+      },
+    };
+    assert.deepEqual(changedPolicy(configured, createDraft(configured)), {});
+    assert.deepEqual(
+      editAdvanced(configured, { autoInjectSdk: false, apiSigDomainsInput: "" }),
+      { auto_inject_sdk: false, api_sig_domains: [] },
+    );
+
+    for (const badDomains of ["localhost", "127.0.0.1", "com", "example.com, bad host"]) {
+      assert.equal(editAdvanced(config, { apiSigDomainsInput: badDomains }), null);
+    }
+  });
 });

@@ -193,7 +193,9 @@ level = "silent"
 | --- | --- |
 | `master_secret_file` | `./data/master.key`。妥善保管，重启时保留原文件，之前发出的凭证才能继续用。 |
 | `cookie_name` | `__sg_pass`，浏览器用这个 Cookie 记住验证结果。 |
-| `cookie_domain` | 默认只限当前主机。只在多个可信子域需要共用凭证时填父域名，如 `example.com`。 |
+| `cookie_domain` | 默认只限当前主机。多个可信子域（如 `www.example.com` 和 `api.example.com`）需要共用通行凭证或跨子域 `sdk.js` 签名时，填父域名（如 `example.com`）。 |
+| `api_sig_domains` | `[]`。可选的跨子域签名域名列表（如 `["example.com"]`），只允许子域之间共用 `sdk.js` 接口签名，不共享网页通行 Cookie。 |
+| `auto_inject_sdk` | `false`。反向代理模式下开启后，对配了 `require_dynamic_sig = true` 的站点自动往 `200 OK` 的网页 `<head>` 插入 `<script src="/__silkgate/sdk.js"></script>`（已有该脚本时不会重复插入，页面带 `Content-Security-Policy` 脚本 `nonce` 时会自动沿用）。旁路 `ForwardAuth` 模式下请在前端模板里手动引入。 |
 | `cookie_ttl_secs` | `14400` 秒（4 小时），范围 60–604800 秒。 |
 | `spa_grace_secs` | `300` 秒（5 分钟），给闲置页面上符合条件的请求留出宽限时间。范围 0–3600 秒。 |
 | `strict_ip_binding` | `false`，方便手机切换网络。设为 `true` 会绑定 IPv4 的 `/24` 或 IPv6 的 `/48` 网段。 |

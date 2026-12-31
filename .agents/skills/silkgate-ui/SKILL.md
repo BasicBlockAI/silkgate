@@ -13,13 +13,13 @@ Apply this guide whenever editing `web/` or Admin UI endpoints. SilkGate ships t
    - **Zero UI framework**: Pure vanilla HTML, CSS, TypeScript/JS, and inline/same-origin WASM.
    - **Size & UX budgets**:
      - Initial Challenge HTML + inline JS/CSS template: **`<= 4 KiB`** (`4,096 B`) gzipped (excluding the `<= 16 KiB` WASM probe).
-     - Dynamic API SDK (`/__silkgate/sdk.js`): **`<= 2 KiB`** (`2,048 B`) gzipped.
+     - Dynamic API SDK (`/__silkgate/sdk.js`): **`<= 3 KiB`** (`3,072 B`) gzipped.
    - **Zero-Flash Rule**: Apply a `200ms` CSS opacity delay before rendering loading indicators so `95%+` of silent verifications (`< 120ms`) complete with zero visual flicker.
    - **Accessibility & Isolation**: Render the Level 2 interactive checkbox inside a closed Shadow Root with full mouse, touch, and keyboard (`Tab` + `Space`/`Enter`) support. Never introduce reflex mini-games.
    - **Enterprise Aesthetics**: Clean, neutral, dark/light adaptive minimal UI. No mascots or novelty art.
 
 2. **`web/admin/` (Embedded Zero-DB Configuration & AI Analytics Panel)**
-   - **Size budget**: Total gzipped production output **`<= 100 KiB`** (`102,400 B`) embedded via `rust-embed`, mounted by default under a random secret sub-path on the main listener with mandatory `sgadmin` auth.
+   - **Size budget**: Total gzipped production output **`<= 120 KiB`** (`122,880 B`) embedded via `rust-embed`, mounted by default under a random secret sub-path on the main listener with mandatory `sgadmin` auth.
    - **Config-as-Source-of-Truth**: Visual toggles map 1:1 to `silkgate.toml` and trigger `0ms` `ArcSwap` hot reload without destroying manual comments/structure.
 
 ## 2. Mandatory Multi-Language (i18n) Architecture

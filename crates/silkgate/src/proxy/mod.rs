@@ -9,6 +9,7 @@ mod bot_feeds_io;
 pub mod challenge_i18n;
 pub(crate) mod challenge_page;
 mod conn_guard;
+pub(crate) mod cors_sig;
 pub mod event_log;
 pub mod fcrdns;
 pub mod fingerprint;
@@ -26,6 +27,8 @@ pub mod listener;
 pub mod reverse_proxy;
 mod rfc7239;
 pub mod rfc9110;
+mod sdk_endpoints;
+pub(crate) mod sdk_inject;
 pub mod sni_tls;
 mod static_mime_guard;
 #[cfg(test)]

@@ -22,20 +22,24 @@ session_rpm = 30
 
 For SMS, also keep limits per phone number and account in your app. A browser session is different from a customer account.
 
-## 2. Add the signing script only if needed
+## 2. Load `sdk.js` automatically or with one `<script>` tag
 
-The SDK adds `X-Silkgate-Sig` to browser `fetch` and `XMLHttpRequest` calls on the **same origin**. The protocol, domain and port must match the page. For example, on `https://example.com`, the SDK signs a `fetch` request to `/api/chat` but skips requests to `https://api.example.com`. It also skips server-side Next.js requests, ordinary form submissions and native `EventSource` connections.
+The SDK adds a single-use `X-Silkgate-Sig` signature to browser `fetch` and `XMLHttpRequest` calls targeting the same origin (and any sibling subdomains you authorize below). Third-party domains such as S3, Stripe or analytics are never touched, so their requests and CORS preflights stay unchanged. Server-side Next.js fetches, plain HTML form posts and native `EventSource` connections also do not use `sdk.js`.
 
-If your page is at `https://www.example.com` and your API is at `https://api.example.com`, you can share the pass cookie:
+Choose **either** way to load the script before turning on `require_dynamic_sig = true`:
 
-1. Check that you trust every subdomain under `example.com`.
-2. Set `cookie_domain = "example.com"` under `[security]`.
-3. Add `credentials: "include"` to the browser's `fetch` call. For `XMLHttpRequest`, set `withCredentials = true`.
-4. Have the API return `Access-Control-Allow-Origin: https://www.example.com` and `Access-Control-Allow-Credentials: true`.
+- **No frontend edit (reverse-proxy mode):** In the Web Console, open **Policy Studio → Route rules** and turn on **Auto-inject `sdk.js` into HTML `<head>`** (or set `auto_inject_sdk = true` under `[security]`). SilkGate inserts `<script src="/__silkgate/sdk.js"></script>` into `<head>` on `200 OK` HTML navigations, skips pages that already include `sdk.js`, and reuses any `Content-Security-Policy` script `'nonce-...'` token automatically.
+- **Manual `<script>` tag (works in every deployment mode, including `ForwardAuth` and static CDNs):** Add `<script src="/__silkgate/sdk.js"></script>` once in `<head>` before your app scripts, as shown below.
 
-Sharing the cookie keeps the same session. Requests share a `session_rpm` quota only when they match the same rule on the same SilkGate instance. Separate rules have separate quotas.
+### Frontend and API on separate subdomains (`www.example.com` → `api.example.com`) {#cross-subdomain}
 
-Keep `require_dynamic_sig = false` for these cross-origin calls. To require signatures, proxy `/api/*` through the page's own domain and call those same-origin URLs.
+If your frontend runs on `https://www.example.com` and calls `https://api.example.com`, you do **not** need to proxy `/api/*` back under `www` or rewrite your backend CORS allowlist for `X-Silkgate-Sig`:
+
+1. Confirm that you trust the subdomains under `example.com`, then set `cookie_domain = "example.com"` under `[security]` (or click **Enable shared domain: example.com** directly in **Policy Studio → Route rules**). If you only want cross-subdomain API signing without sharing the navigation pass cookie, set `api_sig_domains = ["example.com"]` instead.
+2. Keep your API's normal CORS configuration allowing `https://www.example.com` (`Access-Control-Allow-Origin: https://www.example.com`). In reverse-proxy mode, SilkGate strips `x-silkgate-sig` from authorized sibling `OPTIONS` preflights before forwarding to your backend and appends it to the approved CORS response automatically, so strict frameworks like FastAPI, Spring or Go `rs/cors` need zero code changes. (In `ForwardAuth` mode, where Nginx, Caddy or Traefik forwards directly to the backend, add `X-Silkgate-Sig` to `Access-Control-Allow-Headers` and `X-Silkgate-Sig-Error, Retry-After` to `Access-Control-Expose-Headers`.)
+3. Both cookie-authenticated (`credentials: "include"`) and `Authorization: Bearer` JWT calls (`credentials: "same-origin"` without cross-origin cookies) work out of the box. Keep the frontend entry page routed through SilkGate on `silent` so first-time visitors obtain a pass before `sdk.js` signs API requests (if `www.example.com` itself only uses `ForwardAuth` or serves static HTML without `/__silkgate/` routed on `www`, load `<script src="https://api.example.com/__silkgate/sdk.js"></script>` after the visitor has a valid `cookie_domain` pass).
+
+Unrelated domains hosted on the same SilkGate server (such as `other-site.org`) never appear in `sdk.js` and cannot accept `example.com` signatures. Requests share a `session_rpm` quota when they match the same rule on the same SilkGate instance.
 
 ### HTML or Vite with Vue or React
 

@@ -21,8 +21,10 @@ import {
   splitIpCsvInput,
 } from "./policy-helpers";
 import {
+  splitDomainCsvInput,
   validateContactEmailInput,
   validateCookieDomainInput,
+  validateDomainListInput,
   validateIpCidrListInput,
   validateLegalUrlInput,
 } from "./field-validators";
@@ -54,6 +56,10 @@ export function advancedInputErrors(config: AdminConfigResponse, draft: Advanced
   const targetCountries = canonicalizeCountryList(draft.targetCountries);
   return {
     cookieDomain: draft.cookieDomain !== saved.cookieDomain ? validateCookieDomainInput(draft.cookieDomain) : null,
+    apiSigDomains:
+      draft.apiSigDomainsInput !== saved.apiSigDomainsInput
+        ? validateDomainListInput(draft.apiSigDomainsInput)
+        : null,
     contactEmail: draft.contactEmail !== saved.contactEmail ? validateContactEmailInput(draft.contactEmail) : null,
     legalUrl: draft.legalUrl !== saved.legalUrl ? validateLegalUrlInput(draft.legalUrl) : null,
     allowIps: draft.allowIpsInput !== saved.allowIpsInput ? validateIpCidrListInput(draft.allowIpsInput, "allow") : null,
@@ -112,6 +118,8 @@ function toPatch(
     expose_identity_headers: advanced.exposeIdentityHeaders,
     cookie_ttl_secs: advanced.cookieTtl,
     cookie_domain: advanced.cookieDomain.trim(),
+    auto_inject_sdk: advanced.autoInjectSdk,
+    api_sig_domains: splitDomainCsvInput(advanced.apiSigDomainsInput),
     strict_ip_binding: advanced.strictIp,
     exempt_static_assets: advanced.exemptStaticAssets,
     verify_rate_limit_per_min: advanced.verifyRpm,

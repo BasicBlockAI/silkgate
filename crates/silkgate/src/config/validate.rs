@@ -53,6 +53,18 @@ impl SilkGateConfig {
                 ))
             })?;
         }
+        if self.security.api_sig_domains.len() > 64 {
+            return Err(ConfigError::Validation(
+                "`security.api_sig_domains` must not exceed 64 domains".to_owned(),
+            ));
+        }
+        for domain in &self.security.api_sig_domains {
+            canonicalize_cookie_domain(domain).map_err(|reason| {
+                ConfigError::Validation(format!(
+                    "`security.api_sig_domains` entry `{domain}` is invalid: {reason}"
+                ))
+            })?;
+        }
         if !(60..=604_800).contains(&self.security.cookie_ttl_secs) {
             return Err(ConfigError::Validation(
                 "`security.cookie_ttl_secs` must be between 60 and 604800 seconds".to_owned(),

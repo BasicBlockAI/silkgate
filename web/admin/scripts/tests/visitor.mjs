@@ -411,4 +411,240 @@ describe("Visitor challenge and SDK", () => {
     reloadedTab.fireEvent("pagehide");
     assert.equal(tab1StorageMap.get("__sg_tab_lease"), `${tab1Hex}:5`);
   });
+
+  it("signs cross-subdomain sibling API calls with <ticket>.<sig>, skips third-party and HTTP downgrades, and handles uncached boot & cross-origin <script src>", async () => {
+    const { computeTargetHash64 } = loadTsModule("../../challenge/target-hash.ts");
+    const { installDynamicApiShield } = loadTsModule("../../challenge/sdk.ts");
+    const wasmFileBytes = readFileSync(
+      resolve(here, "../../../crates/silkgate/assets/silkgate_wasm.wasm"),
+    );
+    const wasmArrayBuffer = wasmFileBytes.buffer.slice(
+      wasmFileBytes.byteOffset,
+      wasmFileBytes.byteOffset + wasmFileBytes.byteLength,
+    );
+
+    // 1. Host-bound target hash normalizes uppercase + port + trailing dot, is idempotent on IPv6, and separates sibling hosts:
+    const apiHash = computeTargetHash64("post", "/v1/pay?amt=100", "API.EXAMPLE.COM:8443");
+    const canonicalApiHash = computeTargetHash64("POST", "/v1/pay?amt=100", "api.example.com.");
+    const payHash = computeTargetHash64("POST", "/v1/pay?amt=100", "pay.example.com");
+    const legacyNoHost = computeTargetHash64("POST", "/v1/pay?amt=100");
+    const ipv6BracketPort = computeTargetHash64("POST", "/v1/pay", "[::1]:8443");
+    const ipv6Unbracketed = computeTargetHash64("POST", "/v1/pay", "::1");
+    assert.equal(apiHash, canonicalApiHash);
+    assert.equal(ipv6BracketPort, ipv6Unbracketed);
+    assert.notEqual(apiHash, payHash);
+    assert.notEqual(apiHash, legacyNoHost);
+
+    // 2. Cross-subdomain signing on `https://www.example.com` with `self.__sgDomains = ["example.com"]`:
+    let nowUnix = 1_766_200_100;
+    const epochLsb = Math.floor(nowUnix / 3600) & 0xff;
+    const ticketV1 = "T1_".padEnd(60, "A");
+    const ticketV2 = "T2_".padEnd(60, "B");
+    let initCalls = 0;
+    let triggerCrossOriginSigRetry = false;
+    const sentRequests = [];
+
+    class SiblingXhr {
+      constructor() {
+        this.headers = {};
+      }
+      open(method, url, asyncFlag = true) {
+        this.method = method;
+        this.url = String(url);
+        this.asyncFlag = asyncFlag;
+      }
+      setRequestHeader(name, value) {
+        this.headers[name.toLowerCase()] = value;
+      }
+      send() {
+        sentRequests.push({
+          transport: "xhr",
+          url: this.url,
+          sig: this.headers["x-silkgate-sig"] ?? null,
+        });
+      }
+    }
+
+    const baseFetch = async (input, init) => {
+      const urlStr = typeof input === "string" || input instanceof URL ? String(input) : input.url;
+      if (urlStr.endsWith("/__silkgate/probe.wasm")) {
+        return new Response(wasmArrayBuffer, { status: 200 });
+      }
+      if (urlStr.endsWith("/__silkgate/sdk-init")) {
+        initCalls += 1;
+        return new Response(
+          JSON.stringify({
+            epoch_lsb: Math.floor(nowUnix / 3600) & 0xff,
+            server_unix: nowUnix,
+            k0_hex: initCalls === 1 ? "0123456789abcdef" : "fedcba9876543210",
+            k1_hex: "1122334455667788",
+            map_hex: "0706050403020100",
+            prog_lo_hex: "1032547698badcfe",
+            prog_hi_hex: "efcdab8967452301",
+            domains: ["example.com"],
+            ticket: initCalls === 1 ? ticketV1 : ticketV2,
+            ticket_ttl: 120,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      const sig = new Headers(init?.headers).get("X-Silkgate-Sig");
+      sentRequests.push({
+        transport: "fetch",
+        url: urlStr,
+        sig,
+        credentials: init?.credentials,
+      });
+      if (triggerCrossOriginSigRetry) {
+        triggerCrossOriginSigRetry = false;
+        return new Response('{"error":"silkgate_signature_required"}', {
+          status: 403,
+          headers: { "x-silkgate-sig-error": "1" },
+        });
+      }
+      return new Response('{"ok":true}', { status: 200 });
+    };
+
+    const siblingWindow = {
+      fetch: baseFetch,
+      location: {
+        href: "https://www.example.com/chat",
+        origin: "https://www.example.com",
+      },
+      __sgDomains: ["example.com"],
+      crypto: webcrypto,
+      XMLHttpRequest: SiblingXhr,
+      addEventListener: () => {},
+    };
+    installDynamicApiShield(siblingWindow, () => nowUnix * 1000);
+
+    // Same-origin call uses compact 64-hex signature (no ticket prefix):
+    await siblingWindow.fetch("/api/local");
+    assert.match(sentRequests[0].sig, /^[0-9a-f]{64}$/);
+
+    // Authorized sibling subdomain call uses `<60-char-ticket>.<64-hex-sig>` (`125` chars):
+    await siblingWindow.fetch("https://api.example.com/v1/chat?stream=1");
+    assert.match(sentRequests[1].sig, new RegExp(`^${ticketV1}\\.[0-9a-f]{64}$`));
+
+    // Cross-subdomain XHR also stamps `<ticket>.<sig>`:
+    const siblingXhr = new SiblingXhr();
+    siblingXhr.open("POST", "https://api.example.com/v1/upload");
+    siblingXhr.send();
+    assert.match(sentRequests[2].sig, new RegExp(`^${ticketV1}\\.[0-9a-f]{64}$`));
+
+    // Third-party S3, lookalike `evil-example.com`, and `https -> http` downgrade stay 100% unsigned:
+    await siblingWindow.fetch("https://s3.amazonaws.com/bucket/photo.jpg");
+    await siblingWindow.fetch("https://evil-example.com/v1/chat");
+    await siblingWindow.fetch("http://api.example.com/v1/chat");
+    assert.equal(sentRequests[3].sig, null);
+    assert.equal(sentRequests[4].sig, null);
+    assert.equal(sentRequests[5].sig, null);
+
+    // Cross-subdomain `403` + `x-silkgate-sig-error: 1` refreshes `sdk-init` and retries with `ticketV2`:
+    triggerCrossOriginSigRetry = true;
+    const retryRes = await siblingWindow.fetch("https://api.example.com/v1/chat");
+    assert.equal(retryRes.status, 200);
+    assert.match(sentRequests[6].sig, new RegExp(`^${ticketV1}\\.[0-9a-f]{64}$`));
+    assert.match(sentRequests[7].sig, new RegExp(`^${ticketV2}\\.[0-9a-f]{64}$`));
+
+    // Proactive `ticket_ttl` refresh: advancing clock past `ticket_ttl` (within the SAME hour epoch)
+    // automatically refreshes `sdk-init` before sending an expired ticket!
+    const initCallsBeforeTtl = initCalls;
+    nowUnix += 125;
+    await siblingWindow.fetch("https://api.example.com/v1/after-ttl");
+    assert.equal(initCalls, initCallsBeforeTtl + 1);
+
+    // 3. Cross-origin `<script src="https://api.example.com/__silkgate/sdk.js" data-domains="partner.example.org">`
+    //    bootstraps `probe.wasm` and `sdk-init` against `https://api.example.com` with `credentials: "include"`:
+    const crossBootCalls = [];
+    const crossScriptWindow = {
+      location: {
+        href: "https://app.static-host.example/index.html",
+        origin: "https://app.static-host.example",
+      },
+      document: {
+        currentScript: {
+          src: "https://api.example.com/__silkgate/sdk.js",
+          getAttribute: (attr) => (attr === "data-domains" ? "partner.example.org" : null),
+        },
+      },
+      crypto: webcrypto,
+      addEventListener: () => {},
+      fetch: async (input, init) => {
+        const urlStr = String(input);
+        crossBootCalls.push({
+          url: urlStr,
+          credentials: init?.credentials ?? null,
+          sig: new Headers(init?.headers).get("X-Silkgate-Sig"),
+        });
+        if (urlStr === "https://api.example.com/__silkgate/probe.wasm") {
+          return new Response(wasmArrayBuffer, { status: 200 });
+        }
+        if (urlStr === "https://api.example.com/__silkgate/sdk-init") {
+          return new Response(
+            JSON.stringify({
+              epoch_lsb: epochLsb,
+              server_unix: nowUnix,
+              k0_hex: "0123456789abcdef",
+              k1_hex: "1122334455667788",
+              map_hex: "0706050403020100",
+              prog_lo_hex: "1032547698badcfe",
+              prog_hi_hex: "efcdab8967452301",
+              domains: ["example.com"],
+              ticket: ticketV1,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response('{"ok":true}', { status: 200 });
+      },
+    };
+    installDynamicApiShield(crossScriptWindow, () => nowUnix * 1000);
+    await crossScriptWindow.fetch("https://api.example.com/v1/profile");
+    await crossScriptWindow.fetch("https://svc.partner.example.org/v1/sync");
+    const initBootCall = crossBootCalls.find((c) => c.url.endsWith("/sdk-init"));
+    assert.equal(initBootCall?.credentials, "include");
+    const profileCall = crossBootCalls.find((c) => c.url.endsWith("/v1/profile"));
+    const partnerCall = crossBootCalls.find((c) => c.url.endsWith("/v1/sync"));
+    assert.match(profileCall?.sig ?? "", new RegExp(`^${ticketV1}\\.[0-9a-f]{64}$`));
+    assert.match(partnerCall?.sig ?? "", new RegExp(`^${ticketV1}\\.[0-9a-f]{64}$`));
+
+    // 4. Uncached `__sgDomains` boot race guard: even if a browser had a 60s cached `sdk.js` without
+    //    `self.__sgDomains` right after the operator hot-enabled `cookie_domain = "example.com"`,
+    //    the very first cross-subdomain `fetch` waits for `sdk-init` and signs immediately!
+    const uncachedBootSigs = [];
+    const uncachedWindow = {
+      location: { href: "https://www.example.com/", origin: "https://www.example.com" },
+      crypto: webcrypto,
+      addEventListener: () => {},
+      fetch: async (input, init) => {
+        const urlStr = String(input);
+        if (urlStr === "/__silkgate/probe.wasm") {
+          return new Response(wasmArrayBuffer, { status: 200 });
+        }
+        if (urlStr === "/__silkgate/sdk-init") {
+          return new Response(
+            JSON.stringify({
+              epoch_lsb: epochLsb,
+              server_unix: nowUnix,
+              k0_hex: "0123456789abcdef",
+              k1_hex: "1122334455667788",
+              map_hex: "0706050403020100",
+              prog_lo_hex: "1032547698badcfe",
+              prog_hi_hex: "efcdab8967452301",
+              domains: ["example.com"],
+              ticket: ticketV1,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        uncachedBootSigs.push({ url: urlStr, sig: new Headers(init?.headers).get("X-Silkgate-Sig") });
+        return new Response('{"ok":true}', { status: 200 });
+      },
+    };
+    installDynamicApiShield(uncachedWindow, () => nowUnix * 1000);
+    await uncachedWindow.fetch("https://api.example.com/v1/boot-first");
+    assert.equal(uncachedBootSigs.length, 1);
+    assert.match(uncachedBootSigs[0].sig ?? "", new RegExp(`^${ticketV1}\\.[0-9a-f]{64}$`));
+  });
 });

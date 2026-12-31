@@ -1,6 +1,6 @@
 # Contributing & Review Standards
 
-Contributions to SilkGate must solve a verified problem while preserving our non-negotiable guarantees: **zero false positives for legitimate humans, zero upstream HTML/JS/JSON mutation, sub-microsecond hot-path determinism, and ultra-small binary/WASM budgets**.
+Contributions to SilkGate must solve a verified problem while preserving our non-negotiable guarantees: **zero false positives for legitimate humans, zero default upstream HTML/JS/JSON mutation, sub-microsecond hot-path determinism, and ultra-small binary/WASM budgets**.
 
 Authors, automated checks, and AI/human reviewers apply this exact same standard. Module boundaries and embedded UI / i18n contracts live in [docs/architecture.md](docs/architecture.md).
 

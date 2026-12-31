@@ -5,6 +5,7 @@ import { resolveSimulatedBackend, simulatePathResolution } from "../utils/inspec
 import {
   type QuickRouteTemplateId,
   SDK_SCRIPT_SNIPPET,
+  activeCrossSubdomainScopes,
   applyHostToSimulatorInput,
   canonicalizeRouteHostScope,
   collectKnownRouteHosts,
@@ -13,6 +14,7 @@ import {
   hasMultiDomainPolicy,
   hasRootExemptSpaConflict,
   isValidRouteHostPattern,
+  suggestCrossSubdomainScope,
   upsertQuickRouteTemplate,
 } from "../utils/policy-helpers";
 import { CopyButton, HelpTip, Icon } from "./Controls";
@@ -25,9 +27,14 @@ interface RoutesProps {
   sites?: readonly SiteView[];
   defaultTarget?: string;
   exemptStaticAssets?: boolean;
+  autoInjectSdk?: boolean;
+  cookieDomain?: string;
+  apiSigDomainsInput?: string;
   onChange: (rules: readonly RouteRule[]) => void;
   onChangeSites?: (sites: readonly SiteRule[]) => void;
   onChangeDefaultTarget?: (target: string) => void;
+  onChangeAutoInjectSdk?: (enabled: boolean) => void;
+  onEnableSharedDomain?: (domain: string) => void;
 }
 
 export function RoutesShieldCard({
@@ -36,9 +43,14 @@ export function RoutesShieldCard({
   sites,
   defaultTarget,
   exemptStaticAssets = true,
+  autoInjectSdk = false,
+  cookieDomain = "",
+  apiSigDomainsInput = "",
   onChange,
   onChangeSites,
   onChangeDefaultTarget,
+  onChangeAutoInjectSdk,
+  onEnableSharedDomain,
 }: RoutesProps) {
   const [path, setPath] = useState("");
   const [templateHost, setTemplateHost] = useState("");
@@ -422,16 +434,55 @@ export function RoutesShieldCard({
           );
         })}
       </div>
-      {hasAnyDynamicSigRoute(routes) && (
-        <div class="snippet">
-          <strong>{copy.routesSdkActiveTitle}</strong>
-          <p>{copy.routesSdkActiveDesc}</p>
-          <div class="between">
-            <code>{SDK_SCRIPT_SNIPPET}</code>
-            <CopyButton value={SDK_SCRIPT_SNIPPET} messages={messages} label={copy.copySdkButton} />
+      {hasAnyDynamicSigRoute(routes) && (() => {
+        const activeScopes = activeCrossSubdomainScopes(cookieDomain, apiSigDomainsInput);
+        const suggestedScope = suggestCrossSubdomainScope(
+          sites,
+          routes,
+          cookieDomain,
+          apiSigDomainsInput,
+        );
+        return (
+          <div class="snippet stack">
+            <div>
+              <strong>{copy.routesSdkActiveTitle}</strong>
+              <p>{copy.routesSdkActiveDesc}</p>
+            </div>
+            {onChangeAutoInjectSdk && (
+              <SwitchToggle
+                checked={autoInjectSdk}
+                label={copy.routesSdkAutoInjectLabel}
+                description={copy.routesSdkAutoInjectDesc}
+                onChange={onChangeAutoInjectSdk}
+              />
+            )}
+            {suggestedScope && onEnableSharedDomain && (
+              <div class="notice warn between" role="status">
+                <span>{copy.routesSdkSuggestDomainNotice.replace(/\{domain\}/g, suggestedScope)}</span>
+                <button
+                  type="button"
+                  class="btn small"
+                  onClick={() => onEnableSharedDomain(suggestedScope)}
+                >
+                  {copy.routesSdkEnableDomainButton.replace("{domain}", suggestedScope)}
+                </button>
+              </div>
+            )}
+            {activeScopes.length > 0 && (
+              <small class="setting-caption" role="status">
+                {copy.routesSdkCrossDomainActive.replace(
+                  "{domains}",
+                  activeScopes.map((dom) => `${dom}, *.${dom}`).join(" · "),
+                )}
+              </small>
+            )}
+            <div class="between">
+              <code>{SDK_SCRIPT_SNIPPET}</code>
+              <CopyButton value={SDK_SCRIPT_SNIPPET} messages={messages} label={copy.copySdkButton} />
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </section>
   );
 }

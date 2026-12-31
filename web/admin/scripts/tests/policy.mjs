@@ -480,6 +480,76 @@ describe("Web Admin pure policy helpers (policy-helpers.ts)", () => {
       null,
     );
   });
+
+  it("extracts registrable base domains (including multi-part ccTLDs) and suggests 1-click cross-subdomain signing scopes", () => {
+    assert.equal(helpers.extractRegistrableBaseDomain("www.example.com"), "example.com");
+    assert.equal(helpers.extractRegistrableBaseDomain("*.api.example.com"), "example.com");
+    assert.equal(helpers.extractRegistrableBaseDomain("api.shop.example.com.cn"), "example.com.cn");
+    assert.equal(helpers.extractRegistrableBaseDomain("portal.brand.co.uk"), "brand.co.uk");
+    assert.equal(helpers.extractRegistrableBaseDomain("www.example.co.nz"), "example.co.nz");
+    assert.equal(helpers.extractRegistrableBaseDomain("www.service.com.hk"), "service.com.hk");
+    assert.equal(helpers.extractRegistrableBaseDomain("api.tenant.github.io"), "tenant.github.io");
+    for (const invalid of [
+      "",
+      "localhost",
+      "127.0.0.1",
+      "[::1]",
+      "com",
+      "co.uk",
+      "co.nz",
+      "tenant.github.io",
+      "app.vercel.app",
+      "site.pages.dev",
+    ]) {
+      assert.equal(helpers.extractRegistrableBaseDomain(invalid), null);
+    }
+
+    const multiSubSites = [
+      { host: "www.example.com", target: "http://127.0.0.1:3000" },
+      { host: "api.example.com", target: "http://127.0.0.1:4000" },
+    ];
+    const sigRoutes = [
+      { host: "api.example.com", pattern: "/v1/*", level: "silent", require_dynamic_sig: true },
+      { pattern: "/*", level: "silent" },
+    ];
+    // Suggests `example.com` when dynamic sig is enabled across multiple sibling subdomains and no scope is configured yet:
+    assert.equal(
+      helpers.suggestCrossSubdomainScope(multiSubSites, sigRoutes, "", ""),
+      "example.com",
+    );
+    // Clears suggestion as soon as `cookieDomain` or `apiSigDomainsInput` covers `example.com`:
+    assert.equal(
+      helpers.suggestCrossSubdomainScope(multiSubSites, sigRoutes, "example.com", ""),
+      null,
+    );
+    assert.equal(
+      helpers.suggestCrossSubdomainScope(multiSubSites, sigRoutes, "", "example.com"),
+      null,
+    );
+    assert.deepEqual(
+      helpers.activeCrossSubdomainScopes(".Example.COM", "extra.org, example.com"),
+      ["example.com", "extra.org"],
+    );
+
+    // Counts `autoInjectSdk` and `apiSigDomainsInput` in collapsed Advanced Settings badge:
+    const baseSummary = {
+      allowIpsInput: "",
+      denyIpsInput: "",
+      verifyRpm: 0,
+      escalateDatacenterAsn: true,
+      escalateAsnsInput: "",
+      denyAsnsInput: "",
+      cookieDomain: "",
+      autoInjectSdk: true,
+      apiSigDomainsInput: "example.com",
+      strictIp: false,
+      exposeIdentityHeaders: false,
+      contactEmail: "",
+      legalUrl: "",
+      gearbox: { enabled: false, sensitivity: "balanced" },
+    };
+    assert.equal(helpers.countAdvancedCustomizations(baseSummary), 2);
+  });
 });
 
 describe("Gateway diagnostics", () => {

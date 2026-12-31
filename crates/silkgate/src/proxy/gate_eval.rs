@@ -67,6 +67,7 @@ pub(crate) struct GateEvalInput<'a> {
     pub(crate) client_ip: std::net::IpAddr,
     pub(crate) subnet: CanonicalSubnet,
     pub(crate) proto_hash: ProtocolProfileHash,
+    pub(crate) tier3_fallback_hash: Option<ProtocolProfileHash>,
     pub(crate) request_host: Option<&'a str>,
     pub(crate) method: &'a Method,
     pub(crate) path: &'a str,

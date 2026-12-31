@@ -49,9 +49,43 @@ pub struct ApiSigKeySchedule {
 }
 
 /// Computes canonical 64-bit `FNV-1a` over `UPPERCASE(method) + " " + path + ("?" + query)`
-/// matching `WhatWG` `URL.pathname + URL.search` in `sdk.js`.
+/// when no host is supplied.
 #[must_use]
 pub fn compute_request_target_hash(method: &str, path: &str, query: Option<&str>) -> u64 {
+    compute_request_target_hash_with_host(method, None, path, query)
+}
+
+fn canonicalize_host_slice(raw_host: &str) -> &str {
+    let trimmed = raw_host.trim();
+    let without_port = if let Some(after_open) = trimmed.strip_prefix('[') {
+        match after_open.find(']') {
+            Some(close_idx) => after_open.get(..close_idx).unwrap_or(after_open),
+            None => after_open,
+        }
+    } else if let Some((host_part, port_part)) = trimmed.rsplit_once(':') {
+        if !host_part.contains(':')
+            && !port_part.is_empty()
+            && port_part.bytes().all(|b| b.is_ascii_digit())
+        {
+            host_part
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    without_port.trim_end_matches('.')
+}
+
+/// Computes canonical 64-bit `FNV-1a` over `UPPERCASE(method) + " " + lowercase_host + path + ("?" + query)`,
+/// binding per-request signatures to the destination domain across multi-subdomain deployments.
+#[must_use]
+pub fn compute_request_target_hash_with_host(
+    method: &str,
+    host: Option<&str>,
+    path: &str,
+    query: Option<&str>,
+) -> u64 {
     const FNV_OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
     const FNV_PRIME: u64 = 0x0100_0000_01B3;
 
@@ -63,6 +97,13 @@ pub fn compute_request_target_hash(method: &str, path: &str, query: Option<&str>
     }
     hash ^= u64::from(b' ');
     hash = hash.wrapping_mul(FNV_PRIME);
+    if let Some(raw_host) = host {
+        for byte in canonicalize_host_slice(raw_host).bytes() {
+            let lower = byte.to_ascii_lowercase();
+            hash ^= u64::from(lower);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+    }
     for byte in path.bytes() {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(FNV_PRIME);

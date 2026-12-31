@@ -20,7 +20,7 @@ Stay in **Observe** (`protection_mode = "observe"`). Use your site, trigger a te
 | Monitor or server job | `/healthz` or a server-only `X-Silkgate-Bypass` secret | Access to private data |
 | Feed reader | Your actual `/rss.xml` or `/feed.xml` address | Only public posts are returned |
 
-Routes match **from top to bottom and stop at the first match**: put `exempt` paths first, specific protected pages and APIs next, and `/*` last. Keep the homepage protected if it calls protected browser APIs. For browser endpoints requiring single-use signatures (`require_dynamic_sig = true`), add `<script src="/__silkgate/sdk.js"></script>` before your app bundle in `<head>` (see [`website/docs/api-shield.md`](../../../website/docs/api-shield.md)).
+Routes match **from top to bottom and stop at the first match**: put `exempt` paths first, specific protected pages and APIs next, and `/*` last. Keep the homepage protected if it calls protected browser APIs. For browser endpoints requiring single-use signatures (`require_dynamic_sig = true`), either enable `auto_inject_sdk = true` under `[security]` (reverse-proxy mode) or add `<script src="/__silkgate/sdk.js"></script>` before your app bundle in `<head>`; set `cookie_domain = "example.com"` when your frontend and API run on separate subdomains such as `www.example.com` and `api.example.com` (see [`website/docs/api-shield.md`](../../../website/docs/api-shield.md)).
 
 ## Deployment commands
 

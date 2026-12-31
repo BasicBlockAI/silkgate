@@ -180,6 +180,8 @@ export interface SecurityConfig {
   readonly bypass_token_configured?: boolean;
   readonly cookie_name: string;
   readonly cookie_domain: string | null;
+  readonly auto_inject_sdk?: boolean;
+  readonly api_sig_domains?: readonly string[];
   readonly cookie_ttl_secs: number;
   readonly spa_grace_secs: number;
   readonly strict_ip_binding: boolean;
@@ -350,6 +352,8 @@ export interface AdminConfigPatch {
   readonly expose_identity_headers?: boolean;
   readonly cookie_ttl_secs?: number;
   readonly cookie_domain?: string;
+  readonly auto_inject_sdk?: boolean;
+  readonly api_sig_domains?: readonly string[];
   readonly strict_ip_binding?: boolean;
   readonly exempt_static_assets?: boolean;
   readonly verify_rate_limit_per_min?: number;

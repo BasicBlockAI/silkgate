@@ -15,9 +15,12 @@ use super::admin_mount::{
     reject_malformed_framing_request,
 };
 use super::bot_feeds::BotFeedManager;
+use super::cors_sig::{resolve_authorized_sibling_cors_origin, stamp_gateway_sibling_cors_headers};
 use super::event_log::{EventLogSink, new_shared_event_log_sink};
 use super::fcrdns::FcrDnsVerifier;
-use super::fingerprint::{NativeTlsProfile, extract_protocol_fingerprint};
+use super::fingerprint::{
+    NativeTlsProfile, compute_tier3_http_profile_hash, extract_protocol_fingerprint,
+};
 use super::forward_auth::{
     ChallengeRenderContext, forbidden_response, handle_internal_endpoint,
     render_challenge_html_response,
@@ -207,6 +210,7 @@ pub(crate) struct RequestSecurityContext {
     pub(crate) via_trusted_proxy: bool,
     pub(crate) subnet: CanonicalSubnet,
     pub(crate) proto_hash: ProtocolProfileHash,
+    pub(crate) tier3_fallback_hash: Option<ProtocolProfileHash>,
     pub(crate) tls_contradiction: bool,
 }
 
@@ -272,6 +276,10 @@ pub async fn handle_proxy_request(
         request.headers(),
         strict_subnet,
     );
+    let tier3_hash = compute_tier3_http_profile_hash(request.headers(), strict_subnet);
+    let tier3_fallback_hash = (!fingerprint.tls_contradiction
+        && tier3_hash != fingerprint.proto_hash)
+        .then_some(tier3_hash);
 
     let security = RequestSecurityContext {
         client_ip: client.client_ip,
@@ -279,6 +287,7 @@ pub async fn handle_proxy_request(
         via_trusted_proxy: client.via_trusted_proxy,
         subnet,
         proto_hash: fingerprint.proto_hash,
+        tier3_fallback_hash,
         tls_contradiction: fingerprint.tls_contradiction,
     };
 
@@ -321,6 +330,7 @@ pub async fn handle_proxy_request(
             client_ip: client.client_ip,
             subnet,
             proto_hash: fingerprint.proto_hash,
+            tier3_fallback_hash,
             request_host: normalized_request_host.as_deref(),
             method: request.method(),
             path,
@@ -365,10 +375,27 @@ async fn dispatch_gate_decision(
     decision: GateDecision,
     request: Request<Incoming>,
 ) -> Response<ProxyBody> {
-    match decision {
+    let normalized_host = resolve_effective_request_host(
+        request.headers(),
+        request.uri(),
+        client.via_trusted_proxy,
+        config,
+    )
+    .and_then(crate::core::route_policy::normalize_request_host);
+    let sibling_cors_origin = resolve_authorized_sibling_cors_origin(
+        config,
+        request.headers(),
+        normalized_host.as_deref(),
+        client.is_https,
+    )
+    .map(str::to_owned);
+
+    let mut response = match decision {
         GateDecision::Forward(forward) => {
-            forward_verified_request(runtime, config, client, transport, trace, &forward, request)
-                .await
+            return forward_verified_request(
+                runtime, config, client, transport, trace, &forward, request,
+            )
+            .await;
         }
         GateDecision::Deny403 => forbidden_response("silkgate_access_denied", &config.challenge),
         GateDecision::RequireDynamicSig(reason) => dynamic_sig_required_response(reason),
@@ -383,7 +410,11 @@ async fn dispatch_gate_decision(
             record_id,
             &request,
         ),
+    };
+    if let Some(origin) = sibling_cors_origin.as_deref() {
+        stamp_gateway_sibling_cors_headers(response.headers_mut(), origin, false);
     }
+    response
 }
 
 fn render_direct_challenge_or_api_403(

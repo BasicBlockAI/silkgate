@@ -11,8 +11,11 @@ use sha2::{Digest, Sha384};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
-use super::schema::ConfigError;
+use super::routes::RouteGateLevel;
+use super::schema::{ConfigError, SilkGateConfig};
+use crate::core::api_ticket::domain_scope_matches_host;
 use crate::core::bot_feeds::SortedIpSet;
+use crate::core::cookie::canonicalize_cookie_domain;
 
 /// HTTP request header carrying an optional high-entropy monitoring/webhook bypass token.
 ///
@@ -86,6 +89,13 @@ pub struct SecurityConfig {
     /// Optional parent DNS domain for cross-subdomain pass cookie sharing (e.g. `"example.com"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cookie_domain: Option<String>,
+    /// Automatically inject `<script src="/__silkgate/sdk.js"></script>` into `200 OK` `text/html`
+    /// `<head>` responses on sites with `require_dynamic_sig = true` routes (`false` by default).
+    #[serde(default)]
+    pub auto_inject_sdk: bool,
+    /// Optional additional DNS domains sharing cross-origin `X-Silkgate-Sig` dynamic API signing trust.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_sig_domains: Vec<String>,
     /// Pass cookie lifetime in seconds (`60..=604_800`, default `14_400` = 4 hours).
     #[serde(default = "default_cookie_ttl_secs")]
     pub cookie_ttl_secs: u32,
@@ -133,6 +143,8 @@ impl fmt::Debug for SecurityConfig {
             .field("master_secret_file", &self.master_secret_file)
             .field("cookie_name", &self.cookie_name)
             .field("cookie_domain", &self.cookie_domain)
+            .field("auto_inject_sdk", &self.auto_inject_sdk)
+            .field("api_sig_domains", &self.api_sig_domains)
             .field("cookie_ttl_secs", &self.cookie_ttl_secs)
             .field("spa_grace_secs", &self.spa_grace_secs)
             .field("strict_ip_binding", &self.strict_ip_binding)
@@ -155,6 +167,8 @@ impl Default for SecurityConfig {
             master_secret_file: default_master_secret_file(),
             cookie_name: default_cookie_name(),
             cookie_domain: None,
+            auto_inject_sdk: false,
+            api_sig_domains: Vec::new(),
             cookie_ttl_secs: default_cookie_ttl_secs(),
             spa_grace_secs: default_spa_grace_secs(),
             strict_ip_binding: false,
@@ -174,6 +188,22 @@ impl SecurityConfig {
     /// Recompiles `O(log N)` IP interval indexes and pre-hashes any configured `bypass_token`
     /// into a fixed `48-byte` `SHA-384` digest for length-hiding constant-time comparison.
     pub fn rebuild_ip_sets(&mut self) {
+        if let Some(raw_dom) = &self.cookie_domain
+            && let Ok(canon) = canonicalize_cookie_domain(raw_dom)
+        {
+            self.cookie_domain = Some(canon);
+        }
+        let mut canon_sig_domains = Vec::with_capacity(self.api_sig_domains.len());
+        for raw in &self.api_sig_domains {
+            if let Ok(canon) = canonicalize_cookie_domain(raw) {
+                canon_sig_domains.push(canon);
+            } else {
+                canon_sig_domains.push(raw.trim().to_ascii_lowercase());
+            }
+        }
+        canon_sig_domains.sort();
+        canon_sig_domains.dedup();
+        self.api_sig_domains = canon_sig_domains;
         self.compiled_allow_ips = SortedIpSet::from_nets(self.allow_ips.iter().copied());
         self.compiled_deny_ips = SortedIpSet::from_nets(self.deny_ips.iter().copied());
         self.compiled_bypass_digest = self
@@ -259,6 +289,105 @@ where
         nets.push(parsed);
     }
     Ok(nets)
+}
+
+impl SilkGateConfig {
+    /// Returns `true` when at least one non-exempt `[[routes]]` rule requires `X-Silkgate-Sig`.
+    #[must_use]
+    pub fn has_any_dynamic_sig_route(&self) -> bool {
+        self.routes
+            .iter()
+            .any(|rule| rule.level != RouteGateLevel::Exempt && rule.require_dynamic_sig)
+    }
+
+    /// Resolves the canonical sorted cross-origin signing domain suffixes shared with `normalized_host`.
+    ///
+    /// Unrelated virtual hosts on the same gateway receive an empty list so hosted domains are
+    /// never enumerated or permitted to exchange cross-tenant API tickets.
+    #[must_use]
+    pub fn signing_domains_for_host(&self, normalized_host: Option<&str>) -> Vec<String> {
+        let Some(host) = normalized_host.map(str::trim).filter(|h| !h.is_empty()) else {
+            return Vec::new();
+        };
+        let cookie_dom = self
+            .security
+            .cookie_domain
+            .as_deref()
+            .and_then(|raw| canonicalize_cookie_domain(raw).ok());
+        let matches_cookie_dom = cookie_dom
+            .as_deref()
+            .is_some_and(|dom| domain_scope_matches_host(dom, host));
+        let matches_sig_dom = self
+            .security
+            .api_sig_domains
+            .iter()
+            .any(|dom| domain_scope_matches_host(dom, host));
+
+        if !matches_cookie_dom && !matches_sig_dom {
+            return Vec::new();
+        }
+
+        let mut scope = Vec::with_capacity(self.security.api_sig_domains.len() + 1);
+        if let Some(cd) = cookie_dom {
+            scope.push(cd);
+        }
+        for dom in &self.security.api_sig_domains {
+            if let Ok(canon) = canonicalize_cookie_domain(dom) {
+                scope.push(canon);
+            }
+        }
+        scope.sort();
+        scope.dedup();
+        scope
+    }
+
+    /// Returns `true` when `origin_host` and `target_host` belong to the same configured signing trust scope.
+    #[must_use]
+    pub fn are_hosts_in_same_signing_scope(&self, origin_host: &str, target_host: &str) -> bool {
+        let scope = self.signing_domains_for_host(Some(target_host));
+        !scope.is_empty()
+            && scope
+                .iter()
+                .any(|dom| domain_scope_matches_host(dom, origin_host))
+    }
+
+    /// Returns `true` when `security.auto_inject_sdk` is enabled and `normalized_host` serves or
+    /// shares signing trust with at least one active `require_dynamic_sig = true` route.
+    #[must_use]
+    pub fn should_auto_inject_sdk_for_host(&self, normalized_host: Option<&str>) -> bool {
+        if !self.security.auto_inject_sdk || !self.has_any_dynamic_sig_route() {
+            return false;
+        }
+        if self.routes.iter().any(|rule| {
+            rule.level != RouteGateLevel::Exempt
+                && rule.require_dynamic_sig
+                && rule.matches_normalized_host(normalized_host)
+        }) {
+            return true;
+        }
+        let scope = self.signing_domains_for_host(normalized_host);
+        if scope.is_empty() {
+            return false;
+        }
+        self.routes.iter().any(|rule| {
+            if rule.level == RouteGateLevel::Exempt || !rule.require_dynamic_sig {
+                return false;
+            }
+            let Some(raw_rule_host) = rule
+                .host
+                .as_deref()
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+            else {
+                return true;
+            };
+            let bare = raw_rule_host
+                .strip_prefix("*.")
+                .unwrap_or(raw_rule_host)
+                .trim_end_matches('.');
+            scope.iter().any(|dom| domain_scope_matches_host(dom, bare))
+        })
+    }
 }
 
 fn default_master_secret_file() -> PathBuf {

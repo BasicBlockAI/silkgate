@@ -10,6 +10,7 @@ use super::challenge_page::extract_challenge_return_to;
 pub(crate) use super::challenge_page::{
     ChallengeRenderContext, forbidden_response, render_challenge_html_response,
 };
+use super::cors_sig::{resolve_authorized_sibling_cors_origin, stamp_gateway_sibling_cors_headers};
 use super::forward_auth_authority::{
     ForwardAuthDialect, detect_forward_auth_dialect, format_trusted_forwarded_origin,
     normalize_forward_auth_target, resolve_authoritative_forward_auth_host,
@@ -20,26 +21,21 @@ use super::forward_origin::{
     resolve_http_proto_label,
 };
 use super::gate_eval::{GateDecision, GateEvalInput, GateEvalStatusProfile, evaluate_gate_policy};
-use super::gate_stages::select_best_pass_cookie_verdict_from_headers;
 use super::handlers::{
     IngressTrace, InterceptHttpContext, PassCookieAttachContext, ProxyRuntime,
     RequestSecurityContext, api_verification_required_response, attach_pass_cookie,
     dynamic_sig_required_response, dynamic_sig_subrequest_response, header_str,
     is_browser_html_navigation, json_response, resolve_effective_request_host, sanitize_return_to,
-    session_rate_limited_response, unix_now_ms, unix_now_secs,
+    session_rate_limited_response, unix_now_ms,
 };
 use super::reverse_proxy::{ProxyBody, full_body};
 use super::rfc9110::stamp_upstream_identity_headers;
+use super::sdk_endpoints::{build_sdk_js_response, handle_sdk_init_get};
 use super::verify_endpoint::handle_verify_post;
 use crate::config::SilkGateConfig;
-use crate::core::api_shield::DynamicApiShield;
-use crate::core::cookie::CookieVerdict;
 use crate::core::country::evaluate_geoip_policy;
 use crate::core::gearbox::GearboxGear;
 use crate::core::metrics::{InterceptEvent, TrendTrafficKind};
-
-/// Opt-in same-origin per-request `X-Silkgate-Sig` dynamic API signing SDK (`web/challenge/sdk.js`).
-const EMBEDDED_DYNAMIC_API_SDK_JS: &str = include_str!("../../../../web/challenge/sdk.js");
 
 /// Dispatches all `/__silkgate/*` gateway-owned endpoints (`healthz`, `probe.wasm`, `sdk.js`, `sdk-init`, `auth`, `challenge`, `verify`).
 pub(crate) async fn handle_internal_endpoint(
@@ -49,30 +45,70 @@ pub(crate) async fn handle_internal_endpoint(
     trace: &IngressTrace,
     req: Request<Incoming>,
 ) -> Response<ProxyBody> {
+    let normalized_host = resolve_effective_request_host(
+        req.headers(),
+        req.uri(),
+        security.via_trusted_proxy,
+        config,
+    )
+    .and_then(crate::core::route_policy::normalize_request_host);
+    let sibling_origin = resolve_authorized_sibling_cors_origin(
+        config,
+        req.headers(),
+        normalized_host.as_deref(),
+        security.is_https,
+    )
+    .map(str::to_owned);
+
     match (req.method(), req.uri().path()) {
+        (
+            &Method::OPTIONS,
+            "/__silkgate/sdk.js" | "/__silkgate/probe.wasm" | "/__silkgate/sdk-init",
+        ) if sibling_origin.is_some() => {
+            let mut resp = Response::builder()
+                .status(StatusCode::NO_CONTENT)
+                .body(full_body(Bytes::new()))
+                .unwrap_or_else(|_| Response::new(full_body(Bytes::new())));
+            if let Some(origin) = sibling_origin.as_deref() {
+                stamp_gateway_sibling_cors_headers(resp.headers_mut(), origin, true);
+            }
+            resp
+        }
         (&Method::GET | &Method::HEAD, "/__silkgate/healthz") => {
             emit_internal_healthz_access_if_enabled(runtime, config, security, trace, &req);
             json_response(StatusCode::OK, r#"{"status":"ok"}"#)
         }
-        (&Method::GET | &Method::HEAD, "/__silkgate/probe.wasm") => Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/wasm")
-            .header(header::CACHE_CONTROL, "no-store")
-            .body(full_body(Bytes::from_static(EMBEDDED_WASM_PROBE)))
-            .unwrap_or_else(|_| Response::new(full_body(Bytes::new()))),
-        (&Method::GET | &Method::HEAD, "/__silkgate/sdk.js") => Response::builder()
-            .status(StatusCode::OK)
-            .header(
-                header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )
-            .header(header::CACHE_CONTROL, "public, max-age=300")
-            .body(full_body(Bytes::from_static(
-                EMBEDDED_DYNAMIC_API_SDK_JS.as_bytes(),
-            )))
-            .unwrap_or_else(|_| Response::new(full_body(Bytes::new()))),
+        (&Method::GET | &Method::HEAD, "/__silkgate/probe.wasm") => {
+            let mut resp = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/wasm")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(full_body(Bytes::from_static(EMBEDDED_WASM_PROBE)))
+                .unwrap_or_else(|_| Response::new(full_body(Bytes::new())));
+            if let Some(origin) = sibling_origin.as_deref() {
+                stamp_gateway_sibling_cors_headers(resp.headers_mut(), origin, false);
+            }
+            resp
+        }
+        (&Method::GET | &Method::HEAD, "/__silkgate/sdk.js") => {
+            let mut resp = build_sdk_js_response(config, normalized_host.as_deref());
+            if let Some(origin) = sibling_origin.as_deref() {
+                stamp_gateway_sibling_cors_headers(resp.headers_mut(), origin, false);
+            }
+            resp
+        }
         (&Method::GET, "/__silkgate/sdk-init") => {
-            handle_sdk_init_get(runtime, config, security, req.headers())
+            let mut resp = handle_sdk_init_get(
+                runtime,
+                config,
+                security,
+                normalized_host.as_deref(),
+                req.headers(),
+            );
+            if let Some(origin) = sibling_origin.as_deref() {
+                stamp_gateway_sibling_cors_headers(resp.headers_mut(), origin, false);
+            }
+            resp
         }
         (&Method::GET | &Method::HEAD, "/__silkgate/auth") => {
             handle_forward_auth(runtime, config, security, trace, req.headers(), req.uri()).await
@@ -356,6 +392,7 @@ async fn handle_forward_auth(
             client_ip: security.client_ip,
             subnet: security.subnet,
             proto_hash: security.proto_hash,
+            tier3_fallback_hash: security.tier3_fallback_hash,
             request_host: auth_host.normalized.as_deref(),
             method: &original_method,
             path: original_path,
@@ -370,7 +407,7 @@ async fn handle_forward_auth(
     )
     .await;
 
-    match decision {
+    let mut response = match decision {
         GateDecision::Forward(forward) => {
             emit_forward_auth_access_if_enabled(
                 runtime,
@@ -385,13 +422,13 @@ async fn handle_forward_auth(
                 headers,
                 &forward,
             );
-            build_forward_auth_ok_response(
+            return build_forward_auth_ok_response(
                 runtime,
                 config,
                 security,
                 auth_host.normalized.as_deref(),
                 &forward,
-            )
+            );
         }
         GateDecision::Deny403 => forbidden_response("silkgate_denied", &config.challenge),
         GateDecision::RequireDynamicSig(reason) => match dialect {
@@ -421,7 +458,19 @@ async fn handle_forward_auth(
             auth_host.raw_authority,
             security.is_https,
         ),
+    };
+    if dialect == ForwardAuthDialect::DirectProxyCopy
+        && !is_navigation
+        && let Some(origin) = resolve_authorized_sibling_cors_origin(
+            config,
+            headers,
+            auth_host.normalized.as_deref(),
+            security.is_https,
+        )
+    {
+        stamp_gateway_sibling_cors_headers(response.headers_mut(), origin, false);
     }
+    response
 }
 
 fn build_forward_auth_challenge_response(
@@ -527,35 +576,4 @@ fn build_forward_auth_ok_response(
         );
     }
     response
-}
-
-fn handle_sdk_init_get(
-    runtime: &ProxyRuntime,
-    config: &SilkGateConfig,
-    security: RequestSecurityContext,
-    headers: &HeaderMap,
-) -> Response<ProxyBody> {
-    let now_unix = unix_now_secs();
-    let verdict = select_best_pass_cookie_verdict_from_headers(
-        runtime,
-        config,
-        headers,
-        security.proto_hash,
-        now_unix,
-    );
-    let session_id = match verdict {
-        CookieVerdict::Valid { session_id, .. }
-        | CookieVerdict::SpaExpiredGrace { session_id, .. } => session_id,
-        CookieVerdict::Invalid(_) => {
-            return api_verification_required_response(false);
-        }
-    };
-    let material = DynamicApiShield::mint_sdk_init_material(
-        &runtime.master_secret,
-        session_id,
-        security.proto_hash,
-        now_unix,
-    );
-    let body = serde_json::to_string(&material).unwrap_or_else(|_| String::from("{}"));
-    json_response(StatusCode::OK, &body)
 }

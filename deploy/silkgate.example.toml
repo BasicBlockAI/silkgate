@@ -56,8 +56,14 @@ default_locale = "auto"       # "auto" | "en" | "zh-CN"
 protection_mode = "observe"
 master_secret_file = "./data/master.key"
 cookie_name = "__sg_pass"
-# Optional parent DNS domain for cross-subdomain pass cookie sharing (e.g. "example.com" shares across www/api/docs.example.com):
+# Optional parent DNS domain for cross-subdomain pass cookie & `sdk.js` API signature sharing
+# (e.g. "example.com" shares across www.example.com and api.example.com):
 # cookie_domain = "example.com"
+# Optional additional parent DNS domains allowed to share `sdk.js` API signatures without widening `cookie_domain`:
+# api_sig_domains = ["example.com"]
+# Opt-in zero-frontend-edit HTML `<head>` auto-injection of `<script src="/__silkgate/sdk.js"></script>`
+# on reverse-proxied sites with `require_dynamic_sig = true` (off by default; honors CSP script nonces and skips if already present):
+auto_inject_sdk = false
 cookie_ttl_secs = 14400
 spa_grace_secs = 300
 strict_ip_binding = false     # false = mobile/high-speed-rail/multi-WAN roaming safe; true = bind cookie HKDF to /24 or /48 subnet
@@ -161,7 +167,8 @@ level = "checkbox"
 # - session_rpm = 30 limits each session to 30 matching requests per minute.
 #   Excess requests receive HTTP 429. Other sessions sharing the same IP keep their own quota.
 # - require_dynamic_sig = true requires X-Silkgate-Sig on each request.
-#   First add <script src="/__silkgate/sdk.js"></script> before your app scripts in <head>.
+#   Either enable `auto_inject_sdk = true` under `[security]` (reverse-proxy mode) or add
+#   <script src="/__silkgate/sdk.js"></script> before your app scripts in <head>.
 #
 # Example: limit /api/chat on chat.example.com to 30 requests per session per minute:
 # [[routes]]

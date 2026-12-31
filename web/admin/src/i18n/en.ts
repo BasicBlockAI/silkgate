@@ -336,7 +336,15 @@ export const enMessages = {
     tplFeedExempt: "+ RSS feed",
     tplAuthCheckbox: "+ Login checkbox",
     routesSdkActiveTitle: "Enable signed requests",
-    routesSdkActiveDesc: "Add this script once in your page’s <head> to sign same-origin requests.",
+    routesSdkActiveDesc:
+      "Turn on automatic HTML injection below for reverse-proxy deployments, or include this tag in <head> manually.",
+    routesSdkAutoInjectLabel: "Auto-inject sdk.js into HTML pages (no frontend code edits)",
+    routesSdkAutoInjectDesc:
+      "Inserts the signing script into <head> on top-level 200 OK HTML pages in reverse-proxy mode (skips pages that already include it). For external ForwardAuth or static-hosted frontends, include <script src=\"/__silkgate/sdk.js\"></script> in <head>.",
+    routesSdkCrossDomainActive: "Cross-subdomain signing active for: {domains}",
+    routesSdkSuggestDomainNotice:
+      "Subdomains detected ({domain}) — share {domain} so cross-subdomain fetch/XHR calls (e.g. www → api) and CORS headers on allowed origins work automatically.",
+    routesSdkEnableDomainButton: "Enable {domain} signing",
     routesSdkHint: "Require X-Silkgate-Sig on routes that need signed requests.",
     copySdkButton: "Copy script",
     copiedSdkButton: "Copied ✓",
@@ -433,8 +441,10 @@ export const enMessages = {
     loggingPath: "Log file",
     loggingDropped: "Dropped events",
     cookieTtlLabel: "Pass cookie lifetime (seconds)",
-    cookieDomainLabel: "Shared cookie domain",
+    cookieDomainLabel: "Shared cookie & signing domain",
     cookieDomainPlaceholder: "example.com",
+    apiSigDomainsLabel: "Extra cross-domain API signing scopes (optional)",
+    apiSigDomainsPlaceholder: "api-other.com",
     verifyRpmLabel: "Verifications per subnet per minute",
     socialRpmLabel: "Social previews per subnet/min",
     aiCodingRpmLabel: "AI readers per subnet/min",
