@@ -101,7 +101,7 @@ export const help = {
         cookie_ttl_secs: "60–604800 seconds, default 14400.",
         spa_grace_secs: "Grace period after expiry, in seconds.",
         cookie_domain: 'Omit for this host only or set "example.com" to share pass cookies and cross-subdomain sdk.js signing.',
-        auto_inject_sdk: "true injects sdk.js into <head> on top-level HTML pages in reverse-proxy mode. Defaults to false.",
+        auto_inject_sdk: "true injects sdk.js into <head> on top-level HTML pages in reverse-proxy mode and silkgate-nginx. Defaults to false.",
         api_sig_domains: 'Optional extra domains sharing sdk.js signing trust, e.g. ["api-other.com"].',
         strict_ip_binding: "true binds sessions to a subnet. Defaults to false.",
         exempt_static_assets: "true exempts non-navigation static media under /*. Defaults to true.",

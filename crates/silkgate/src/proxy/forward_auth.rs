@@ -10,7 +10,10 @@ use super::challenge_page::extract_challenge_return_to;
 pub(crate) use super::challenge_page::{
     ChallengeRenderContext, forbidden_response, render_challenge_html_response,
 };
-use super::cors_sig::{resolve_authorized_sibling_cors_origin, stamp_gateway_sibling_cors_headers};
+use super::cors_sig::{
+    compute_cleaned_preflight_acrh, resolve_authorized_sibling_cors_origin,
+    stamp_gateway_sibling_cors_headers,
+};
 use super::forward_auth_authority::{
     ForwardAuthDialect, detect_forward_auth_dialect, format_trusted_forwarded_origin,
     normalize_forward_auth_target, resolve_authoritative_forward_auth_host,
@@ -428,6 +431,12 @@ async fn handle_forward_auth(
                 security,
                 auth_host.normalized.as_deref(),
                 &forward,
+                ForwardAuthOkMeta {
+                    original_method: &original_method,
+                    original_path,
+                    is_navigation,
+                    request_headers: headers,
+                },
             );
         }
         GateDecision::Deny403 => forbidden_response("silkgate_denied", &config.challenge),
@@ -459,8 +468,7 @@ async fn handle_forward_auth(
             security.is_https,
         ),
     };
-    if dialect == ForwardAuthDialect::DirectProxyCopy
-        && !is_navigation
+    if !is_navigation
         && let Some(origin) = resolve_authorized_sibling_cors_origin(
             config,
             headers,
@@ -538,18 +546,69 @@ fn build_forward_auth_challenge_response(
     }
 }
 
+#[derive(Clone, Copy)]
+struct ForwardAuthOkMeta<'a> {
+    original_method: &'a Method,
+    original_path: &'a str,
+    is_navigation: bool,
+    request_headers: &'a HeaderMap,
+}
+
 fn build_forward_auth_ok_response(
     runtime: &ProxyRuntime,
     config: &SilkGateConfig,
     security: RequestSecurityContext,
     request_host: Option<&str>,
     forward: &super::gate_eval::ForwardDecision,
+    meta: ForwardAuthOkMeta<'_>,
 ) -> Response<ProxyBody> {
     let mut response = Response::builder()
         .status(StatusCode::OK)
         .header(header::CACHE_CONTROL, "no-store")
         .body(full_body(Bytes::new()))
         .unwrap_or_else(|_| Response::new(full_body(Bytes::new())));
+    if meta.original_method == Method::GET
+        && meta.is_navigation
+        && !crate::core::bots::has_exempt_static_extension(meta.original_path)
+        && config.should_auto_inject_sdk_for_host(request_host)
+    {
+        response
+            .headers_mut()
+            .insert("x-silkgate-inject-sdk", HeaderValue::from_static("1"));
+    }
+    let sibling_origin = resolve_authorized_sibling_cors_origin(
+        config,
+        meta.request_headers,
+        request_host,
+        security.is_https,
+    );
+    let is_sibling_preflight = meta.original_method == Method::OPTIONS
+        && sibling_origin.is_some()
+        && meta
+            .request_headers
+            .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+    if let Some(clean_acrh) =
+        compute_cleaned_preflight_acrh(meta.request_headers, is_sibling_preflight)
+        && !clean_acrh.is_empty()
+        && let Ok(cleaned_acrh_header) = HeaderValue::from_str(&clean_acrh)
+    {
+        response
+            .headers_mut()
+            .insert("x-silkgate-clean-acrh", cleaned_acrh_header);
+    }
+    if let Some(origin) = sibling_origin
+        && let Ok(origin_header) = HeaderValue::from_str(origin)
+    {
+        if is_sibling_preflight {
+            response
+                .headers_mut()
+                .insert("x-silkgate-cors-preflight", origin_header);
+        } else if !meta.is_navigation {
+            response
+                .headers_mut()
+                .insert("x-silkgate-cors-actual", origin_header);
+        }
+    }
     if config.bots.emit_content_signals {
         response.headers_mut().insert(
             "content-signal",

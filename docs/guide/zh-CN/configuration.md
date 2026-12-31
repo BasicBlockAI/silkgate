@@ -20,7 +20,7 @@
 | 监控或服务器定时任务 | `/healthz`，或只给服务端用的 `X-Silkgate-Bypass` 密钥 | 私有数据仍受权限控制 |
 | 订阅工具 | 实际的 `/rss.xml` 或 `/feed.xml` 地址 | 只返回公开文章 |
 
-`[[routes]]` **从上往下匹配，命中第一条就停**：白名单放最上面，具体受保护页面和接口放中间，`/*` 兜底放最后。若首页会调用受保护的网页接口，请保留首页验证。开启一次性接口验签（`require_dynamic_sig = true`）前，可在反向代理模式下开启 `[security]` 的 `auto_inject_sdk = true` 自动向网页 `<head>` 注入脚本，或在前端模板业务脚本前引入 `<script src="/__silkgate/sdk.js"></script>`；前后端分在不同子域名（如 `www.example.com` 调 `api.example.com`）时，再配上 `cookie_domain = "example.com"` 即可直接跨子域验签（详见 [`website/zh/docs/api-shield.md`](../../../website/zh/docs/api-shield.md)）。
+`[[routes]]` **从上往下匹配，命中第一条就停**：白名单放最上面，具体受保护页面和接口放中间，`/*` 兜底放最后。若首页会调用受保护的网页接口，请保留首页验证。开启一次性接口验签（`require_dynamic_sig = true`）前，可在反向代理模式或 `silkgate-nginx` 一体化镜像中开启 `[security]` 的 `auto_inject_sdk = true` 自动向网页 `<head>` 注入脚本，或在前端模板业务脚本前引入 `<script src="/__silkgate/sdk.js"></script>`；前后端分在不同子域名（如 `www.example.com` 调 `api.example.com`）时，再配上 `cookie_domain = "example.com"` 即可直接跨子域验签（详见 [`website/zh/docs/api-shield.md`](../../../website/zh/docs/api-shield.md)）。
 
 ## 部署命令
 

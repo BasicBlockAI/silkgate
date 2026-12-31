@@ -103,7 +103,7 @@ export const help = {
         cookie_ttl_secs: "凭证有效期为 60–604800 秒，默认 14400 秒。",
         spa_grace_secs: "单页应用的凭证过期宽限期，单位为秒。",
         cookie_domain: '省略则仅限当前主机。填 "example.com" 可跨子域共享凭证并自动支持跨子域 sdk.js 验签。',
-        auto_inject_sdk: "设为 true 时在反向代理模式下自动向网页 <head> 注入 sdk.js，默认 false。",
+        auto_inject_sdk: "设为 true 时在反向代理模式与 silkgate-nginx 中自动向网页 <head> 注入 sdk.js，默认 false。",
         api_sig_domains: '可选的额外跨主域验签列表，如 ["api-other.com"]。',
         strict_ip_binding: "设为 true 绑定客户端网段，默认 false。",
         exempt_static_assets: "设为 false 时对 /* 下的静态图片与脚本也执行验证，默认 true。",

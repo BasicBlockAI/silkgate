@@ -44,6 +44,11 @@ location / {
     auth_request_set $sg_challenge_url $upstream_http_x_silkgate_challenge_url;
     auth_request_set $sg_retry_after $upstream_http_x_silkgate_retry_after;
     auth_request_set $sg_sig_error $upstream_http_x_silkgate_sig_error;
+    auth_request_set $sg_clean_acrh $upstream_http_x_silkgate_clean_acrh;
+    auth_request_set $sg_cors_origin $upstream_http_access_control_allow_origin;
+    auth_request_set $sg_cors_creds $upstream_http_access_control_allow_credentials;
+    auth_request_set $sg_cors_expose $upstream_http_access_control_expose_headers;
+    auth_request_set $sg_cors_vary $upstream_http_vary;
     auth_request_set $sg_traffic_class $upstream_http_x_silkgate_traffic_class;
     auth_request_set $sg_session $upstream_http_x_silkgate_session;
     auth_request_set $sg_country $upstream_http_x_silkgate_country;
@@ -54,6 +59,7 @@ location / {
     error_page 401 = @silkgate_unauthorized;
     proxy_set_header X-Silkgate-Bypass \"\";
     proxy_set_header X-Silkgate-Sig \"\";
+    proxy_set_header Access-Control-Request-Headers $sg_clean_acrh;
     proxy_set_header X-Silkgate-Traffic-Class $sg_traffic_class;
     proxy_set_header X-Silkgate-Session $sg_session;
     proxy_set_header X-Silkgate-Country $sg_country;
@@ -67,6 +73,10 @@ location @silkgate_unauthorized {
     if ($sg_retry_after != \"\") {
         add_header Cache-Control \"no-store\" always;
         add_header Retry-After $sg_retry_after always;
+        add_header Access-Control-Allow-Origin $sg_cors_origin always;
+        add_header Access-Control-Allow-Credentials $sg_cors_creds always;
+        add_header Access-Control-Expose-Headers $sg_cors_expose always;
+        add_header Vary $sg_cors_vary always;
         return 429 '{\"error\":\"silkgate_session_rate_limited\"}';
     }
     if ($sg_challenge_url != \"\") {
@@ -76,6 +86,10 @@ location @silkgate_unauthorized {
     add_header Cache-Control \"no-store\" always;
     add_header X-Silkgate-Mitigated \"challenge\" always;
     add_header X-Silkgate-Sig-Error $sg_sig_error always;
+    add_header Access-Control-Allow-Origin $sg_cors_origin always;
+    add_header Access-Control-Allow-Credentials $sg_cors_creds always;
+    add_header Access-Control-Expose-Headers $sg_cors_expose always;
+    add_header Vary $sg_cors_vary always;
     return 403 '{\"error\":\"silkgate_verification_required\"}';
 }
 

@@ -16,8 +16,8 @@ use super::guard_templates::{
 };
 use super::lexer::{NginxParseError, NginxStatement, has_silkgate_off_comment, parse_nginx_config};
 use super::origin_headers::{
-    block_defines_own_proxy_set_header, block_needs_fastcgi_origin_guard,
-    collect_non_silkgate_proxy_headers,
+    block_defines_own_add_header, block_defines_own_proxy_set_header,
+    block_needs_fastcgi_origin_guard, collect_non_silkgate_proxy_headers,
 };
 use super::weave_includes::{
     TextEdit, apply_text_edits, block_already_includes_guard, block_has_silkgate_auth_request,
@@ -74,6 +74,8 @@ pub(super) struct WeaveOptions {
     pub(super) auto_inject: bool,
     /// Skips `auth_request` in Nginx on pure static-media subresources when no IP/ASN deny or custom route overrides exist.
     pub(super) enable_static_fast_bypass: bool,
+    /// Weaves Nginx `sub_filter` HTML `<head>` `sdk.js` auto-injection when `security.auto_inject_sdk = true`.
+    pub(super) enable_sdk_html_injection: bool,
 }
 
 /// Summary of a completed Nginx configuration weave pass, persisted to `<output_dir>/meta.json`.
@@ -109,6 +111,7 @@ pub(super) struct WeaverState {
     http_guard_conf: PathBuf,
     server_guard_conf: PathBuf,
     origin_proxy_guard_conf: PathBuf,
+    response_guard_conf: PathBuf,
     http_proxy_headers: Vec<String>,
     auto_inject: bool,
     enable_static_fast_bypass: bool,
@@ -138,8 +141,11 @@ pub(super) fn weave_nginx_tree(options: &WeaveOptions) -> Result<WeaveSummary, N
     })?;
 
     let http_guard_conf = write_http_guard_conf(&options.output_dir, &options.unix_socket_path)?;
-    let server_guard_conf =
-        write_server_guard_conf(&options.output_dir, options.admin_entry_path.as_deref())?;
+    let server_guard_conf = write_server_guard_conf(
+        &options.output_dir,
+        options.admin_entry_path.as_deref(),
+        options.enable_sdk_html_injection,
+    )?;
 
     let nginx_base_dir = options
         .nginx_conf_path
@@ -153,6 +159,7 @@ pub(super) fn weave_nginx_tree(options: &WeaveOptions) -> Result<WeaveSummary, N
         http_guard_conf: http_guard_conf.clone(),
         server_guard_conf: server_guard_conf.clone(),
         origin_proxy_guard_conf: options.output_dir.join("origin-proxy-guard.conf"),
+        response_guard_conf: options.output_dir.join("response-guard.conf"),
         http_proxy_headers: Vec::new(),
         auto_inject: options.auto_inject,
         enable_static_fast_bypass: options.enable_static_fast_bypass,
@@ -183,7 +190,7 @@ pub(super) fn weave_nginx_tree(options: &WeaveOptions) -> Result<WeaveSummary, N
         pid_file,
         injected_servers: state.injected_servers,
         skipped_servers: state.skipped_servers,
-        woven_files_count: state.next_include_id.saturating_add(4),
+        woven_files_count: state.next_include_id.saturating_add(5),
     };
 
     if let Ok(meta_json) = serde_json::to_string_pretty(&summary) {
@@ -461,6 +468,13 @@ fn weave_protected_location_block(
         if needs_origin_proxy_guard {
             let quoted = quote_nginx_path(&state.origin_proxy_guard_conf)?;
             let _ = write!(prefix_snippet, "\n            include {quoted};");
+        }
+        if !location_disables_auth_request(location.children)
+            && !block_already_includes_guard(location.children, "response-guard.conf")
+            && block_defines_own_add_header(location.children, &state.nginx_base_dir)
+        {
+            let quoted_resp = quote_nginx_path(&state.response_guard_conf)?;
+            let _ = write!(prefix_snippet, "\n            include {quoted_resp};");
         }
         if !prefix_snippet.is_empty() {
             edits.push(TextEdit {

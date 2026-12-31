@@ -337,10 +337,10 @@ export const enMessages = {
     tplAuthCheckbox: "+ Login checkbox",
     routesSdkActiveTitle: "Enable signed requests",
     routesSdkActiveDesc:
-      "Turn on automatic HTML injection below for reverse-proxy deployments, or include this tag in <head> manually.",
+      "Turn on automatic HTML injection below (works in reverse-proxy mode and silkgate-nginx), or include this tag in <head> manually.",
     routesSdkAutoInjectLabel: "Auto-inject sdk.js into HTML pages (no frontend code edits)",
     routesSdkAutoInjectDesc:
-      "Inserts the signing script into <head> on top-level 200 OK HTML pages in reverse-proxy mode (skips pages that already include it). For external ForwardAuth or static-hosted frontends, include <script src=\"/__silkgate/sdk.js\"></script> in <head>.",
+      "Inserts the signing script into <head> on top-level 200 OK HTML pages in reverse-proxy mode and silkgate-nginx (skips pages that already include it). For external Caddy/Traefik ForwardAuth or static-hosted frontends, include <script src=\"/__silkgate/sdk.js\"></script> in <head>.",
     routesSdkCrossDomainActive: "Cross-subdomain signing active for: {domains}",
     routesSdkSuggestDomainNotice:
       "Subdomains detected ({domain}) — share {domain} so cross-subdomain fetch/XHR calls (e.g. www → api) and CORS headers on allowed origins work automatically.",

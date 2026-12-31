@@ -28,15 +28,15 @@ SDK 会给浏览器的同源请求以及下面授权过的兄弟子域名 `fetch
 
 开启 `require_dynamic_sig = true` 前，任选下面一种方式加载脚本：
 
-- **不改前端代码（反向代理模式）**：在控制台打开「**防护策略 → 路由规则**」，开启「**自动向网页 `<head>` 注入 `sdk.js`**」（或在 `[security]` 下设 `auto_inject_sdk = true`）。SilkGate 只会在返回 `200 OK` 的网页 `<head>` 中插入一次 `<script src="/__silkgate/sdk.js"></script>`；如果页面本身已经加过 `sdk.js` 会自动跳过，页面带 `Content-Security-Policy` 脚本 `nonce` 时也会自动沿用。
-- **手动加一行 `<script>`（兼容所有接入方式，包括旁路 `ForwardAuth` 和静态托管）**：按下文在前端模板的 `<head>` 里加一行 `<script src="/__silkgate/sdk.js"></script>`。
+- **不改前端代码（反向代理模式与 `silkgate-nginx` 一体化镜像）**：在控制台打开「**防护策略 → 路由规则**」，开启「**自动向网页 `<head>` 注入 `sdk.js`**」（或在 `[security]` 下设 `auto_inject_sdk = true`）。SilkGate 只会在返回 `200 OK` 的网页 `<head>` 中自动插入签名脚本；页面带 `Content-Security-Policy` 脚本 `nonce` 时也会自动沿用。
+- **手动加一行 `<script>`（兼容所有接入方式，包括外部 Caddy / Traefik 旁路 `ForwardAuth`）**：按下文在前端模板的 `<head>` 里加一行 `<script src="/__silkgate/sdk.js"></script>`。
 
 ### 前后端分在不同子域名（如 `www.example.com` 调 `api.example.com`） {#cross-subdomain}
 
 如果前端在 `https://www.example.com`，接口在独立的 `https://api.example.com`，**不需要**去改 Nginx 把接口反代回 `www` 域名下，也不用改后端的 CORS 允许头列表：
 
 1. 确认 `example.com` 下的子域名都归你管理后，在 `[security]` 里设 `cookie_domain = "example.com"`（也可直接在控制台「**防护策略 → 路由规则**」点「**一键允许跨子域：example.com**」）。如果你只想允许子域名之间共用接口签名、不想共享网页通行 Cookie，可以改填 `api_sig_domains = ["example.com"]`。
-2. 后端接口照常按你原本的跨域配置允许 `https://www.example.com`（返回 `Access-Control-Allow-Origin: https://www.example.com`）即可。在反向代理模式下，面对已授权兄弟子域名的 `OPTIONS` 预检，SilkGate 会在回源前自动剥离 `x-silkgate-sig`，并在后端放行该来源时自动补齐签名允许头，FastAPI、Spring、Go `rs/cors` 等框架不用改代码。（如果使用旁路 `ForwardAuth`，请求由 Nginx、Caddy 或 Traefik 直接转发给后端，请在代理或后端的 `Access-Control-Allow-Headers` 中加上 `X-Silkgate-Sig`，并在 `Access-Control-Expose-Headers` 中加上 `X-Silkgate-Sig-Error, Retry-After`。）
+2. 后端接口照常按你原本的跨域配置允许 `https://www.example.com`（返回 `Access-Control-Allow-Origin: https://www.example.com`）即可。在反向代理模式与 `silkgate-nginx` 一体化镜像中，面对已授权兄弟子域名的 `OPTIONS` 预检，SilkGate 会在回源前自动剥离 `x-silkgate-sig`，并在后端放行该来源时自动补齐签名允许头，FastAPI、Spring、Go `rs/cors` 等框架不用改代码。（如果使用外部 Caddy / Traefik 旁路 `ForwardAuth`，请求由外部代理直接转发给后端，请在代理或后端的 `Access-Control-Allow-Headers` 中加上 `X-Silkgate-Sig`，并在 `Access-Control-Expose-Headers` 中加上 `X-Silkgate-Sig-Error, Retry-After`。）
 3. 无论前端发请求时带 Cookie（`credentials: "include"`），还是用 `Authorization: Bearer` 传 JWT、不带跨域 Cookie（`fetch` 默认的 `credentials: "same-origin"`），跨子域验签都能直接生效。前端入口页本身仍应经过 SilkGate（保持 `silent` 无感验证），让首次访问的浏览器先拿到通行凭证；若 `www.example.com` 未转发 `/__silkgate/` 路径，在访客已有共享 `cookie_domain` 凭证后也可在 `<head>` 引入 `<script src="https://api.example.com/__silkgate/sdk.js"></script>`。
 
 同一台 SilkGate 上托管的其他无关域名（如 `other-site.org`）不会出现在 `sdk.js` 里，也无法混用 `example.com` 的签名。同一个 SilkGate 实例上命中同一条规则时共用 `session_rpm` 额度，不同规则分别计数。

@@ -199,6 +199,7 @@ pub fn scan_html_head_for_sdk_injection(buf: &[u8], eof: bool) -> HtmlSdkScanDec
 /// - `None` if all `<script>` tags in `buf` were cleanly inspected and none matched `/__silkgate/sdk.js`.
 fn check_existing_sdk_script_tag(buf: &[u8]) -> Option<bool> {
     let mut cursor = 0_usize;
+    let mut passed_head = false;
     while let Some(&byte) = buf.get(cursor) {
         if byte != b'<' {
             cursor += 1;
@@ -206,32 +207,52 @@ fn check_existing_sdk_script_tag(buf: &[u8]) -> Option<bool> {
         }
         if starts_with_bytes(buf, cursor, b"<!--") {
             let Some(comment_end) = find_comment_end(buf, cursor + 4) else {
-                return Some(false);
+                return if passed_head { None } else { Some(false) };
             };
             cursor = comment_end;
             continue;
         }
-        if buf
-            .get(cursor + 1..cursor + 7)
-            .is_some_and(|name| name.eq_ignore_ascii_case(b"script"))
-        {
-            let Some(&after_name) = buf.get(cursor + 7) else {
-                return Some(false);
-            };
-            if after_name.is_ascii_whitespace() || after_name == b'>' || after_name == b'/' {
-                let Some(close_gt) = find_tag_close_gt(buf, cursor + 7) else {
-                    return Some(false);
-                };
-                if let Some(tag_slice) = buf.get(cursor..=close_gt)
-                    && contains_ascii_case_insensitive(tag_slice, SDK_SCRIPT_PATH_MARKER)
-                {
-                    return Some(true);
-                }
-                cursor = close_gt + 1;
-                continue;
-            }
+        let Some((tag_name, close_gt)) = parse_tag_at(buf, cursor) else {
+            return if passed_head { None } else { Some(false) };
+        };
+        if tag_name.is_empty() {
+            cursor = close_gt + 1;
+            continue;
         }
-        cursor += 1;
+        if tag_name.eq_ignore_ascii_case(b"/head") || tag_name.eq_ignore_ascii_case(b"body") {
+            passed_head = true;
+            cursor = close_gt + 1;
+            continue;
+        }
+        if tag_name.eq_ignore_ascii_case(b"style") {
+            let Some(style_end) = find_raw_text_element_end(buf, close_gt + 1, b"</style") else {
+                return if passed_head { None } else { Some(false) };
+            };
+            cursor = style_end;
+            continue;
+        }
+        if tag_name.eq_ignore_ascii_case(b"title") {
+            let Some(title_end) = find_raw_text_element_end(buf, close_gt + 1, b"</title") else {
+                return if passed_head { None } else { Some(false) };
+            };
+            cursor = title_end;
+            continue;
+        }
+        if tag_name.eq_ignore_ascii_case(b"script") {
+            if let Some(tag_slice) = buf.get(cursor..=close_gt)
+                && contains_ascii_case_insensitive(tag_slice, SDK_SCRIPT_PATH_MARKER)
+            {
+                return Some(true);
+            }
+            // HTML5 `<script>` enters raw script-data mode until `</script>`, so string literals
+            // like `'<script src="/__silkgate/sdk.js">'` inside inline JS must not match as HTML tags.
+            let Some(script_end) = find_raw_text_element_end(buf, close_gt + 1, b"</script") else {
+                return if passed_head { None } else { Some(false) };
+            };
+            cursor = script_end;
+            continue;
+        }
+        cursor = close_gt + 1;
     }
     None
 }

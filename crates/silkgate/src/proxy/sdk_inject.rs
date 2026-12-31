@@ -45,9 +45,11 @@ impl OutboundSdkCorsPlan {
     ) -> Self {
         if config.logging.propagate_request_id
             && !request_id.is_empty()
-            && let Ok(hv) = HeaderValue::from_str(request_id)
+            && let Ok(request_id_header) = HeaderValue::from_str(request_id)
         {
-            request.headers_mut().insert("x-request-id", hv);
+            request
+                .headers_mut()
+                .insert("x-request-id", request_id_header);
         }
         let sibling_cors_origin = resolve_authorized_sibling_cors_origin(
             config,
@@ -143,7 +145,7 @@ pub(crate) fn maybe_inject_sdk_into_html_response(
         .headers()
         .get_all(header::CONTENT_SECURITY_POLICY)
         .iter()
-        .filter_map(|hv| hv.to_str().ok())
+        .filter_map(|header_value| header_value.to_str().ok())
         .collect();
     let Some(script_tag) = build_csp_compatible_sdk_script_tag(&csp_headers) else {
         return response;
@@ -230,8 +232,8 @@ fn rewrite_conditional_validators_for_injection(request_headers: &mut HeaderMap)
     if restored_tokens.is_empty() {
         request_headers.remove(header::IF_NONE_MATCH);
         request_headers.remove(header::IF_MODIFIED_SINCE);
-    } else if let Ok(hv) = HeaderValue::from_str(&restored_tokens.join(", ")) {
-        request_headers.insert(header::IF_NONE_MATCH, hv);
+    } else if let Ok(header_value) = HeaderValue::from_str(&restored_tokens.join(", ")) {
+        request_headers.insert(header::IF_NONE_MATCH, header_value);
     }
 }
 
@@ -254,8 +256,8 @@ fn tag_injected_response_etag(headers: &mut HeaderMap) {
     } else {
         return;
     };
-    if let Ok(weak_hv) = HeaderValue::from_str(&transformed) {
-        headers.insert(header::ETAG, weak_hv);
+    if let Ok(weak_etag_header) = HeaderValue::from_str(&transformed) {
+        headers.insert(header::ETAG, weak_etag_header);
     }
 }
 

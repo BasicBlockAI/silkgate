@@ -24,6 +24,7 @@ const NGINX_SHUTDOWN_GRACE_TIMEOUT: Duration = Duration::from_secs(5);
 struct ActiveWeaveFingerprint {
     admin_slug: Option<String>,
     static_fast_bypass: bool,
+    sdk_html_injection: bool,
 }
 
 struct SupervisorPathsCleanupGuard<'a>(&'a NginxRuntimeOptions);
@@ -64,6 +65,8 @@ pub(super) async fn run_supervise(options: NginxRuntimeOptions) -> ExitCode {
             .enabled
             .then(|| gateway.runtime.admin_creds.entry_path()),
         static_fast_bypass: can_fast_bypass_static_assets(&initial_snapshot),
+        sdk_html_injection: initial_snapshot.security.auto_inject_sdk
+            && initial_snapshot.has_any_dynamic_sig_route(),
     };
     let weave_opts =
         build_weave_options(&options, &initial_snapshot, active_state.admin_slug.clone());
@@ -296,6 +299,8 @@ async fn supervise_event_loop(
                             .enabled
                             .then(|| gateway.runtime.admin_creds.entry_path()),
                         static_fast_bypass: can_fast_bypass_static_assets(&latest_cfg),
+                        sdk_html_injection: latest_cfg.security.auto_inject_sdk
+                            && latest_cfg.has_any_dynamic_sig_route(),
                     };
                     drop(latest_cfg);
                     if desired != *active_state {
@@ -330,6 +335,8 @@ async fn reload_woven_nginx(
             .enabled
             .then(|| gateway.runtime.admin_creds.entry_path()),
         static_fast_bypass: can_fast_bypass_static_assets(&snapshot),
+        sdk_html_injection: snapshot.security.auto_inject_sdk
+            && snapshot.has_any_dynamic_sig_route(),
     };
     let weave_result = if full_reweave {
         let weave_opts = build_weave_options(options, &snapshot, desired.admin_slug.clone());
@@ -337,9 +344,13 @@ async fn reload_woven_nginx(
             .map(|_| ())
             .map_err(|err| err.to_string())
     } else {
-        write_server_guard_conf(&options.output_dir, desired.admin_slug.as_deref())
-            .map(|_| ())
-            .map_err(|err| err.to_string())
+        write_server_guard_conf(
+            &options.output_dir,
+            desired.admin_slug.as_deref(),
+            desired.sdk_html_injection,
+        )
+        .map(|_| ())
+        .map_err(|err| err.to_string())
     };
     drop(snapshot);
 

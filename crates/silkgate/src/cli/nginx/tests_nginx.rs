@@ -140,6 +140,7 @@ server {
         admin_entry_path: Some(String::from("/r7k3m9p2x4q8w1n56v")),
         auto_inject: true,
         enable_static_fast_bypass: true,
+        enable_sdk_html_injection: false,
     };
 
     let summary_res = weave_nginx_tree(&opts);
@@ -190,13 +191,17 @@ server {
         assert_eq!(re_sum.injected_servers, 0);
     }
 
-    // Rotating admin path updates `server-guard.conf` and rejects malformed slugs:
-    assert!(write_server_guard_conf(&out_dir, Some("/n2m8k4x9p1q7w3r65z")).is_ok());
+    // Rotating admin path & toggling `sdk.js` HTML `sub_filter` updates `server-guard.conf` and rejects malformed slugs:
+    assert!(write_server_guard_conf(&out_dir, Some("/n2m8k4x9p1q7w3r65z"), true).is_ok());
     let rotated_guard = fs::read_to_string(&summary.server_guard_conf).unwrap_or_default();
     assert!(rotated_guard.contains("location ^~ /n2m8k4x9p1q7w3r65z/ {"));
+    assert!(rotated_guard.contains("sub_filter \"</head>\" $__sg_final_head_tag;"));
     assert!(!rotated_guard.contains("/r7k3m9p2x4q8w1n56v"));
-    assert!(write_server_guard_conf(&out_dir, Some("/__silkgate/hijack")).is_err());
-    assert!(write_server_guard_conf(&out_dir, Some("no-leading-slash")).is_err());
+    assert!(write_server_guard_conf(&out_dir, Some("/n2m8k4x9p1q7w3r65z"), false).is_ok());
+    let disabled_sub = fs::read_to_string(&summary.server_guard_conf).unwrap_or_default();
+    assert!(!disabled_sub.contains("sub_filter \"</head>\""));
+    assert!(write_server_guard_conf(&out_dir, Some("/__silkgate/hijack"), false).is_err());
+    assert!(write_server_guard_conf(&out_dir, Some("no-leading-slash"), false).is_err());
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -221,6 +226,7 @@ fn weaver_detects_include_cycles_and_bootstraps_observe_mode_config_by_default()
         admin_entry_path: None,
         auto_inject: true,
         enable_static_fast_bypass: false,
+        enable_sdk_html_injection: false,
     });
     assert!(matches!(
         cycle_res,
@@ -496,6 +502,7 @@ http {{
         admin_entry_path: Some(String::from("/adm_test_slug")),
         auto_inject: true,
         enable_static_fast_bypass: true,
+        enable_sdk_html_injection: true,
     })?;
     let woven = fs::read_to_string(&report.woven_nginx_conf)?;
     assert!(
@@ -578,6 +585,7 @@ http {
         admin_entry_path: Some(String::from("/adm_origin_hygiene")),
         auto_inject: true,
         enable_static_fast_bypass: true,
+        enable_sdk_html_injection: false,
     };
     let summary = weave_nginx_tree(&opts)?;
 

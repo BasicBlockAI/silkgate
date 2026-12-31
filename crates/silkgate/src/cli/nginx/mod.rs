@@ -143,6 +143,8 @@ fn build_weave_options(
         admin_entry_path,
         auto_inject: options.auto_inject,
         enable_static_fast_bypass: can_fast_bypass_static_assets(config),
+        enable_sdk_html_injection: config.security.auto_inject_sdk
+            && config.has_any_dynamic_sig_route(),
     }
 }
 

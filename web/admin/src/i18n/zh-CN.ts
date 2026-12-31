@@ -338,10 +338,10 @@ export const zhCnMessages = {
     tplAuthCheckbox: "+ 登录页点击验证",
     routesSdkActiveTitle: "前端接入动态请求签名",
     routesSdkActiveDesc:
-      "反向代理模式下可直接开启下方自动注入（免改前端代码）；旁路 ForwardAuth 或前端托管在外部静态平台时，请在页面 <head> 引入以下标签。",
+      "反向代理模式与 silkgate-nginx 一体化镜像可直接开启下方自动注入（免改前端代码）；外部旁路 ForwardAuth 或静态托管平台请在页面 <head> 引入以下标签。",
     routesSdkAutoInjectLabel: "自动向网页 HTML 注入 sdk.js（免改前端代码）",
     routesSdkAutoInjectDesc:
-      "反向代理转发顶层 200 OK 网页时，自动在 <head> 插入签名脚本（页面已包含则自动跳过，不影响接口、SSE 与静态资源压缩）。",
+      "在反向代理模式与 silkgate-nginx 一体化镜像中，转发顶层 200 OK 网页时自动在 <head> 插入签名脚本（不影响接口、SSE 与静态资源压缩）。",
     routesSdkCrossDomainActive: "跨子域签名已覆盖：{domains}",
     routesSdkSuggestDomainNotice:
       "检测到多子域名配置（{domain}）：开启主域共享后，跨子域请求（如 www 调 api）与已允许来源的 CORS 预检将自动适配签名头。",

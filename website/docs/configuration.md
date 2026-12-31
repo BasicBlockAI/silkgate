@@ -195,7 +195,7 @@ You can add, edit or remove `[[sites]]` entries and the default `[server].target
 | `cookie_name` | `__sg_pass` is the browser cookie that remembers verification. |
 | `cookie_domain` | Unset. Only this host gets the cookie. Set a parent like `example.com` when trusted subdomains (such as `www.example.com` and `api.example.com`) share passes and `sdk.js` API signatures. |
 | `api_sig_domains` | `[]`. Optional parent domains (such as `["example.com"]`) allowed to share `sdk.js` API signatures across subdomains without sharing the `__sg_pass` cookie. |
-| `auto_inject_sdk` | `false`. In reverse-proxy mode, turn on to automatically insert `<script src="/__silkgate/sdk.js"></script>` into `200 OK` HTML `<head>` responses on sites with `require_dynamic_sig = true` (skips pages that already load `sdk.js` and carries over any `Content-Security-Policy` script `'nonce-...'`). In `ForwardAuth` mode, add the `<script>` tag in your frontend template instead. |
+| `auto_inject_sdk` | `false`. In reverse-proxy mode and `silkgate-nginx`, turn on to automatically insert `<script src="/__silkgate/sdk.js"></script>` into `200 OK` HTML `<head>` responses on sites with `require_dynamic_sig = true` (carries over any `Content-Security-Policy` script `'nonce-...'`). In external Caddy/Traefik `ForwardAuth`, add the `<script>` tag in your frontend template instead. |
 | `cookie_ttl_secs` | `14400` (4 hours). Allowed range 60–604800 seconds. |
 | `spa_grace_secs` | `300` (5 minutes) of extra time for eligible calls from idle pages. Range 0–3600. |
 | `strict_ip_binding` | `false` lets phones change networks. `true` ties the pass to an IPv4 `/24` or IPv6 `/48` network. |

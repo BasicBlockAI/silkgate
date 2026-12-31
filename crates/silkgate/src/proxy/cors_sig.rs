@@ -96,6 +96,26 @@ pub(crate) fn strip_sig_from_preflight_request(headers: &mut HeaderMap) -> bool 
     true
 }
 
+/// Computes the outbound `Access-Control-Request-Headers` value for `ForwardAuth` / `silkgate-nginx`
+/// upstream forwarding, stripping `x-silkgate-sig` when `strip_sig` is `true` while preserving all
+/// application headers verbatim on non-sibling requests.
+#[must_use]
+pub(crate) fn compute_cleaned_preflight_acrh(
+    headers: &HeaderMap,
+    strip_sig: bool,
+) -> Option<String> {
+    let existing = header_str(headers, header::ACCESS_CONTROL_REQUEST_HEADERS.as_str())?;
+    if !strip_sig {
+        return Some(existing.to_owned());
+    }
+    let kept: Vec<&str> = existing
+        .split(',')
+        .map(str::trim)
+        .filter(|tok| !tok.is_empty() && !tok.eq_ignore_ascii_case(SIG_HEADER_LOWER))
+        .collect();
+    Some(kept.join(", "))
+}
+
 /// Appends `x-silkgate-sig` (on preflights) and `SilkGate` retry/mitigation expose headers onto an
 /// upstream response **strictly when** the upstream origin itself approved `authorized_origin`.
 pub(crate) fn augment_upstream_cors_response(
@@ -151,10 +171,10 @@ pub(crate) fn stamp_gateway_sibling_cors_headers(
     authorized_origin: &str,
     is_options_preflight: bool,
 ) {
-    let Ok(origin_hv) = HeaderValue::from_str(authorized_origin) else {
+    let Ok(origin_header) = HeaderValue::from_str(authorized_origin) else {
         return;
     };
-    response_headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin_hv);
+    response_headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin_header);
     response_headers.insert(
         header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
         HeaderValue::from_static("true"),
@@ -190,15 +210,15 @@ fn ensure_cors_token_present(
     let existing_values: Vec<String> = headers
         .get_all(&header_name)
         .iter()
-        .filter_map(|hv| hv.to_str().ok())
+        .filter_map(|header_value| header_value.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect();
 
     if existing_values.is_empty() {
-        if let Ok(hv) = HeaderValue::from_str(required_token) {
-            headers.insert(header_name, hv);
+        if let Ok(header_value) = HeaderValue::from_str(required_token) {
+            headers.insert(header_name, header_value);
         }
         return;
     }
@@ -232,7 +252,7 @@ fn ensure_vary_origin(headers: &mut HeaderMap) {
     let already_varies = headers
         .get_all(header::VARY)
         .iter()
-        .filter_map(|hv| hv.to_str().ok())
+        .filter_map(|header_value| header_value.to_str().ok())
         .flat_map(|line| line.split(','))
         .map(str::trim)
         .any(|tok| tok == "*" || tok.eq_ignore_ascii_case("origin"));
@@ -243,7 +263,7 @@ fn ensure_vary_origin(headers: &mut HeaderMap) {
         Some(existing) if !existing.is_empty() => format!("{existing}, Origin"),
         _ => String::from("Origin"),
     };
-    if let Ok(hv) = HeaderValue::from_str(&merged) {
-        headers.insert(header::VARY, hv);
+    if let Ok(header_value) = HeaderValue::from_str(&merged) {
+        headers.insert(header::VARY, header_value);
     }
 }

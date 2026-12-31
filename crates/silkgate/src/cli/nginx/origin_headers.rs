@@ -95,6 +95,14 @@ pub(super) fn block_defines_own_proxy_set_header(
     has_directive_at_block_level(statements, base_dir, "proxy_set_header", 0, &mut visited)
 }
 
+/// Returns `true` when `statements` (or any same-level `include` file) defines at least one
+/// `add_header` directive, which causes Nginx to stop inheriting outer `server {}`-level `add_header` directives.
+#[must_use]
+pub(super) fn block_defines_own_add_header(statements: &[NginxStatement], base_dir: &Path) -> bool {
+    let mut visited = BTreeSet::new();
+    has_directive_at_block_level(statements, base_dir, "add_header", 0, &mut visited)
+}
+
 /// Returns `true` when `statements` (or any same-level `include` file) invokes `fastcgi_pass`
 /// and has not yet injected `HTTP_X_SILKGATE_BYPASS` `FastCGI` parameter sanitization.
 #[must_use]

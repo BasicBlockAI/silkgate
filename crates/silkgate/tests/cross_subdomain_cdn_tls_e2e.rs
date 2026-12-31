@@ -259,3 +259,279 @@ async fn tier3_cdn_frontend_to_tier2_direct_tls_api_subdomain_succeeds_for_brows
     let _ = shutdown_tx.send(true);
     Ok(())
 }
+
+#[tokio::test]
+async fn nginx_auth_request_subrequest_emits_sdk_injection_and_sibling_cors_sideband_headers()
+-> TestResult {
+    let api_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let api_addr = api_listener.local_addr()?;
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    spawn_api_origin(api_listener, shutdown_rx.clone());
+
+    let master = MasterSecret::from_bytes([0x93; 32]);
+    let mut browser_headers = HeaderMap::new();
+    browser_headers.insert(header::USER_AGENT, HeaderValue::from_static(CHROME_UA));
+    browser_headers.insert(
+        header::ACCEPT_ENCODING,
+        HeaderValue::from_static("gzip, deflate, br, zstd"),
+    );
+    let browser_fp = extract_protocol_fingerprint(None, false, &browser_headers, None);
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let pass_token = mint_pass_cookie(
+        &master,
+        now_unix,
+        14_400,
+        0x1122_3344_5566_7788,
+        browser_fp.proto_hash,
+    );
+    let cookie_header = format!("__sg_pass={pass_token}");
+
+    let mut config = SilkGateConfig::default_local();
+    config.security.protection_mode = ProtectionMode::Enforce;
+    config.security.cookie_domain = Some(String::from("example.test"));
+    config.security.auto_inject_sdk = true;
+    config.server.target = format!("http://{api_addr}");
+    config.routes = vec![
+        RouteRule {
+            host: Some(String::from("api.example.test")),
+            pattern: String::from("/v1/*"),
+            level: RouteGateLevel::Silent,
+            session_rpm: None,
+            require_dynamic_sig: true,
+        },
+        RouteRule::new("/*", RouteGateLevel::Silent),
+    ];
+
+    let store = Arc::new(ConfigStore::in_memory(config)?);
+    let runtime = Arc::new(ProxyRuntime::new(
+        store,
+        master,
+        Arc::new(FcrDnsVerifier::new_system_or_fallback()),
+        Arc::new(GatewayMetrics::new()),
+    ));
+
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let proxy_addr = proxy_listener.local_addr()?;
+    let runtime_clone = Arc::clone(&runtime);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => break,
+                Ok((stream, _)) = proxy_listener.accept() => {
+                    let rt = Arc::clone(&runtime_clone);
+                    tokio::spawn(async move {
+                        let peer = PeerTransport::Tcp {
+                            peer_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 52410),
+                            terminated_tls: false,
+                        };
+                        let service = service_fn(move |req| {
+                            handle_proxy_request(Arc::clone(&rt), peer, None, req)
+                        });
+                        let _ = AutoConnBuilder::new(TokioExecutor::new())
+                            .serve_connection_with_upgrades(TokioIo::new(stream), service)
+                            .await;
+                    });
+                }
+            }
+        }
+    });
+
+    let client = Client::builder(TokioExecutor::new()).build(HttpConnector::new());
+
+    // 1. HTML navigation on `www.example.test` (in `example.test` signing scope) emits `x-silkgate-inject-sdk: 1`:
+    let html_nav_auth = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/__silkgate/auth"))
+                .header(header::HOST, "www.example.test")
+                .header("x-original-host", "www.example.test")
+                .header("x-original-uri", "/dashboard")
+                .header("x-original-method", "GET")
+                .header(header::ACCEPT, "text/html,application/xhtml+xml")
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .header(header::COOKIE, &cookie_header)
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(html_nav_auth.status(), StatusCode::OK);
+    assert_eq!(
+        html_nav_auth
+            .headers()
+            .get("x-silkgate-inject-sdk")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+
+    // Unrelated tenant (`blog.tenant.test`) and static `.js` subresources do NOT emit `x-silkgate-inject-sdk`:
+    let other_tenant_auth = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/__silkgate/auth"))
+                .header(header::HOST, "blog.tenant.test")
+                .header("x-original-host", "blog.tenant.test")
+                .header("x-original-uri", "/")
+                .header("x-original-method", "GET")
+                .header(header::ACCEPT, "text/html")
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .header(header::COOKIE, &cookie_header)
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(other_tenant_auth.status(), StatusCode::OK);
+    assert!(
+        !other_tenant_auth
+            .headers()
+            .contains_key("x-silkgate-inject-sdk")
+    );
+
+    // 2. Sibling CORS `OPTIONS` preflight strips `x-silkgate-sig` in `x-silkgate-clean-acrh`:
+    let sibling_preflight_auth = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/__silkgate/auth"))
+                .header(header::HOST, "api.example.test")
+                .header("x-original-host", "api.example.test")
+                .header("x-original-uri", "/v1/chat")
+                .header("x-original-method", "OPTIONS")
+                .header(header::ORIGIN, "http://www.example.test")
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                .header(
+                    header::ACCESS_CONTROL_REQUEST_HEADERS,
+                    "authorization, x-silkgate-sig, content-type",
+                )
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(sibling_preflight_auth.status(), StatusCode::OK);
+    assert_eq!(
+        sibling_preflight_auth
+            .headers()
+            .get("x-silkgate-clean-acrh")
+            .and_then(|v| v.to_str().ok()),
+        Some("authorization, content-type")
+    );
+    assert_eq!(
+        sibling_preflight_auth
+            .headers()
+            .get("x-silkgate-cors-preflight")
+            .and_then(|v| v.to_str().ok()),
+        Some("http://www.example.test")
+    );
+
+    // Non-sibling `OPTIONS` preflight preserves `Access-Control-Request-Headers` verbatim and omits `x-silkgate-cors-preflight`:
+    let thirdparty_preflight_auth = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/__silkgate/auth"))
+                .header(header::HOST, "api.example.test")
+                .header("x-original-host", "api.example.test")
+                .header("x-original-uri", "/v1/chat")
+                .header("x-original-method", "OPTIONS")
+                .header(header::ORIGIN, "http://evil.attacker.test")
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                .header(
+                    header::ACCESS_CONTROL_REQUEST_HEADERS,
+                    "authorization, x-silkgate-sig",
+                )
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(thirdparty_preflight_auth.status(), StatusCode::OK);
+    assert_eq!(
+        thirdparty_preflight_auth
+            .headers()
+            .get("x-silkgate-clean-acrh")
+            .and_then(|v| v.to_str().ok()),
+        Some("authorization, x-silkgate-sig")
+    );
+    assert!(
+        !thirdparty_preflight_auth
+            .headers()
+            .contains_key("x-silkgate-cors-preflight")
+    );
+
+    // 3. Unsigned `POST /v1/chat` subrequest returns `401` with `x-silkgate-sig-error: 1` AND sibling CORS headers:
+    let unsigned_post_auth = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/__silkgate/auth"))
+                .header(header::HOST, "api.example.test")
+                .header("x-original-host", "api.example.test")
+                .header("x-original-uri", "/v1/chat")
+                .header("x-original-method", "POST")
+                .header(header::ORIGIN, "http://www.example.test")
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .header(header::COOKIE, &cookie_header)
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(unsigned_post_auth.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        unsigned_post_auth
+            .headers()
+            .get("x-silkgate-sig-error")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    assert_eq!(
+        unsigned_post_auth
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("http://www.example.test")
+    );
+
+    // 4. Signed `POST /v1/chat` subrequest returns `200 OK` with `x-silkgate-cors-actual: http://www.example.test`:
+    let init_res = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/__silkgate/sdk-init"))
+                .header(header::HOST, "api.example.test")
+                .header(header::ORIGIN, "http://www.example.test")
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .header(header::COOKIE, &cookie_header)
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(init_res.status(), StatusCode::OK);
+    let material: SdkInitMaterial =
+        serde_json::from_slice(&init_res.into_body().collect().await?.to_bytes())?;
+    let sig = mint_compound_sig(&material, "POST", "api.example.test", "/v1/chat", 1);
+
+    let signed_post_auth = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/__silkgate/auth"))
+                .header(header::HOST, "api.example.test")
+                .header("x-original-host", "api.example.test")
+                .header("x-original-uri", "/v1/chat")
+                .header("x-original-method", "POST")
+                .header(header::ORIGIN, "http://www.example.test")
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .header("x-silkgate-sig", &sig)
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    assert_eq!(signed_post_auth.status(), StatusCode::OK);
+    assert_eq!(
+        signed_post_auth
+            .headers()
+            .get("x-silkgate-cors-actual")
+            .and_then(|v| v.to_str().ok()),
+        Some("http://www.example.test")
+    );
+
+    let _ = shutdown_tx.send(true);
+    Ok(())
+}

@@ -441,6 +441,17 @@ fn html_head_scanner_preserves_charset_skips_comments_deduplicates_and_streams_c
     assert!(giant_str.contains(
         "<meta charset=\"utf-8\"><title>Big CSS</title><script src=\"/__silkgate/sdk.js\"></script><style>"
     ));
+
+    // 5. Inline JS code containing string literal `'<script src="/__silkgate/sdk.js"></script>'`
+    //    must NOT fool the HTML scanner into skipping real `<head>` injection:
+    let inline_js_mention = b"<!doctype html><html><head><title>Docs</title></head><body><script>const snippet = '<script src=\"/__silkgate/sdk.js\"></script>';</script></body></html>";
+    let inline_js_out = simulate_chunked_html_injection(inline_js_mention, tag, 7);
+    let inline_js_str = String::from_utf8_lossy(&inline_js_out);
+    assert!(
+        inline_js_str.contains(
+            "<head><title>Docs</title><script src=\"/__silkgate/sdk.js\"></script></head>"
+        )
+    );
 }
 
 #[test]
