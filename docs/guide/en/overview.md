@@ -525,7 +525,7 @@ Leave SilkGate in Observe for a while. Test sign-in, payment webhooks, mobile ap
 
 Many of these clients can't complete a browser check. In **Live Inspector → Observed**, expand a request you recognize and click **Exempt path**. Test those clients again before enabling **Enforce** (`enforce`).
 
-Once you enable enforcement, browsers can usually complete the check in the background. On subsequent visits, the browser sends a cookie showing that it passed. You can also limit API calls per browser session or set separate rules for search engines and training crawlers.
+Once you enable enforcement, browsers can usually complete the check in the background. On subsequent visits, the browser sends a cookie showing that it passed. You can also limit API calls per browser session, require checkbox verification outside your primary visitor regions, or set separate rules for search engines and training crawlers.
 
 Your app remains responsible for sign-in, permissions and payment verification. See the [exemption checklist and route examples](configuration.md) for details.
 

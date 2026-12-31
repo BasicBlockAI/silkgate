@@ -75,7 +75,7 @@ The first request is typical of scanners looking for exposed files and directori
   - **Users sharing a public IP:** Each verified browser session has its own quota. Only the session that exceeds its limit receives `HTTP 429`; other users on the same office or campus network are unaffected.
   - **Switching from Wi-Fi to cellular:** Pass cookies bind to the client's TLS handshake characteristics, so the session stays valid even when the client's IP address changes.
   - **Copied cookies and replayed requests:** If someone copies a browser cookie into `curl` or a Python script, SilkGate rejects the request when the TLS profile doesn't match. Adding the `1.98 KiB` signing SDK to your frontend enables per-request signatures and replay protection without any backend code changes.
-- **Run one site or several with a single binary:** Use `[[sites]]` to route requests by domain and `[[routes]]` to set protection rules for each domain. SilkGate supports TLS 1.3 and selects certificates using SNI. Built entirely in Rust with Tokio, Rustls and Hyper 1.x, SilkGate includes a Web Console in English and Chinese. You can keep your existing DNS and CDN settings, and you don’t need Redis or PostgreSQL.
+- **Run one site or several with a single binary:** Use `[[sites]]` to route requests by domain and `[[routes]]` to set protection rules for each domain, or download the offline GeoIP database in the console to require checkbox verification or return `403` by country and region. SilkGate supports TLS 1.3 and selects certificates using SNI. Built entirely in Rust with Tokio, Rustls and Hyper 1.x, SilkGate includes a Web Console in English and Chinese. You can keep your existing DNS and CDN settings, and you don’t need Redis or PostgreSQL.
 - **Traffic history and optional request logs without an external log stack:** The Web Console keeps `24h` and `7d` traffic charts across restarts—filter by domain, or click a bar to search retained request logs for that window. Request logging is off by default; when you need an on-disk security or access log, enable rotating `.jsonl` / `.gz` files in the console to record security events or passed requests too (honoring `exclude_*` rules), redact tokens in URLs, and export CSV or JSONL.
 
 ---
@@ -132,7 +132,7 @@ SilkGate Reverse Proxy (pass + headers)  #######                        36,500  
 | :--- | ---: | :--- |
 | **Static Linux binary (`silkgate`)** | **`9.8 MiB`** | Statically linked with `musl`, no dynamic library dependencies (`< 10 MiB` CI limit) |
 | **Resident memory (`VmRSS`)** | **`13.1 MiB` idle** | **`30.8 MiB`** with 64 concurrent connections (`< 50 MiB` with offline Country and ASN `.mmdb` databases loaded) |
-| **Embedded web assets** | **`15.6 KiB` WASM** | `3.9 KiB` verification page · `1.98 KiB` signing SDK · `101.7 KiB` Web Console (page, SDK, and console sizes are gzipped; WASM is uncompressed) |
+| **Embedded web assets** | **`15.6 KiB` WASM** | `3.9 KiB` verification page · `1.98 KiB` signing SDK · `102.7 KiB` Web Console (page, SDK, and console sizes are gzipped; WASM is uncompressed) |
 | **Pass cookie check (1 core)** | **`137.6 ns`** (`7.27 M/s`) | Includes TLS/HTTP profile checks on session cache hit (`3.09 µs` for full `AES-256-GCM` decrypt on cache miss) |
 | **API signature & replay check (1 core)** | **`1.11 µs`** (`900 K/s`) | Verifies `X-Silkgate-Sig` MAC and checks replays across a `2,048`-request sliding window |
 | **IP range lookup (1 core)** | **`22.5 ns`** (`44.5 M/s`) | Binary search across `8,192` merged IPv4 `/24` ranges |

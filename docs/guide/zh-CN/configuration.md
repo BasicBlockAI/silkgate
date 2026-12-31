@@ -2,7 +2,7 @@
 
 [English](../en/configuration.md) | 简体中文
 
-第一次使用请先看[安装与 5 分钟上手步骤](overview.md)。本页汇总[开启正式防护前的放行核对](#exemptions)、[systemd](#systemd)、[同机 Nginx](#nginx)、[直接监听 443](#https)、[Docker](#docker) 部署命令以及[流量趋势与请求日志](#logs)。
+第一次使用请先看[安装与 5 分钟上手步骤](overview.md)。本页汇总[开启正式防护前的放行核对](#exemptions)、[systemd](#systemd)、[同机 Nginx](#nginx)、[直接监听 443](#https)、[Docker](#docker) 部署命令，以及[国家与地区策略](#countries)和[流量趋势与请求日志](#logs)。
 
 完整字段说明和五套示例见[配置参考](../../../website/zh/docs/configuration.md)。示例包括博客、AI 聊天、登录与支付回调、网页与 App，以及多个域名。[初始配置文件](../../../deploy/silkgate.example.toml)也附有各项设置的说明。
 
@@ -154,6 +154,15 @@ docker logs silkgate
 ```
 
 若后端也在同一 Compose 网络的容器中，参考 [`deploy/compose.yaml`](../../../deploy/compose.yaml) 与 [`deploy/silkgate.container.toml`](../../../deploy/silkgate.container.toml)。按首次启动日志中的随机路径[登录控制台并确认流量](overview.md)，遇到报错可对照 [`website/zh/docs/faq.md`](../../../website/zh/docs/faq.md) 排查。
+
+<a id="countries"></a>
+
+## 国家与地区策略
+
+如果网站主要面向特定地区，打开控制台「**防护策略 → 国家与地区策略**」（未安装离线 IP 归属库时可直接点面板内的**一键下载并启用**），选「**目标地区按默认 · 其他地区点击验证**」：
+
+- **主要访客地区（`target_countries`）**：直接点「中国大陆 + 港澳台」等预设，或搜中文国名、英文名、二字国家码添加。目标地区访客照常按路由规则放行，其他国家在无感路由上改为点一下勾选框确认，不会把在海外访问的正常用户直接 `403` 拦死。
+- **单国例外与一键处置（`escalate_countries` / `deny_countries`）**：单国强制验证或封禁优先于地区统一规则生效，也可在「**流量总览 → 来源国家**」或「**实时日志**」里直接点按钮一键调整。置顶免验 Webhook、`allow_ips`、`X-Silkgate-Bypass`、ACME 证书续期校验以及已核验的搜索爬虫（`[bots]`）不受影响。详见 [`website/zh/docs/bots-and-geoip.md`](../../../website/zh/docs/bots-and-geoip.md)。
 
 <a id="logs"></a>
 

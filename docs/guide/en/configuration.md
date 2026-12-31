@@ -2,7 +2,7 @@
 
 English | [简体中文](../zh-CN/configuration.md)
 
-New here? [Install and check the gateway first](overview.md). This guide covers [pre-Enforce exemptions](#exemptions), [systemd](#systemd), [Nginx](#nginx), [direct HTTPS](#https), [Docker](#docker) and [traffic trends & request logs](#logs).
+New here? [Install and check the gateway first](overview.md). This guide covers [pre-Enforce exemptions](#exemptions), [systemd](#systemd), [Nginx](#nginx), [direct HTTPS](#https), [Docker](#docker), [region & country rules](#countries) and [traffic trends & request logs](#logs).
 
 See the [configuration reference](../../../website/docs/configuration.md) for every `silkgate.toml` field and five examples: blogs, AI chat, login and payment callbacks, web and mobile clients, and multiple domains. The [starter configuration](../../../deploy/silkgate.example.toml) includes comments explaining the settings.
 
@@ -154,6 +154,15 @@ docker logs silkgate
 ```
 
 For containerized backends on a shared Compose network, see [`deploy/compose.yaml`](../../../deploy/compose.yaml) and [`deploy/silkgate.container.toml`](../../../deploy/silkgate.container.toml). Use the secret path from the startup log to [sign in and verify traffic](overview.md), or consult [`website/docs/faq.md`](../../../website/docs/faq.md) if anything fails.
+
+<a id="countries"></a>
+
+## Region and country rules
+
+If your site mainly serves selected regions, open **Policy Studio → Region & country rules**, download the offline GeoIP database with one click if it isn't installed yet, and choose **Target regions default · others 1-click**:
+
+- **Target regions (`target_countries`):** Pick a preset such as `CN + HK/MO/TW` or search by country name or 2-letter ISO code. Visitors in target regions follow your route rules, while visitors elsewhere confirm once with a checkbox on `Silent` routes instead of receiving an immediate `403`.
+- **Per-country overrides (`escalate_countries` / `deny_countries`):** Specific country overrides run before the regional rule, and you can also apply them with one click from **Overview → Countries** or any row in **Live Inspector**. Top-pinned `exempt` webhook routes, `allow_ips`, `X-Silkgate-Bypass`, ACME HTTP-01 checks and verified crawlers (`[bots]`) are unaffected. See [`website/docs/bots-and-geoip.md`](../../../website/docs/bots-and-geoip.md).
 
 <a id="logs"></a>
 
