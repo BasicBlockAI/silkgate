@@ -52,8 +52,19 @@ export function CdnProxySection({
     { id: "standard_xff", label: copy.cdnPresetStandard },
   ];
 
+  const summaryBadge = draft.trustCloudflareIps
+    ? copy.cdnPresetCloudflare
+    : draft.realIpHeader.trim()
+      ? draft.realIpHeader.trim()
+      : undefined;
+
   return (
-    <Group id="cdn-proxy-settings" icon="globe" title={copy.cdnProxyTitle}>
+    <Group
+      id="cdn-proxy-settings"
+      icon="globe"
+      title={copy.cdnProxyTitle}
+      summary={summaryBadge ? <span class="badge badge-accent">{summaryBadge}</span> : undefined}
+    >
       <div class="notice ok" role="note">
         {copy.cdnReassuranceNotice}
       </div>
@@ -96,7 +107,7 @@ export function CdnProxySection({
         error={errors.trustedProxies ? messages.errors[errors.trustedProxies] : undefined}
         notice={
           canQuickTrustDetected && detectedProxyIp ? (
-            <div class="tools" style="margin-top: 8px">
+            <div class="field-actions">
               <button
                 type="button"
                 class="btn small"

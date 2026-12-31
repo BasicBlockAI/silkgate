@@ -62,11 +62,20 @@ export function TlsAcmeSection({
   const deduced = deduceEligibleSiteAcmeDomains(sites);
   const acmeStatus = config.acme_status;
   const pairError = errors.tlsFilePair ? messages.errors[errors.tlsFilePair] : undefined;
+  const hasAcmeError = Boolean(errors.acmeDomains || errors.acmeEmail || errors.httpRedirectBind);
+  const showAcmeFields = draft.tlsAcmeEnabled || hasAcmeError;
+  const hasManualTls = Boolean(draft.tlsCertFile.trim() || draft.tlsKeyFile.trim() || pairError);
+  const summaryLabel = draft.tlsAcmeEnabled ? "Let's Encrypt" : hasManualTls ? "PEM" : undefined;
 
   return (
-    <Group id="tls-acme-settings" icon="lock" title={copy.tlsSectionTitle}>
+    <Group
+      id="tls-acme-settings"
+      icon="lock"
+      title={copy.tlsSectionTitle}
+      summary={summaryLabel ? <span class="badge badge-ok">{summaryLabel}</span> : undefined}
+    >
       {Boolean(bindLabel) && !isBoundOn443 && (
-        <div class="notice warn" role="note">
+        <div class="notice" role="note">
           {copy.tlsNon443Hint.replace("{bind}", bindLabel)}
         </div>
       )}
@@ -76,63 +85,68 @@ export function TlsAcmeSection({
         description={help.acmeEnabled}
         onChange={(tlsAcmeEnabled) => update({ tlsAcmeEnabled })}
       />
-      {deduced.eligible.length > 0 && (
-        <div class="discovery-tags" role="status">
-          <small>{copy.acmeDeducedSitesLabel}</small>
-          {deduced.eligible.map((domain) => (
-            <span key={domain} class="badge badge-accent mono">
-              {domain}
-            </span>
-          ))}
-        </div>
-      )}
-      {draft.tlsAcmeEnabled && deduced.skippedWildcards.length > 0 && (
-        <div class="notice warn" role="status">
-          {copy.acmeSkippedWildcardsNotice.replace(
-            "{hosts}",
-            deduced.skippedWildcards.join(", "),
+
+      {showAcmeFields && (
+        <>
+          {deduced.eligible.length > 0 && (
+            <div class="domain-pills" role="status">
+              <small>{copy.acmeDeducedSitesLabel}</small>
+              {deduced.eligible.map((domain) => (
+                <span key={domain} class="badge badge-accent mono">
+                  {domain}
+                </span>
+              ))}
+            </div>
           )}
-        </div>
+          {draft.tlsAcmeEnabled && deduced.skippedWildcards.length > 0 && (
+            <div class="notice warn" role="status">
+              {copy.acmeSkippedWildcardsNotice.replace(
+                "{hosts}",
+                deduced.skippedWildcards.join(", "),
+              )}
+            </div>
+          )}
+          <Field
+            label={copy.acmeDomainsLabel}
+            description={help.acmeDomains}
+            error={errors.acmeDomains ? messages.errors[errors.acmeDomains] : undefined}
+          >
+            <input
+              class="mono"
+              placeholder={copy.acmeDomainsPlaceholder}
+              value={draft.tlsAcmeDomainsInput}
+              spellcheck={false}
+              onInput={(event) => update({ tlsAcmeDomainsInput: event.currentTarget.value })}
+            />
+          </Field>
+          <Field
+            label={copy.acmeEmailLabel}
+            description={help.acmeEmail}
+            error={errors.acmeEmail ? messages.errors[errors.acmeEmail] : undefined}
+          >
+            <input
+              type="email"
+              placeholder={copy.acmeEmailPlaceholder}
+              value={draft.tlsAcmeEmail}
+              spellcheck={false}
+              onInput={(event) => update({ tlsAcmeEmail: event.currentTarget.value })}
+            />
+          </Field>
+          <Field
+            label={copy.httpRedirectBindLabel}
+            description={help.httpRedirectBind}
+            error={errors.httpRedirectBind ? messages.errors[errors.httpRedirectBind] : undefined}
+          >
+            <input
+              class="mono"
+              placeholder={copy.httpRedirectBindPlaceholder}
+              value={draft.tlsHttpRedirectBind}
+              spellcheck={false}
+              onInput={(event) => update({ tlsHttpRedirectBind: event.currentTarget.value })}
+            />
+          </Field>
+        </>
       )}
-      <Field
-        label={copy.acmeDomainsLabel}
-        description={help.acmeDomains}
-        error={errors.acmeDomains ? messages.errors[errors.acmeDomains] : undefined}
-      >
-        <input
-          class="mono"
-          placeholder={copy.acmeDomainsPlaceholder}
-          value={draft.tlsAcmeDomainsInput}
-          spellcheck={false}
-          onInput={(event) => update({ tlsAcmeDomainsInput: event.currentTarget.value })}
-        />
-      </Field>
-      <Field
-        label={copy.acmeEmailLabel}
-        description={help.acmeEmail}
-        error={errors.acmeEmail ? messages.errors[errors.acmeEmail] : undefined}
-      >
-        <input
-          type="email"
-          placeholder={copy.acmeEmailPlaceholder}
-          value={draft.tlsAcmeEmail}
-          spellcheck={false}
-          onInput={(event) => update({ tlsAcmeEmail: event.currentTarget.value })}
-        />
-      </Field>
-      <Field
-        label={copy.httpRedirectBindLabel}
-        description={help.httpRedirectBind}
-        error={errors.httpRedirectBind ? messages.errors[errors.httpRedirectBind] : undefined}
-      >
-        <input
-          class="mono"
-          placeholder={copy.httpRedirectBindPlaceholder}
-          value={draft.tlsHttpRedirectBind}
-          spellcheck={false}
-          onInput={(event) => update({ tlsHttpRedirectBind: event.currentTarget.value })}
-        />
-      </Field>
 
       {acmeStatus && (acmeStatus.enabled || acmeStatus.domains.length > 0) && (
         <div class="acme-status-box" role="status">
@@ -176,32 +190,40 @@ export function TlsAcmeSection({
         </div>
       )}
 
-      <Field
-        label={copy.tlsDefaultCertFileLabel}
-        description={help.tlsManualFiles}
-        error={pairError && !draft.tlsCertFile.trim() ? pairError : undefined}
-      >
-        <input
-          class="mono"
-          placeholder="/etc/silkgate/fullchain.pem"
-          value={draft.tlsCertFile}
-          spellcheck={false}
-          onInput={(event) => update({ tlsCertFile: event.currentTarget.value })}
-        />
-      </Field>
-      <Field
-        label={copy.tlsDefaultKeyFileLabel}
-        description={help.tlsManualFiles}
-        error={pairError && !draft.tlsKeyFile.trim() ? pairError : undefined}
-      >
-        <input
-          class="mono"
-          placeholder="/etc/silkgate/privkey.pem"
-          value={draft.tlsKeyFile}
-          spellcheck={false}
-          onInput={(event) => update({ tlsKeyFile: event.currentTarget.value })}
-        />
-      </Field>
+      <details class="sub-disclosure" open={hasManualTls}>
+        <summary>
+          <span>{copy.tlsManualDisclosureTitle}</span>
+          <Icon name="down" size={14} />
+        </summary>
+        <div class="fields">
+          <Field
+            label={copy.tlsDefaultCertFileLabel}
+            description={help.tlsManualFiles}
+            error={pairError && !draft.tlsCertFile.trim() ? pairError : undefined}
+          >
+            <input
+              class="mono"
+              placeholder="/etc/silkgate/fullchain.pem"
+              value={draft.tlsCertFile}
+              spellcheck={false}
+              onInput={(event) => update({ tlsCertFile: event.currentTarget.value })}
+            />
+          </Field>
+          <Field
+            label={copy.tlsDefaultKeyFileLabel}
+            description={help.tlsManualFiles}
+            error={pairError && !draft.tlsKeyFile.trim() ? pairError : undefined}
+          >
+            <input
+              class="mono"
+              placeholder="/etc/silkgate/privkey.pem"
+              value={draft.tlsKeyFile}
+              spellcheck={false}
+              onInput={(event) => update({ tlsKeyFile: event.currentTarget.value })}
+            />
+          </Field>
+        </div>
+      </details>
     </Group>
   );
 }

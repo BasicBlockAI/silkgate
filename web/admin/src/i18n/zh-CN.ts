@@ -151,6 +151,8 @@ export const zhCnMessages = {
     disabledTitle: "尚未开启本地请求日志文件",
     disabledDesc:
       "为保持零磁盘开销，默认不写入本地文件。如需复查历史异常或留存全量合规访问记录，可在「高级设置」中开启本地文件日志。",
+    trendWindowOffNotice:
+      "分时流量统计已自动保存，但该时段尚未开启本地请求日志，未记录单条请求明细；开启文件日志后即可按柱状图时段回溯后续明细。",
     configureButton: "前往开启日志",
     policyLink: "修改日志设置",
     scopeBadgeSecurity: "范围：验证、拦截与 5xx",
@@ -349,6 +351,7 @@ export const zhCnMessages = {
     routesSdkAutoInjectLabel: "自动向网页 HTML 注入 sdk.js（免改前端代码）",
     routesSdkAutoInjectDesc:
       "在反向代理模式与 silkgate-nginx 一体化镜像中，转发顶层 200 OK 网页时自动在 <head> 插入签名脚本（不影响接口、SSE 与静态资源压缩）。",
+    routesSdkManualTitle: "手动引入 <script> 标签（外部 ForwardAuth 或静态托管前端使用）",
     routesSdkCrossDomainActive: "跨子域签名已覆盖：{domains}",
     routesSdkSuggestDomainNotice:
       "检测到多子域名配置（{domain}）：开启主域共享后，跨子域请求（如 www 调 api）与已允许来源的 CORS 预检将自动适配签名头。",
@@ -444,6 +447,7 @@ export const zhCnMessages = {
     loggingPropagateReqId: "向后端源站与客户端透传 X-Request-Id 追踪头",
     loggingExcludePaths: "不记录日志的路径",
     loggingExcludePathsPlaceholder: "/healthz\n/metrics\n/internal/*",
+    loggingFiltersDisclosureTitle: "敏感参数脱敏与路径过滤",
     loggingBudgetUnlimited: "外部 logrotate 接管模式（0 = 不限单文件大小）",
     loggingBudgetCap: "最多保留 {files} 个文件（未压缩上限约 {total} MB，开启 .gz 后通常不到五分之一）",
     loggingPath: "日志文件",
@@ -471,7 +475,7 @@ export const zhCnMessages = {
     legalLabelPlaceholder: "留空则按访客浏览器语言自动显示",
     cdnProxyTitle: "CDN 与可信反向代理",
     cdnReassuranceNotice:
-      "站点前面套了 Cloudflare、阿里云 CDN、腾讯云 EdgeOne 或本机 Nginx 都可直接使用：TLS 指纹会自动适配，无感验证、单会话限频、接口验签与国家策略照常生效；/__silkgate/* 默认已带不缓存头，仅在 CDN 强制开启「忽略源站缓存头」全站缓存时排除该路径即可。",
+      "前面套了 Cloudflare、阿里云 CDN、腾讯云 EdgeOne 或本机 Nginx 都可直接使用：TLS 指纹自动适配，无感验证、单会话限频、接口验签与国家策略照常生效。",
     cdnPresetsLabel: "常用接入预设",
     cdnPresetCloudflare: "Cloudflare",
     cdnPresetAliyun: "阿里云 CDN",
@@ -479,14 +483,14 @@ export const zhCnMessages = {
     cdnPresetStandard: "本机 Nginx / 标准 XFF",
     trustCloudflareIpsLabel: "自动信任 Cloudflare 官方回源网段",
     realIpHeaderLabel: "外层 CDN 真实访客 IP 请求头（选填）",
-    realIpHeaderPlaceholder: "留空按 X-Forwarded-For 回溯（或填 CF-Connecting-IP / Ali-CDN-Real-IP）",
+    realIpHeaderPlaceholder: "CF-Connecting-IP",
     trustedProxiesLabel: "可信反向代理与 CDN 回源网段（CIDR）",
     trustedProxiesPlaceholder: "127.0.0.1/32, ::1/128, 172.16.0.0/12",
     trustDetectedProxyButton: "+ 一键信任检测到的代理 {ip}",
     tlsSectionTitle: "直连 HTTPS 与自动证书（内置 Let's Encrypt）",
     tlsNon443Hint:
-      "当前监听 {bind}。若前面已有 Nginx / Caddy / 面板负责 HTTPS 证书，保持关闭即可；仅在 SilkGate 直连监听 :443 裸跑时开启。",
-    acmeEnabledLabel: "自动申请与续期 Let's Encrypt 证书（免装 Certbot）",
+      "当前监听 {bind}。若前面已有 Nginx / Caddy / 面板负责 HTTPS 证书，保持关闭即可；仅在 SilkGate 直连监听 :443 时开启。",
+    acmeEnabledLabel: "自动申请与续期 Let's Encrypt 证书",
     acmeDeducedSitesLabel: "已从「域名和后端」自动纳入：",
     acmeSkippedWildcardsNotice:
       "泛域名（{hosts}）不支持通过 HTTP-01 / TLS-ALPN-01 自动签发，请为泛域名配置自定义 PEM 证书或改填具体子域名。",
@@ -495,7 +499,8 @@ export const zhCnMessages = {
     acmeEmailLabel: "证书联系邮箱（选填）",
     acmeEmailPlaceholder: "ops@example.com",
     httpRedirectBindLabel: "HTTP 80 端口验证与自动跳转 HTTPS",
-    httpRedirectBindPlaceholder: "留空在监听 443 时自动启用 :80（或填 0.0.0.0:80 / off）",
+    httpRedirectBindPlaceholder: "0.0.0.0:80",
+    tlsManualDisclosureTitle: "手动配置 PEM 证书（选填，或用于泛域名）",
     tlsDefaultCertFileLabel: "手动默认证书路径（PEM，选填）",
     tlsDefaultKeyFileLabel: "手动默认私钥路径（PEM，选填）",
     acmeStatusTitle: "证书实时状态",
@@ -533,6 +538,7 @@ export const zhCnMessages = {
     presetApac: "亚太常用",
     presetNaEu: "欧美常用",
     presetClear: "清空",
+    countryOverridesDisclosureTitle: "按特定国家单独指定规则（选填）",
     escalateCountriesLabel: "指定国家/地区强制点击验证",
     denyCountriesLabel: "指定国家/地区直接封禁（403）",
     countryPickerPlaceholder: "搜索国家中文/英文名或两位代码（如 中国、美国、CN、US）…",

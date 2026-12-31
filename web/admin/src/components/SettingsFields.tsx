@@ -6,11 +6,13 @@ export function Group({
   id,
   icon,
   title,
+  summary,
   children,
 }: {
   id?: string;
   icon: IconName;
   title: ComponentChildren;
+  summary?: ComponentChildren;
   children: ComponentChildren;
 }) {
   return (
@@ -18,6 +20,7 @@ export function Group({
       <summary>
         <Icon name={icon} size={18} />
         {title}
+        {summary && <span class="group-summary">{summary}</span>}
         <Icon name="down" />
       </summary>
       <div class="fields">{children}</div>

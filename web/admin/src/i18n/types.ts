@@ -170,6 +170,7 @@ export interface AdminLocaleMessages {
     readonly title: string;
     readonly disabledTitle: string;
     readonly disabledDesc: string;
+    readonly trendWindowOffNotice: string;
     readonly configureButton: string;
     readonly policyLink: string;
     readonly scopeBadgeSecurity: string;
@@ -369,6 +370,7 @@ export interface AdminLocaleMessages {
     readonly routesSdkActiveDesc: string;
     readonly routesSdkAutoInjectLabel: string;
     readonly routesSdkAutoInjectDesc: string;
+    readonly routesSdkManualTitle: string;
     readonly routesSdkCrossDomainActive: string;
     readonly routesSdkSuggestDomainNotice: string;
     readonly routesSdkEnableDomainButton: string;
@@ -463,6 +465,7 @@ export interface AdminLocaleMessages {
     readonly loggingPropagateReqId: string;
     readonly loggingExcludePaths: string;
     readonly loggingExcludePathsPlaceholder: string;
+    readonly loggingFiltersDisclosureTitle: string;
     readonly loggingBudgetUnlimited: string;
     readonly loggingBudgetCap: string;
     readonly loggingPath: string;
@@ -512,6 +515,7 @@ export interface AdminLocaleMessages {
     readonly acmeEmailPlaceholder: string;
     readonly httpRedirectBindLabel: string;
     readonly httpRedirectBindPlaceholder: string;
+    readonly tlsManualDisclosureTitle: string;
     readonly tlsDefaultCertFileLabel: string;
     readonly tlsDefaultKeyFileLabel: string;
     readonly acmeStatusTitle: string;
@@ -544,6 +548,7 @@ export interface AdminLocaleMessages {
     readonly presetApac: string;
     readonly presetNaEu: string;
     readonly presetClear: string;
+    readonly countryOverridesDisclosureTitle: string;
     readonly escalateCountriesLabel: string;
     readonly denyCountriesLabel: string;
     readonly countryPickerPlaceholder: string;

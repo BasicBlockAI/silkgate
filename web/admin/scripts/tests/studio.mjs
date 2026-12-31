@@ -140,11 +140,14 @@ describe("Visual policy form", () => {
     const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
     const root = mount(context, PolicyEditorPanel, studio);
     const advanced = root.find("#advanced");
-    const [logging, scopeSelect, detailSelect, sensitivity] = advanced.querySelectorAll("select");
+    // Progressive disclosure: while logging is "off", only Destination + Gearbox sensitivity selects render:
+    assert.equal(advanced.querySelectorAll("select").length, 2);
+    const [logging] = advanced.querySelectorAll("select");
     await act(() => {
       logging.value = "file";
       logging.emit("change");
     });
+    const [, scopeSelect, detailSelect, sensitivity] = advanced.querySelectorAll("select");
     await act(() => {
       scopeSelect.value = "all";
       scopeSelect.emit("change");

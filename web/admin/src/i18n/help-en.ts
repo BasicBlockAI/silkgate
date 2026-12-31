@@ -80,13 +80,13 @@ export const help = {
     legalUrl: "Link to your privacy policy or legal notice using a path starting with / or a full HTTP or HTTPS URL.",
     legalLabel: "Leave blank to use the visitor’s browser language. Ten languages are available.",
     trustCloudflareIps:
-      "Trusts Cloudflare’s published IPv4 and IPv6 origin-pull CIDRs immediately offline, and refreshes them automatically when official feed sync is enabled.",
+      "Trusts Cloudflare’s published IPv4 and IPv6 origin-pull CIDRs immediately offline, and refreshes them automatically when official feed sync is enabled. /__silkgate/* already sends Cache-Control: no-store.",
     realIpHeader:
-      "Honored only when the connecting proxy or intermediate hop belongs to trusted proxies or Cloudflare CIDRs. Leave blank to walk X-Forwarded-For right-to-left.",
+      "Honored only when the connecting proxy or intermediate hop belongs to trusted proxies or Cloudflare CIDRs (e.g. CF-Connecting-IP, Ali-CDN-Real-IP, EO-Connecting-IP). Leave blank to walk X-Forwarded-For right-to-left.",
     trustedProxies:
       "Loopback (127.0.0.1/32, ::1/128) is trusted by default. Add Docker bridge CIDRs or Alibaba Cloud / Tencent CDN origin-pull ranges here so visitor IPs, GeoIP and FCrDNS resolve accurately.",
     acmeEnabled:
-      "Uses RFC 8555 ACME v2 (TLS-ALPN-01 on :443 plus HTTP-01 when :80 is bound) to issue Let's Encrypt ECDSA P-256 certificates and renew them 30 days before expiry without restarting.",
+      "Automatically requests and renews Let's Encrypt HTTPS certificates 30 days before expiry without Certbot or restarts (works over :443 TLS-ALPN-01 even when :80 is closed).",
     acmeDomains:
       "Exact public domains configured in Domains & backends without a custom PEM certificate are included automatically. List domains here for single-site setups or extra hostnames.",
     acmeEmail:

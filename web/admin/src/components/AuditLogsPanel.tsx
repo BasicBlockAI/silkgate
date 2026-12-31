@@ -64,10 +64,33 @@ function formatWindowChipRange(fromUnix: number, toUnix: number): string {
   }
 }
 
-function statusBadgeTone(status: number | null | undefined, action: string): string {
+function actionBadgeTone(status: number | null | undefined, action: string): string {
+  if (action.startsWith("observe_")) return "accent";
+  if (action.startsWith("challenge_")) return "warn";
+  if (
+    (status && status >= 500) ||
+    status === 403 ||
+    status === 429 ||
+    action.includes("deny") ||
+    action.includes("403")
+  ) {
+    return "err";
+  }
+  if (status && status >= 200 && status < 400) return "ok";
+  return "accent";
+}
+
+function httpStatusBadgeTone(
+  status: number | null | undefined,
+  action: string,
+  kind: AuditLogRow["kind"],
+): string {
   if (status && status >= 500) return "err";
-  if (status === 403 || status === 429 || action.includes("deny") || action.includes("403")) return "err";
-  if (action.startsWith("challenge_") || action.startsWith("observe_")) return "warn";
+  if (kind === "intercept" && action.startsWith("observe_")) return "accent";
+  if (status === 403 || status === 429 || action.includes("deny") || action.includes("403")) {
+    return "err";
+  }
+  if (action.startsWith("challenge_")) return "warn";
   if (status && status >= 200 && status < 400) return "ok";
   return "accent";
 }
@@ -269,7 +292,22 @@ export function AuditLogsPanel({
         <div class="empty">
           <Icon name="file" size={28} />
           <strong>{copy.disabledTitle}</strong>
-          <p>{copy.disabledDesc}</p>
+          {customWindow && (
+            <button
+              type="button"
+              class="btn small window-chip"
+              title={copy.clearWindow}
+              onClick={() => {
+                setCustomWindow(null);
+                onClearWindow?.();
+              }}
+            >
+              <Icon name="clock" size={13} />
+              {copy.windowChip.replace("{range}", formatWindowChipRange(customWindow.from, customWindow.to))}
+              <Icon name="close" size={13} />
+            </button>
+          )}
+          <p>{customWindow ? copy.trendWindowOffNotice : copy.disabledDesc}</p>
           <button type="button" class="btn-primary" onClick={onConfigureLogging}>
             <Icon name="studio" size={15} />
             {copy.configureButton}
@@ -521,7 +559,8 @@ export function AuditLogsPanel({
           {items.map((row: AuditLogRow, index: number) => {
             const rowKey = rowKeys[index] ?? `${row.kind}-${index}`;
             const open = expandedKey === rowKey;
-            const tone = statusBadgeTone(row.status, row.action);
+            const httpTone = httpStatusBadgeTone(row.status, row.action, row.kind);
+            const actionTone = actionBadgeTone(row.status, row.action);
             const actionLabel = labels.actions[row.action] || row.action;
             const categoryLabel = (row.category && labels.categories[row.category]) || row.category || "—";
             const reasonLabel = (row.reason && labels.reasons[row.reason]) || row.reason || "—";
@@ -542,7 +581,7 @@ export function AuditLogsPanel({
                   >
                     <time>{formatLogTimestamp(row.ts)}</time>
                     <span>
-                      <span class={`badge badge-${tone}`}>{row.status ?? "—"}</span>
+                      <span class={`badge badge-${httpTone}`}>{row.status ?? "—"}</span>
                     </span>
                     <span class="request">
                       {row.method && <b>{row.method}</b>}
@@ -559,7 +598,7 @@ export function AuditLogsPanel({
                         ? `${row.duration_ms} ms`
                         : "—"}
                     </span>
-                    <span class={`badge badge-${tone} outcome`}>{actionLabel}</span>
+                    <span class={`badge badge-${actionTone} outcome`}>{actionLabel}</span>
                     <Icon name="down" size={15} />
                   </button>
                 </div>

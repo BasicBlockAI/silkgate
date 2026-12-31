@@ -82,13 +82,13 @@ export const help = {
     legalUrl: "在验证页脚提供隐私政策或法律声明，支持以 / 开头的站内路径或完整的 HTTP、HTTPS 链接。",
     legalLabel: "留空时按访客的浏览器语言自动显示链接文字，支持 10 种语言。",
     trustCloudflareIps:
-      "内置 Cloudflare 官方公布的 IPv4 与 IPv6 回源网段，离线即可立即生效；开启爬虫网段自动同步后还会定期检查更新。",
+      "内置 Cloudflare 官方公布的 IPv4 与 IPv6 回源网段，离线即可立即生效；开启爬虫网段自动同步后还会定期检查更新（/__silkgate/* 默认已带不缓存响应头）。",
     realIpHeader:
-      "仅在物理连接或可信代理链路命中可信网段 / Cloudflare 网段时采信，防止客户端伪造请求头；留空则按 X-Forwarded-For 从右向左逐跳回溯。",
+      "仅在物理连接或可信代理链路命中可信网段 / Cloudflare 网段时采信（如 CF-Connecting-IP、Ali-CDN-Real-IP、EO-Connecting-IP）；留空则按 X-Forwarded-For 从右向左回溯。",
     trustedProxies:
       "默认信任本机回环（127.0.0.1/32、::1/128）。使用跨容器 Docker 网桥或阿里云 / 腾讯云 CDN 时，请将网桥网段或 CDN 官方回源网段填入此处，以准确还原真实访客 IP 与国家归属。",
     acmeEnabled:
-      "通过内置 ACME v2（支持 443 端口 TLS-ALPN-01 与 80 端口 HTTP-01 双通道）自动向 Let's Encrypt 申请 90 天证书，并在到期前 30 天自动续期并加载新证书，无需重启。",
+      "自动向 Let's Encrypt 申请 90 天证书并在到期前 30 天续期加载，免装 Certbot 且无需重启（仅开 443 端口也能签发）。",
     acmeDomains:
       "「域名和后端」中未单独配置手动 PEM 证书的具体公网域名会自动纳入申请；单站点部署或需额外补充域名时在此填写，多个域名用逗号分隔。",
     acmeEmail:

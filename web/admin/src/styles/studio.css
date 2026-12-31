@@ -270,16 +270,64 @@
 .settings:first-of-type { margin-top: 16px; }
 .settings:last-child { margin-bottom: -10px; }
 .settings summary { display: flex; gap: 10px; align-items: center; padding-block: 16px; color: var(--fg-secondary); font-weight: 550; }
+.settings summary .group-summary { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
 .settings summary > svg:last-child { margin-left: auto; }
+.settings summary:has(.group-summary) > svg:last-child { margin-left: 4px; }
 .settings summary:hover { color: var(--accent); }
 .fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 18px; padding: 4px 0 22px; }
-.fields .switch { flex-direction: row-reverse; justify-content: space-between; gap: 24px; font-weight: 600; }
+.fields .switch { flex-direction: row-reverse; justify-content: space-between; align-items: start; gap: 24px; font-weight: 600; }
 .setting-field {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
   gap: 8px 28px;
-  align-items: center;
+  align-items: start;
   font-size: 13px;
+}
+.setting-field > span:first-child { padding-top: 4px; }
+.field-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.domain-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.sdk-suggest-row {
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  font-size: 12.5px;
+  color: var(--fg-secondary);
+}
+.sub-disclosure {
+  border-top: 1px dashed var(--border);
+  padding-top: 12px;
+}
+.sub-disclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--fg-secondary);
+}
+.sub-disclosure > summary::-webkit-details-marker { display: none; }
+.sub-disclosure > summary:hover { color: var(--accent); }
+.sub-disclosure > summary > span { display: inline-flex; align-items: center; gap: 8px; }
+.sub-disclosure > summary > svg { color: var(--muted); transition: transform .15s ease; }
+.sub-disclosure[open] > summary > svg { transform: rotate(180deg); }
+.sub-disclosure > .fields { padding: 14px 0 2px; }
+.country-overrides-disclosure { margin-top: 14px; }
+.country-overrides-disclosure > .country-overrides-grid { margin-top: 12px; }
+.sdk-manual-disclosure { padding-top: 10px; }
+.sdk-manual-snippet { margin-top: 10px; gap: 10px; }
+.builder nav button[aria-current="location"] {
+  color: var(--accent);
+  background: var(--accent-bg);
+  font-weight: 600;
+}
+.builder nav button[aria-current="location"] span {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  color: var(--accent);
 }
 .setting-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-weight: 600; }
 .bypass-field { padding-bottom: 18px; border-bottom: 1px solid var(--border); }

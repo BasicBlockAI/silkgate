@@ -56,6 +56,7 @@ export function PolicyEditorPanel(props: StudioProps) {
   } = props;
   const { policyEditor: copy, ui } = messages;
   const [mode, setMode] = useState<StudioMode>("visual");
+  const [activeSection, setActiveSection] = useState("protection");
   const [changes, setChanges] = useState<PolicyDraft | null>(null);
   const [countryPending, setCountryPending] = useState<CountryPendingQueries>(EMPTY_COUNTRY_PENDING);
   const [rawDirty, setRawDirty] = useState(false);
@@ -119,6 +120,7 @@ export function PolicyEditorPanel(props: StudioProps) {
   }
 
   function visit(section: string) {
+    setActiveSection(section);
     const element = document.getElementById(section);
     element?.scrollIntoView({ block: "start" });
     element?.focus({ preventScroll: true });
@@ -143,7 +145,10 @@ export function PolicyEditorPanel(props: StudioProps) {
       requestAnimationFrame(() => {
         const group = document.getElementById("logging-settings") as HTMLDetailsElement | null;
         if (group) group.open = true;
-        visit("logging-settings");
+        setActiveSection("advanced");
+        const element = document.getElementById("logging-settings");
+        element?.scrollIntoView({ block: "start" });
+        element?.focus({ preventScroll: true });
       });
     }
   }, [loggingJump]);
@@ -155,7 +160,10 @@ export function PolicyEditorPanel(props: StudioProps) {
       requestAnimationFrame(() => {
         const group = document.getElementById("cdn-proxy-settings") as HTMLDetailsElement | null;
         if (group) group.open = true;
-        visit("cdn-proxy-settings");
+        setActiveSection("advanced");
+        const element = document.getElementById("cdn-proxy-settings");
+        element?.scrollIntoView({ block: "start" });
+        element?.focus({ preventScroll: true });
       });
     }
   }, [cdnJump]);
@@ -193,8 +201,13 @@ export function PolicyEditorPanel(props: StudioProps) {
     );
     if (!effectivePatch || invalid) {
       setError(true);
-      const group = invalid?.closest("details");
-      if (group) group.open = true;
+      for (
+        let group = invalid?.closest("details") ?? null;
+        group;
+        group = group.parentElement?.closest("details") ?? null
+      ) {
+        group.open = true;
+      }
       invalid?.focus();
       invalid?.scrollIntoView({ block: "center" });
       return;
@@ -277,13 +290,30 @@ export function PolicyEditorPanel(props: StudioProps) {
           <div class="builder">
             <nav aria-label={ui.sectionNav}>
               {sections.map(([id, title], index) => (
-                <button key={id} onClick={() => visit(id)}>
+                <button
+                  key={id}
+                  aria-current={activeSection === id ? "location" : undefined}
+                  onClick={() => visit(id)}
+                >
                   <span>{index + 1}</span>
                   {title}
                 </button>
               ))}
             </nav>
-            <form ref={form} noValidate onSubmit={(event) => event.preventDefault()}>
+            <form
+              ref={form}
+              noValidate
+              onSubmit={(event) => event.preventDefault()}
+              onFocusCapture={(event) => {
+                const target = event.target as HTMLElement | null;
+                for (const [id] of sections) {
+                  if (target?.closest(`#${id}`)) {
+                    setActiveSection(id);
+                    break;
+                  }
+                }
+              }}
+            >
               <fieldset class="stack" disabled={busy}>
                 <section id="protection" class="panel editor" tabIndex={-1}>
                   <h2>

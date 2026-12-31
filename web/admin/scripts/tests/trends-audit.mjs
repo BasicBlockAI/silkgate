@@ -625,6 +625,13 @@ describe("TrafficTrendsCard & AuditLogsPanel UI flows", () => {
     const summaries = root.querySelectorAll(".audit-summary");
     assert.equal(summaries.length, 4);
 
+    // Row 0 (`access` 503 + `upstream_5xx`): real HTTP 503 and upstream_5xx both stay red (`badge-err`):
+    assert.ok(summaries[0].querySelector(".badge").className.includes("badge-err"));
+    assert.ok(summaries[0].querySelector(".outcome").className.includes("badge-err"));
+    // Row 1 (`intercept` 403 + `observe_deny_403`): hypothetical Observe-mode 403 uses `badge-accent` (never alarming red `badge-err`):
+    assert.ok(summaries[1].querySelector(".badge").className.includes("badge-accent"));
+    assert.ok(summaries[1].querySelector(".outcome").className.includes("badge-accent"));
+
     // Click row 0 (`access` 503 sharing `ts`, `request_id`, and `path` with row 1 `intercept`):
     // ONLY 1 forensic drawer must render!
     await act(() => summaries[0].click());

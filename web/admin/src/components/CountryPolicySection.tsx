@@ -542,44 +542,64 @@ export function CountryPolicySection({
         </div>
       )}
 
-      <div class="country-overrides-grid">
-        <CountryTagPicker
-          label={copy.escalateCountriesLabel}
-          description={help.escalateCountries}
-          placeholder={copy.countryPickerPlaceholder}
-          removeAriaTemplate={copy.countryRemoveAria}
-          noMatchesLabel={copy.countryNoMatches}
-          invalidCodeMessage={messages.errors.invalidCountryCode}
-          locale={locale}
-          value={draft.escalateCountries}
-          queryValue={pendingQueries?.escalate}
-          onQueryChange={
-            onPendingQueriesChange
-              ? (escalate) => onPendingQueriesChange({ ...pending, escalate })
-              : undefined
-          }
-          forceValidatePending={forceValidatePending}
-          onChange={applyEscalateCountries}
-        />
-        <CountryTagPicker
-          label={copy.denyCountriesLabel}
-          description={help.denyCountries}
-          placeholder={copy.countryPickerPlaceholder}
-          removeAriaTemplate={copy.countryRemoveAria}
-          noMatchesLabel={copy.countryNoMatches}
-          invalidCodeMessage={messages.errors.invalidCountryCode}
-          locale={locale}
-          value={draft.denyCountries}
-          queryValue={pendingQueries?.deny}
-          onQueryChange={
-            onPendingQueriesChange
-              ? (deny) => onPendingQueriesChange({ ...pending, deny })
-              : undefined
-          }
-          forceValidatePending={forceValidatePending}
-          onChange={applyDenyCountries}
-        />
-      </div>
+      <details
+        class="sub-disclosure country-overrides-disclosure"
+        open={
+          draft.escalateCountries.length > 0 ||
+          draft.denyCountries.length > 0 ||
+          Boolean(pending.escalate.trim() || pending.deny.trim())
+        }
+      >
+        <summary>
+          <span>
+            {copy.countryOverridesDisclosureTitle}
+            {draft.escalateCountries.length + draft.denyCountries.length > 0 && (
+              <span class="badge badge-accent">
+                {draft.escalateCountries.length + draft.denyCountries.length}
+              </span>
+            )}
+          </span>
+          <Icon name="down" size={14} />
+        </summary>
+        <div class="country-overrides-grid">
+          <CountryTagPicker
+            label={copy.escalateCountriesLabel}
+            description={help.escalateCountries}
+            placeholder={copy.countryPickerPlaceholder}
+            removeAriaTemplate={copy.countryRemoveAria}
+            noMatchesLabel={copy.countryNoMatches}
+            invalidCodeMessage={messages.errors.invalidCountryCode}
+            locale={locale}
+            value={draft.escalateCountries}
+            queryValue={pendingQueries?.escalate}
+            onQueryChange={
+              onPendingQueriesChange
+                ? (escalate) => onPendingQueriesChange({ ...pending, escalate })
+                : undefined
+            }
+            forceValidatePending={forceValidatePending}
+            onChange={applyEscalateCountries}
+          />
+          <CountryTagPicker
+            label={copy.denyCountriesLabel}
+            description={help.denyCountries}
+            placeholder={copy.countryPickerPlaceholder}
+            removeAriaTemplate={copy.countryRemoveAria}
+            noMatchesLabel={copy.countryNoMatches}
+            invalidCodeMessage={messages.errors.invalidCountryCode}
+            locale={locale}
+            value={draft.denyCountries}
+            queryValue={pendingQueries?.deny}
+            onQueryChange={
+              onPendingQueriesChange
+                ? (deny) => onPendingQueriesChange({ ...pending, deny })
+                : undefined
+            }
+            forceValidatePending={forceValidatePending}
+            onChange={applyDenyCountries}
+          />
+        </div>
+      </details>
     </section>
   );
 }

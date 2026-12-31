@@ -150,6 +150,8 @@ export const enMessages = {
     disabledTitle: "Disk request logging is turned off",
     disabledDesc:
       "SilkGate keeps disk writes off by default. Turn on file logging in Advanced settings to record security events or 100% of requests for compliance and troubleshooting.",
+    trendWindowOffNotice:
+      "Traffic totals are saved automatically, while individual request details were not recorded during this time window. Enable local file logging below to inspect future windows.",
     configureButton: "Configure logging",
     policyLink: "Logging settings",
     scopeBadgeSecurity: "Scope: Security & 5xx",
@@ -348,6 +350,7 @@ export const enMessages = {
     routesSdkAutoInjectLabel: "Auto-inject sdk.js into HTML pages (no frontend code edits)",
     routesSdkAutoInjectDesc:
       "Inserts the signing script into <head> on top-level 200 OK HTML pages in reverse-proxy mode and silkgate-nginx (skips pages that already include it). For external Caddy/Traefik ForwardAuth or static-hosted frontends, include <script src=\"/__silkgate/sdk.js\"></script> in <head>.",
+    routesSdkManualTitle: "Manual <script> tag (for ForwardAuth or static-hosted frontends)",
     routesSdkCrossDomainActive: "Cross-subdomain signing active for: {domains}",
     routesSdkSuggestDomainNotice:
       "Subdomains detected ({domain}) — share {domain} so cross-subdomain fetch/XHR calls (e.g. www → api) and CORS headers on allowed origins work automatically.",
@@ -443,6 +446,7 @@ export const enMessages = {
     loggingPropagateReqId: "Attach X-Request-Id header upstream and on responses",
     loggingExcludePaths: "Excluded log paths",
     loggingExcludePathsPlaceholder: "/healthz\n/metrics\n/internal/*",
+    loggingFiltersDisclosureTitle: "Redaction & path exclusions",
     loggingBudgetUnlimited: "External logrotate mode (0 = no size cap)",
     loggingBudgetCap: "Up to {files} files (~{total} MB uncompressed; ~85% smaller with .gz)",
     loggingPath: "Log file",
@@ -470,7 +474,7 @@ export const enMessages = {
     legalLabelPlaceholder: "Auto-localized if blank",
     cdnProxyTitle: "CDN & trusted reverse proxies",
     cdnReassuranceNotice:
-      "Sites behind Cloudflare, Alibaba Cloud CDN, Tencent EdgeOne, or local Nginx work directly with SilkGate: TLS binding adapts automatically while WASM checks, session limits, signed APIs, and country rules stay active. /__silkgate/* already sends Cache-Control: no-store—only exclude it if your CDN forces cache-everything and ignores origin headers.",
+      "Compatible with Cloudflare, Alibaba Cloud CDN, Tencent EdgeOne, and local Nginx—TLS binding adapts automatically while WASM checks, session limits, signed APIs, and country rules stay active.",
     cdnPresetsLabel: "CDN & proxy presets",
     cdnPresetCloudflare: "Cloudflare",
     cdnPresetAliyun: "Alibaba Cloud CDN",
@@ -478,14 +482,14 @@ export const enMessages = {
     cdnPresetStandard: "Local Nginx / X-Forwarded-For",
     trustCloudflareIpsLabel: "Trust official Cloudflare edge IPs automatically",
     realIpHeaderLabel: "Outer CDN client-IP header (optional)",
-    realIpHeaderPlaceholder: "Blank = X-Forwarded-For (or CF-Connecting-IP / Ali-CDN-Real-IP)",
+    realIpHeaderPlaceholder: "CF-Connecting-IP",
     trustedProxiesLabel: "Trusted proxy & CDN origin-pull IPs / CIDRs",
     trustedProxiesPlaceholder: "127.0.0.1/32, ::1/128, 172.16.0.0/12",
     trustDetectedProxyButton: "+ Trust detected proxy {ip}",
     tlsSectionTitle: "Standalone HTTPS & automatic certificates (ACME)",
     tlsNon443Hint:
-      "Current listener is {bind}. If Nginx or Caddy terminates HTTPS in front, leave this off—your front proxy manages certificates. Enable this when SilkGate listens directly on :443.",
-    acmeEnabledLabel: "Automatic Let's Encrypt HTTPS certificates (no Certbot needed)",
+      "Current listener is {bind}. Leave this off when Nginx or Caddy terminates HTTPS in front; enable it when SilkGate serves HTTPS directly on :443.",
+    acmeEnabledLabel: "Automatic Let's Encrypt certificates",
     acmeDeducedSitesLabel: "Auto-included from Domains & backends:",
     acmeSkippedWildcardsNotice:
       "Wildcard hosts ({hosts}) cannot use HTTP-01 / TLS-ALPN-01; configure a PEM certificate on wildcard sites or list exact subdomains.",
@@ -494,7 +498,8 @@ export const enMessages = {
     acmeEmailLabel: "Contact email (optional)",
     acmeEmailPlaceholder: "ops@example.com",
     httpRedirectBindLabel: "HTTP :80 challenge & HTTPS redirect listener",
-    httpRedirectBindPlaceholder: "Blank = auto :80 on :443 (or 0.0.0.0:80 / off)",
+    httpRedirectBindPlaceholder: "0.0.0.0:80",
+    tlsManualDisclosureTitle: "Manual PEM certificate (optional, or wildcard domains)",
     tlsDefaultCertFileLabel: "Manual default certificate path (PEM, optional)",
     tlsDefaultKeyFileLabel: "Manual default private key path (PEM, optional)",
     acmeStatusTitle: "Certificate status",
@@ -533,6 +538,7 @@ export const enMessages = {
     presetApac: "Asia-Pacific",
     presetNaEu: "North America & Europe",
     presetClear: "Clear",
+    countryOverridesDisclosureTitle: "Per-country overrides (optional)",
     escalateCountriesLabel: "Require checkbox for specific countries",
     denyCountriesLabel: "Block specific countries (HTTP 403)",
     countryPickerPlaceholder: "Search country name or ISO code (e.g. CN, US, Japan)…",

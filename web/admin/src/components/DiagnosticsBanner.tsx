@@ -47,22 +47,26 @@ export function DiagnosticsBanner(props: DiagnosticsProps) {
         const dismissLabel = copy.dismiss.replace("{title}", title);
         return (
           <article key={id} class="diag-card" data-severity={severity}>
-            <div class="diag-content">
-              <div class="diag-heading">
+            <details class="diag-content">
+              <summary class="diag-heading">
                 <h2>
-                  <Icon name={severity === "warn" ? "network" : "globe"} size={17} />
+                  <Icon name={severity === "warn" ? "network" : "globe"} size={16} />
                   {title}
                 </h2>
+                {ip && <code class="diag-ip">{ip}</code>}
                 {"hits" in item && (
                   <span class="badge badge-warn">{copy.requests.replace("{hits}", item.hits.toLocaleString())}</span>
                 )}
+                <Icon name="down" size={14} />
+              </summary>
+              <div class="diag-body">
+                <p>{detail.replace("{ip}", ip)}</p>
+                <p>
+                  {remedy.replace("{ip}", ip)}
+                  {id === "missing_forwarded_proto" && <code>{copy.nginxDirective}</code>}
+                </p>
               </div>
-              <p>{detail.replace("{ip}", ip)}</p>
-              <p>
-                {remedy.replace("{ip}", ip)}
-                {id === "missing_forwarded_proto" && <code>{copy.nginxDirective}</code>}
-              </p>
-            </div>
+            </details>
             <DiagnosticAction id={id} {...props} />
             <button
               type="button"

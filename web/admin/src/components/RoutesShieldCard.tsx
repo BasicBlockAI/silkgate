@@ -457,7 +457,7 @@ export function RoutesShieldCard({
               />
             )}
             {suggestedScope && onEnableSharedDomain && (
-              <div class="notice warn between" role="status">
+              <div class="sdk-suggest-row between" role="status">
                 <span>{copy.routesSdkSuggestDomainNotice.replace(/\{domain\}/g, suggestedScope)}</span>
                 <button
                   type="button"
@@ -476,10 +476,16 @@ export function RoutesShieldCard({
                 )}
               </small>
             )}
-            <div class="between">
-              <code>{SDK_SCRIPT_SNIPPET}</code>
-              <CopyButton value={SDK_SCRIPT_SNIPPET} messages={messages} label={copy.copySdkButton} />
-            </div>
+            <details class="sub-disclosure sdk-manual-disclosure" open={!autoInjectSdk}>
+              <summary>
+                <span>{copy.routesSdkManualTitle}</span>
+                <Icon name="down" size={14} />
+              </summary>
+              <div class="between sdk-manual-snippet">
+                <code>{SDK_SCRIPT_SNIPPET}</code>
+                <CopyButton value={SDK_SCRIPT_SNIPPET} messages={messages} label={copy.copySdkButton} />
+              </div>
+            </details>
           </div>
         );
       })()}
