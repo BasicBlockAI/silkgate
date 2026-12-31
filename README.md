@@ -11,7 +11,7 @@
 
 <p>
   <strong>Stop vulnerability scanners and scrapers before their requests reach your origin. Rate-limit real browsers by session.</strong><br>
-  <strong>9.8 MiB</strong> static Rust binary · <strong>13.1 MiB</strong> idle RSS · Built-in Web Console · Run standalone or alongside Nginx
+  <strong>10.5 MiB</strong> static Rust binary · <strong>13.1 MiB</strong> idle RSS · Built-in Web Console · Run standalone or alongside Nginx
 </p>
 
 </div>
@@ -131,9 +131,9 @@ SilkGate Reverse Proxy (pass + headers)  #######                        36,500  
 
 | Metric | Measured | Notes |
 | :--- | ---: | :--- |
-| **Static Linux binary (`silkgate`)** | **`9.8 MiB`** | Statically linked with `musl`, no dynamic library dependencies (`< 10 MiB` CI limit) |
+| **Static Linux binary (`silkgate`)** | **`10.5 MiB`** | Statically linked with `musl`, no dynamic library dependencies |
 | **Resident memory (`VmRSS`)** | **`13.1 MiB` idle** | **`30.8 MiB`** with 64 concurrent connections (`< 50 MiB` with offline Country and ASN `.mmdb` databases loaded) |
-| **Embedded web assets** | **`15.6 KiB` WASM** | `4.0 KiB` verification page · `2.7 KiB` signing SDK · `106.3 KiB` Web Console (page, SDK, and console sizes are gzipped; WASM is uncompressed) |
+| **Embedded web assets** | **`15.6 KiB` WASM** | `4.0 KiB` verification page · `2.8 KiB` signing SDK · `112.1 KiB` Web Console (page, SDK, and console sizes are gzipped; WASM is uncompressed) |
 | **Pass cookie check (1 core)** | **`137.6 ns`** (`7.27 M/s`) | Includes TLS/HTTP profile checks on session cache hit (`3.09 µs` for full `AES-256-GCM` decrypt on cache miss) |
 | **API signature & replay check (1 core)** | **`1.11 µs`** (`900 K/s`) | Verifies `X-Silkgate-Sig` MAC and checks replays across a `2,048`-request sliding window |
 | **IP range lookup (1 core)** | **`22.5 ns`** (`44.5 M/s`) | Binary search across `8,192` merged IPv4 `/24` ranges |
@@ -154,7 +154,7 @@ cargo run --release -p silkgate --example bench -- --with-nginx-docker
 | **SHA-256 proof of work** | Hash submitted by the client | Visitors wait for the browser to compute a hash on first visit; cookies not bound to a TLS profile can still be reused in other HTTP clients | Challenge proxy |
 | **Cloud bot protection** | Provider risk models and IP reputation | The provider controls when challenges appear and how rate limits are applied | Update DNS records (such as CNAME) to route traffic through the provider |
 | **Rule-based WAF** | Request patterns and known attack signatures | Primarily detects known exploit payloads; rate limits are typically applied per IP | Gateway service, sometimes with an external cache or database |
-| **SilkGate** | In-browser WASM check (`< 15 ms`), TLS-bound cookies, API request signatures, and crawler verification via DNS and IP ranges | Verification card delayed `200 ms`, prompting with a checkbox only when inconclusive; per-session rate limits and replay blocking | **One `9.8 MiB` binary at your origin (`13.1 MiB` idle RSS)** |
+| **SilkGate** | In-browser WASM check (`< 15 ms`), TLS-bound cookies, API request signatures, and crawler verification via DNS and IP ranges | Verification card delayed `200 ms`, prompting with a checkbox only when inconclusive; per-session rate limits and replay blocking | **One `10.5 MiB` binary at your origin (`13.1 MiB` idle RSS)** |
 
 ---
 

@@ -278,7 +278,7 @@ test("short card copy, three magnitude charts and seven rows of compact verdicts
         assert.ok(locale === "en" ? label.split(/\s+/).length <= 8 : label.length <= 16, label);
       }
     }
-    for (const metric of ["< 15 ms", "200 ms", "429", "403", "2,048", "FCrDNS", "~100 ns", "< 10 MiB", "< 20 MiB", "< 50 MiB"]) {
+    for (const metric of ["< 15 ms", "200 ms", "429", "403", "2,048", "FCrDNS", "~100 ns", "~10 MiB", "< 20 MiB", "< 50 MiB"]) {
       assert.ok(JSON.stringify(home.comparison).includes(metric), metric);
     }
   }
@@ -337,7 +337,7 @@ test("pages own their respective visualizations in both languages", async () => 
 
 test("release sizes and stage timings agree across both locales", () => {
   for (const { stats, assets } of Object.values(LANDING_COPY)) {
-    assert.deepEqual(stats.map(({ num }) => num), ["< 15 ms", "~100 ns", "< 10 MiB", "< 20 MiB"]);
+    assert.deepEqual(stats.map(({ num }) => num), ["< 15 ms", "~100 ns", "~10 MiB", "< 20 MiB"]);
     assert.match(stats[3].note, /< 50 MiB/);
     assert.deepEqual(assets.map(({ size }) => size), ["< 16 KiB", "< 4 KiB", "< 2 KiB", "< 120 KiB"]);
   }

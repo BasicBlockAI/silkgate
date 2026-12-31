@@ -1913,7 +1913,7 @@ dependencies = [
 
 [[package]]
 name = "silkgate"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aes-gcm",
  "arc-swap",
@@ -1958,11 +1958,11 @@ dependencies = [
 
 [[package]]
 name = "silkgate-proto"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "silkgate-wasm"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "silkgate-proto",
 ]
@@ -2696,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "yasna"

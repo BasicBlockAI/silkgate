@@ -2,6 +2,36 @@
 
 All notable user-observable changes to SilkGate are documented in this file.
 
+## v0.2.2 (2026-12-31)
+
+### Added
+
+- **Built-In Automatic Let's Encrypt HTTPS (`[tls].acme_enabled`, RFC 8555 & RFC 8737)**:
+  - Issue and renew 90-day ECDSA P-256 certificates automatically in standalone `:443` mode (`acme_enabled`, `acme_domains`, `acme_email`, `acme_directory_url`, `acme_storage_dir`, `http_redirect_bind`) without Certbot or external renewal hooks, persisting `0600` bundles across restarts and renewing 30 days before expiry with zero-downtime `SniCertResolver` hot-swap.
+  - Support dual-channel `:443` `TLS-ALPN-01` (`acme-tls/1`) and `:80` `HTTP-01` + open-redirect-safe `308` HTTP-to-HTTPS redirects (`421 Misdirected Request` on unconfigured hosts), automatically falling back to `:443` `TLS-ALPN-01` when external TCP `:80` is blocked by a cloud firewall and auto-including exact public `[[sites]]` domains without custom PEM certificates.
+  - Expose live per-domain ACME certificate status, expiry countdowns, and one-click **Retry now** (`POST /api/tls/acme/retry`) in the Web Console.
+- **CDN Trusted-Proxy Presets (`[server].trust_cloudflare_ips`) & Zero-Loss `install.sh` Upgrades**:
+  - Add `server.trust_cloudflare_ips = true` (`SILKGATE_TRUST_CLOUDFLARE_IPS`) with an embedded snapshot of official Cloudflare IPv4/IPv6 origin-pull CIDRs (plus live `ETag / 304` sync when `bots.auto_sync_official_feeds = true`), alongside Web Console visual controls for `trusted_proxies`, `real_ip_header`, one-click `Cloudflare` / `Alibaba Cloud CDN` / `Tencent EdgeOne` / `Local Nginx` presets, and detected-proxy quick trust.
+  - Upgrade `install.sh` for atomic in-place binary replacement, `/usr/local/bin/silkgate.prev` backup, and pre-restart `silkgate check` validation (automatically rolling back without restarting a running service if validation fails) while preserving `silkgate.toml`, `admin.cred`, `master.key`, `telemetry.json`, `.mmdb` databases, and `acme/` certificates.
+- **ISO 3166-1 Country & Regional Step-Up Policies (`[geoip]`)**:
+  - Support primary audience region policies (`target_countries`, `non_target_action = "none" | "escalate" | "deny"`) and per-country overrides (`escalate_countries`, `deny_countries`) with searchable bilingual ISO country pickers, regional presets, Overview **Countries** telemetry, and one-click Live Inspector country actions (`POST /api/geoip/country-rule`).
+  - Preserve verified crawler rules under `non_target_action = "escalate"` and retain existing `session_id` rate-limit quotas when stepping a silent pass up to checkbox confirmation.
+- **Cross-Subdomain `sdk.js` Request Signing & Opt-In HTML `<head>` Auto-Injection**:
+  - Extend `/__silkgate/sdk.js` and `X-Silkgate-Sig` verification across sibling subdomains (`www.example.com` calling `api.example.com`) via stateless AEAD signing tickets (`POST /__silkgate/sdk-init`, `GET /__silkgate/sdk-boot`) and automatic sibling CORS `Access-Control-Allow-Headers: X-Silkgate-Sig` adaptation when `cookie_domain` or `security.api_sig_domains` covers both hosts (including third-party static frontends via `data-domains`).
+  - Add opt-in streaming HTML `<head>` auto-injection (`security.auto_inject_sdk = true`, `SILKGATE_AUTO_INJECT_SDK`) across reverse-proxy mode (including `gzip`-compressed upstream HTML) and drop-in `silkgate-nginx` (`sub_filter`), safely skipping non-HTML responses, `SSE`, existing `sdk.js` tags, HTML5 `<script>`/`<style>` raw-text blocks, and strict nonceless `CSP` pages.
+
+### Changed
+
+- **Progressive-Disclosure Web Console UX Polish**: Compact global diagnostic banners into single-line expandable bars, reveal ACME, disk-logging, per-country override, and manual `<script>` subsections progressively based on active mode, add at-a-glance status pills and active section navigation indicators in Policy Studio, and update static binary size budget ceiling to `15 MiB` (`10.5 MiB` stripped `musl` binary).
+
+### Fixed
+
+- **Observation-Mode Audit Badge Semantics**: Render dry-run `observe_*` records in Disk Audit Logs with the informational observation badge tone rather than enforced error red, while keeping genuine upstream `5xx` statuses red.
+
+### Security & Compatibility Notes
+
+- **100% Backward-Compatible Configuration & Pass Cookies**: Existing `v0.1.0`–`v0.2.1` `silkgate.toml` configurations, `master.key` visitor passes, and `telemetry.json` snapshots upgrade in place without migration.
+
 ## v0.2.1 (2026-12-31)
 
 ### Added

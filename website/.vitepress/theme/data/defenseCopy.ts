@@ -42,7 +42,7 @@ export const COMPARISON: Record<SiteLocale, Comparison> = {
       ["Search and AI crawlers", ["warn", "Crawlers may need exemptions"], ["err", "User-Agent alone can be forged"], ["warn", "Depends on provider rules"], ["ok", "FCrDNS or IP ranges"]],
       ["Browser checks", ["warn", "Fixed puzzle format"], ["warn", "Rules inspect request headers"], ["warn", "Provider supplies the challenge"], ["ok", "Probe opcodes change hourly"]],
       ["Request processing", ["ok", "Quick proof check"], ["warn", "Evaluate matching rules"], ["warn", "Extra network hop"], ["ok", "Local cookie checks, SSE streaming"]],
-      ["Deployment", ["warn", "Local proxy"], ["err", "Several services to maintain"], ["warn", "Traffic passes through the provider"], ["ok", "Binary < 10 MiB, local TLS keys"]],
+      ["Deployment", ["warn", "Local proxy"], ["err", "Several services to maintain"], ["warn", "Traffic passes through the provider"], ["ok", "Single ~10 MiB binary, local TLS"]],
     ],
   },
   "zh-CN": {
@@ -73,7 +73,7 @@ export const COMPARISON: Record<SiteLocale, Comparison> = {
       ["搜索引擎和 AI 爬虫", ["warn", "可能要为爬虫配置免验"], ["err", "仅看爬虫名称容易误判"], ["warn", "取决于服务商的规则"], ["ok", "FCrDNS 或 IP 网段"]],
       ["浏览器检测", ["warn", "计算题格式固定"], ["warn", "按规则检查请求头"], ["warn", "由服务商提供验证方式"], ["ok", "探针指令编码每小时更新"]],
       ["请求处理", ["ok", "验证计算结果较快"], ["warn", "逐条匹配规则"], ["warn", "多一次网络转发"], ["ok", "本地验证，支持 SSE 流式转发"]],
-      ["部署方式", ["warn", "本地代理"], ["err", "需维护多个服务"], ["warn", "流量经过服务商"], ["ok", "单文件 < 10 MiB"]],
+      ["部署方式", ["warn", "本地代理"], ["err", "需维护多个服务"], ["warn", "流量经过服务商"], ["ok", "单文件 ~10 MiB"]],
     ],
   },
 };
