@@ -74,8 +74,8 @@ pub fn build_csp_compatible_sdk_script_tag(csp_headers: &[&str]) -> Option<Strin
 }
 
 /// Scans `buf` (`<= 16 KiB` prefix of a `200 OK` `text/html` document) to find the safe `<head>`
-/// insertion offset right before the first `<script` tag in `<head>` (or right before `</head>`),
-/// preserving leading `<meta charset>` / `<base>` bytes and skipping if `/__silkgate/sdk.js` is already present.
+/// insertion offset right before the first `<script` or `<base` tag in `<head>` (or right before `</head>`),
+/// preserving leading `<meta charset>` bytes while never placing a root-relative SDK URL after a `<base>` tag.
 #[must_use]
 pub fn scan_html_head_for_sdk_injection(buf: &[u8], eof: bool) -> HtmlSdkScanDecision {
     let can_wait_for_more = !eof && buf.len() < MAX_HTML_INJECT_SCAN_BYTES;
@@ -137,6 +137,7 @@ pub fn scan_html_head_for_sdk_injection(buf: &[u8], eof: bool) -> HtmlSdkScanDec
         };
 
         if tag_name.eq_ignore_ascii_case(b"script")
+            || tag_name.eq_ignore_ascii_case(b"base")
             || tag_name.eq_ignore_ascii_case(b"/head")
             || tag_name.eq_ignore_ascii_case(b"body")
         {
@@ -159,9 +160,7 @@ pub fn scan_html_head_for_sdk_injection(buf: &[u8], eof: bool) -> HtmlSdkScanDec
             continue;
         }
 
-        if still_in_leading_meta
-            && (tag_name.eq_ignore_ascii_case(b"meta") || tag_name.eq_ignore_ascii_case(b"base"))
-        {
+        if still_in_leading_meta && tag_name.eq_ignore_ascii_case(b"meta") {
             safe_after_leading_meta = tag_close_gt + 1;
         } else {
             still_in_leading_meta = false;
@@ -277,8 +276,11 @@ fn find_head_open_end(buf: &[u8]) -> Option<(usize, bool)> {
         if tag_name.eq_ignore_ascii_case(b"head") {
             return Some((tag_close_gt + 1, false));
         }
-        if tag_name.eq_ignore_ascii_case(b"body") || tag_name.eq_ignore_ascii_case(b"/html") {
-            // Document entered `<body>` without an explicit `<head>` element.
+        if tag_name.eq_ignore_ascii_case(b"base")
+            || tag_name.eq_ignore_ascii_case(b"body")
+            || tag_name.eq_ignore_ascii_case(b"/html")
+        {
+            // Document placed `<base>` before `<head>` or entered `<body>` without `<head>`; skip injection.
             return None;
         }
         cursor = tag_close_gt + 1;

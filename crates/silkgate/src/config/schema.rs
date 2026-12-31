@@ -444,8 +444,7 @@ impl SilkGateConfig {
             .level
     }
 
-    /// Returns `true` if `peer_ip` is loopback, falls within `server.trusted_proxies`, or matches
-    /// official Cloudflare edge CIDRs when `server.trust_cloudflare_ips` is enabled.
+    /// Returns `true` if `peer_ip` is loopback or falls within `server.trusted_proxies`.
     #[must_use]
     pub fn is_trusted_proxy_ip(&self, peer_ip: IpAddr) -> bool {
         if peer_ip.is_loopback() {
@@ -454,22 +453,25 @@ impl SilkGateConfig {
         self.is_external_trusted_proxy_ip(peer_ip)
     }
 
-    /// Returns `true` if `peer_ip` is a non-loopback address explicitly listed in `server.trusted_proxies`
-    /// or matched by `server.trust_cloudflare_ips`.
+    /// Returns `true` if `peer_ip` is a non-loopback address explicitly listed in `server.trusted_proxies`.
     #[must_use]
     pub fn is_external_trusted_proxy_ip(&self, peer_ip: IpAddr) -> bool {
         if peer_ip.is_loopback() {
             return false;
         }
-        if self.server.trust_cloudflare_ips
-            && crate::core::cdn_cidrs::cloudflare_builtin_ip_set().contains(peer_ip)
-        {
-            return true;
-        }
         self.server
             .trusted_proxies
             .iter()
             .any(|network| network.contains(&peer_ip))
+    }
+
+    /// Returns `true` if `server.trust_cloudflare_ips` is enabled and `peer_ip` matches the embedded
+    /// official Cloudflare IPv4/IPv6 origin-pull CIDR snapshot.
+    #[must_use]
+    pub fn is_cloudflare_proxy_ip(&self, peer_ip: IpAddr) -> bool {
+        !peer_ip.is_loopback()
+            && self.server.trust_cloudflare_ips
+            && crate::core::cdn_cidrs::cloudflare_builtin_ip_set().contains(peer_ip)
     }
 
     /// Public proxy bind address shorthand.

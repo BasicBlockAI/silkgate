@@ -551,7 +551,9 @@ mod tests {
         cfg.server.trust_cloudflare_ips = true;
         cfg.server.real_ip_header = Some(String::from("CF-Connecting-IP"));
 
-        // 1. Direct Cloudflare IPv6 edge (`2606:4700::1234`) -> SilkGate resolves `CF-Connecting-IP`:
+        // 1. Direct Cloudflare IPv6 edge (`2606:4700::1234`) -> SilkGate resolves `CF-Connecting-IP` & `X-Forwarded-Proto`
+        //    while keeping `via_trusted_proxy = false` and `HttpTraitsOnly` so visitor-supplied `X-Forwarded-Host`,
+        //    `Forwarded: host=...`, and `X-Silkgate-TLS-*` passed through by Cloudflare are ignored:
         let mut cf_direct_hdrs = HeaderMap::new();
         cf_direct_hdrs.insert(
             "cf-connecting-ip",
@@ -562,6 +564,28 @@ mod tests {
             HeaderValue::from_static("66.249.66.1, 198.51.100.77"),
         );
         cf_direct_hdrs.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        cf_direct_hdrs.insert("host", HeaderValue::from_static("www.example.com"));
+        cf_direct_hdrs.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("admin.internal"),
+        );
+        cf_direct_hdrs.insert(
+            "forwarded",
+            HeaderValue::from_static("for=66.249.66.1;host=admin.internal;proto=http"),
+        );
+        cf_direct_hdrs.insert(
+            "x-silkgate-tls-ciphers",
+            HeaderValue::from_static("TLS_AES_128_GCM_SHA256"),
+        );
+        cf_direct_hdrs.insert("x-silkgate-tls-curves", HeaderValue::from_static("X25519"));
+        cf_direct_hdrs.insert(
+            "user-agent",
+            HeaderValue::from_static("Mozilla/5.0 Chrome/135.0"),
+        );
+        cf_direct_hdrs.insert(
+            "accept-encoding",
+            HeaderValue::from_static("gzip, deflate, br, zstd"),
+        );
         let cf_v6_peer = PeerTransport::Tcp {
             peer_addr: SocketAddr::new(
                 IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0, 0, 0, 0, 0, 0x1234)),
@@ -574,8 +598,34 @@ mod tests {
             direct_resolved.client_ip,
             IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77))
         );
-        assert!(direct_resolved.via_trusted_proxy);
+        assert!(!direct_resolved.via_trusted_proxy);
         assert!(direct_resolved.is_https);
+        assert_eq!(
+            direct_resolved.tls_source,
+            TlsFingerprintSource::HttpTraitsOnly
+        );
+        let uri: Uri = "/".parse().unwrap_or_default();
+        assert_eq!(
+            resolve_effective_request_host(
+                &cf_direct_hdrs,
+                &uri,
+                direct_resolved.via_trusted_proxy,
+                &cfg
+            ),
+            Some("www.example.com"),
+            "Cloudflare edge peer absent from trusted_proxies must not override Host via X-Forwarded-Host or Forwarded"
+        );
+        let tier3_only_fp = extract_protocol_fingerprint(None, false, &cf_direct_hdrs, None);
+        let resolved_cf_fp = extract_protocol_fingerprint(
+            None,
+            direct_resolved.via_trusted_proxy,
+            &cf_direct_hdrs,
+            None,
+        );
+        assert_eq!(
+            resolved_cf_fp.proto_hash, tier3_only_fp.proto_hash,
+            "Cloudflare edge peer must ignore visitor-supplied X-Silkgate-TLS-* headers"
+        );
 
         // 2. 3-tier `Cloudflare (104.16.12.5) -> Local Nginx (127.0.0.1) -> SilkGate`:
         let mut cf_nginx_hdrs = HeaderMap::new();
@@ -593,6 +643,11 @@ mod tests {
         assert_eq!(
             chained_resolved.client_ip,
             IpAddr::V4(Ipv4Addr::new(203, 0, 113, 55))
+        );
+        assert_eq!(
+            chained_resolved.tls_source,
+            TlsFingerprintSource::HttpTraitsOnly,
+            "3-tier Cloudflare -> Local Nginx -> SilkGate must also force Tier-3 HttpTraitsOnly"
         );
 
         // 3. Red Team: Non-Cloudflare external peer (`198.51.100.99`) spoofing `CF-Connecting-IP`
@@ -616,8 +671,10 @@ mod tests {
             nginx_spoof.client_ip,
             IpAddr::V4(Ipv4Addr::new(198, 51, 100, 99))
         );
+    }
 
-        // 4. `AdminConfigPatch` updates `trust_cloudflare_ips`, `real_ip_header`, and bare IP `trusted_proxies`:
+    #[test]
+    fn admin_patch_updates_cloudflare_toggle_and_keeps_cloudflare_distinct_from_trusted_proxies() {
         let Ok(store) = crate::config::ConfigStore::in_memory(SilkGateConfig::default_local())
         else {
             return;
@@ -643,5 +700,8 @@ mod tests {
             Some("Ali-CDN-Real-IP")
         );
         assert!(updated.is_trusted_proxy_ip(IpAddr::V4(Ipv4Addr::new(172, 17, 0, 1))));
+        let cf_ip = IpAddr::V4(Ipv4Addr::new(104, 16, 12, 5));
+        assert!(updated.is_cloudflare_proxy_ip(cf_ip));
+        assert!(!updated.is_trusted_proxy_ip(cf_ip));
     }
 }

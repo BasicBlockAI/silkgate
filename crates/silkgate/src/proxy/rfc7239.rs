@@ -7,29 +7,48 @@ use http::HeaderMap;
 use super::bot_feeds::BotFeedManager;
 use crate::config::SilkGateConfig;
 
-/// Evaluates whether `ip` is trusted according to `config` and optional synced Cloudflare CIDR feeds.
+/// Evaluates whether `ip` is explicitly trusted in `server.trusted_proxies` (or loopback).
 #[inline]
 pub(crate) fn is_trusted_proxy_with_feeds(
     ip: IpAddr,
     config: &SilkGateConfig,
-    bot_feeds: Option<&BotFeedManager>,
+    _bot_feeds: Option<&BotFeedManager>,
 ) -> bool {
     config.is_trusted_proxy_ip(ip)
-        || (config.server.trust_cloudflare_ips
-            && bot_feeds.is_some_and(|feeds| feeds.matches_cloudflare_proxy(ip)))
 }
 
-/// Evaluates whether `ip` is an external (non-loopback) trusted proxy hop.
+/// Evaluates whether `ip` is an external (non-loopback) proxy explicitly listed in `server.trusted_proxies`.
 #[inline]
 pub(crate) fn is_external_trusted_proxy_with_feeds(
     ip: IpAddr,
     config: &SilkGateConfig,
-    bot_feeds: Option<&BotFeedManager>,
+    _bot_feeds: Option<&BotFeedManager>,
 ) -> bool {
     config.is_external_trusted_proxy_ip(ip)
-        || (!ip.is_loopback()
-            && config.server.trust_cloudflare_ips
-            && bot_feeds.is_some_and(|feeds| feeds.matches_cloudflare_proxy(ip)))
+}
+
+/// Evaluates whether `ip` belongs to official Cloudflare origin-pull CIDRs (embedded or live-synced)
+/// while `server.trust_cloudflare_ips` is enabled.
+#[inline]
+pub(crate) fn is_cloudflare_proxy_with_feeds(
+    ip: IpAddr,
+    config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
+) -> bool {
+    !ip.is_loopback()
+        && config.server.trust_cloudflare_ips
+        && (config.is_cloudflare_proxy_ip(ip)
+            || bot_feeds.is_some_and(|feeds| feeds.matches_cloudflare_proxy(ip)))
+}
+
+/// Evaluates whether `ip` is either an explicit `server.trusted_proxies` hop or an active Cloudflare edge hop.
+#[inline]
+pub(crate) fn is_trusted_or_cloudflare_with_feeds(
+    ip: IpAddr,
+    config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
+) -> bool {
+    config.is_trusted_proxy_ip(ip) || is_cloudflare_proxy_with_feeds(ip, config, bot_feeds)
 }
 
 /// Authoritative outer-edge metadata extracted right-to-left from `RFC 7239` `Forwarded` header(s).

@@ -80,7 +80,12 @@ const UNTRUSTED_SPOOFABLE_ROUTING_HEADERS: &[&str] = &[
     "cf-connecting-ip",
     "true-client-ip",
     "ali-cdn-real-ip",
+    "eo-connecting-ip",
     "x-client-ip",
+    "x-silkgate-tls-ciphers",
+    "x-silkgate-tls-curves",
+    "x-silkgate-http-proto",
+    "x-silkgate-tls-peer",
 ];
 
 /// Detects RFC 9112 (§6.1–§6.3) HTTP request-smuggling framing anomalies that an intermediary MUST reject (`400`).

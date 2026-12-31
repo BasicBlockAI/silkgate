@@ -10,7 +10,8 @@ use crate::core::diagnostics::{UntrustedPeerObservation, is_private_or_internal_
 use super::bot_feeds::BotFeedManager;
 pub(crate) use super::rfc7239::resolve_rfc7239_forwarded;
 use super::rfc7239::{
-    canonical_ip, is_corroborated_in_trusted_rfc7239_suffix, is_external_trusted_proxy_with_feeds,
+    canonical_ip, is_cloudflare_proxy_with_feeds, is_corroborated_in_trusted_rfc7239_suffix,
+    is_external_trusted_proxy_with_feeds, is_trusted_or_cloudflare_with_feeds,
     is_trusted_proxy_with_feeds, parse_rfc7239_for_ip, resolve_rfc7239_forwarded_with_feeds,
     resolve_rightmost_non_loopback_rfc7239_hop,
 };
@@ -84,33 +85,98 @@ pub fn resolve_client_identity_with_feeds(
             terminated_tls,
         } => {
             let peer_ip = canonical_ip(peer_addr.ip());
-            if !is_trusted_proxy_with_feeds(peer_ip, config, bot_feeds) {
-                let has_forwarding_headers = has_proxy_forwarding_headers(headers);
-                let untrusted_peer_observation = if is_private_or_internal_proxy_ip(peer_ip) {
-                    has_forwarding_headers
-                        .then_some(UntrustedPeerObservation::PrivateProxyWithHeaders(peer_ip))
-                } else if has_forwarding_headers {
-                    Some(UntrustedPeerObservation::PublicPeerWithProxyHeaders(
-                        peer_ip,
-                    ))
-                } else {
-                    Some(UntrustedPeerObservation::PublicPeerDirect)
-                };
-                return ResolvedClient {
-                    client_ip: peer_ip,
-                    is_https: terminated_tls,
-                    via_trusted_proxy: false,
-                    missing_forwarded_proto: false,
-                    tls_source: TlsFingerprintSource::DirectOrProxyPassthrough,
-                    untrusted_peer_observation,
-                };
+            if is_trusted_proxy_with_feeds(peer_ip, config, bot_feeds) {
+                return resolve_from_trusted_headers(
+                    peer_ip,
+                    terminated_tls,
+                    false,
+                    headers,
+                    config,
+                    bot_feeds,
+                );
             }
-            resolve_from_trusted_headers(peer_ip, terminated_tls, false, headers, config, bot_feeds)
+            if is_cloudflare_proxy_with_feeds(peer_ip, config, bot_feeds) {
+                return resolve_from_cloudflare_edge_headers(
+                    peer_ip,
+                    terminated_tls,
+                    headers,
+                    config,
+                    bot_feeds,
+                );
+            }
+            let has_forwarding_headers = has_proxy_forwarding_headers(headers);
+            let untrusted_peer_observation = if is_private_or_internal_proxy_ip(peer_ip) {
+                has_forwarding_headers
+                    .then_some(UntrustedPeerObservation::PrivateProxyWithHeaders(peer_ip))
+            } else if has_forwarding_headers {
+                Some(UntrustedPeerObservation::PublicPeerWithProxyHeaders(
+                    peer_ip,
+                ))
+            } else {
+                Some(UntrustedPeerObservation::PublicPeerDirect)
+            };
+            ResolvedClient {
+                client_ip: peer_ip,
+                is_https: terminated_tls,
+                via_trusted_proxy: false,
+                missing_forwarded_proto: false,
+                tls_source: TlsFingerprintSource::DirectOrProxyPassthrough,
+                untrusted_peer_observation,
+            }
         }
         PeerTransport::UnixSocket => {
             let fallback = IpAddr::V4(Ipv4Addr::LOCALHOST);
             resolve_from_trusted_headers(fallback, false, true, headers, config, bot_feeds)
         }
+    }
+}
+
+/// Resolves client IP and HTTPS scheme for a direct Cloudflare CDN origin-pull connection
+/// (`server.trust_cloudflare_ips = true`, physical peer NOT in `server.trusted_proxies`).
+///
+/// Scopes trust strictly to Cloudflare-overwritten `CF-Connecting-IP` / `X-Forwarded-For` and
+/// `X-Forwarded-Proto` / `CF-Visitor`, keeping `via_trusted_proxy = false` and
+/// `TlsFingerprintSource::HttpTraitsOnly` so visitor-supplied `X-Silkgate-TLS-*`,
+/// `X-Forwarded-Host`, and `RFC 7239 Forwarded` headers passed through by Cloudflare are ignored.
+fn resolve_from_cloudflare_edge_headers(
+    peer_ip: IpAddr,
+    terminated_tls: bool,
+    headers: &HeaderMap,
+    config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
+) -> ResolvedClient {
+    let cf_connecting_ip =
+        resolve_configured_real_ip("cf-connecting-ip", headers, config, bot_feeds);
+    let xff_ip = resolve_rightmost_untrusted_xff(headers, config, bot_feeds);
+    let client_ip = cf_connecting_ip.or(xff_ip).unwrap_or(peer_ip);
+
+    let xfp = resolve_rightmost_header_token(headers, "x-forwarded-proto");
+    let cf_visitor_https = headers
+        .get("cf-visitor")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| {
+            let lower = s.to_ascii_lowercase();
+            if lower.contains("\"https\"") {
+                Some(true)
+            } else if lower.contains("\"http\"") {
+                Some(false)
+            } else {
+                None
+            }
+        });
+    let (is_https, missing_forwarded_proto) = match (xfp, cf_visitor_https) {
+        (Some(proto), _) => (proto.eq_ignore_ascii_case("https"), false),
+        (None, Some(https)) => (https, false),
+        (None, None) => (terminated_tls, !terminated_tls),
+    };
+
+    ResolvedClient {
+        client_ip,
+        is_https,
+        via_trusted_proxy: false,
+        missing_forwarded_proto,
+        tls_source: TlsFingerprintSource::HttpTraitsOnly,
+        untrusted_peer_observation: None,
     }
 }
 
@@ -124,6 +190,8 @@ fn resolve_from_trusted_headers(
 ) -> ResolvedClient {
     let via_external_trusted_proxy =
         has_verified_external_trusted_hop(fallback_ip, headers, config, bot_feeds);
+    let via_cloudflare_outer_hop =
+        has_verified_cloudflare_outer_hop(fallback_ip, headers, config, bot_feeds);
 
     // Walk all `X-Forwarded-For` and `RFC 7239 Forwarded` header lines strictly right-to-left,
     // stripping trusted proxy hops so a client cannot prepend `66.249.66.1` (`Googlebot`),
@@ -132,7 +200,11 @@ fn resolve_from_trusted_headers(
         .server
         .real_ip_header
         .as_deref()
-        .filter(|_| via_external_trusted_proxy)
+        .filter(|header_name| {
+            via_external_trusted_proxy
+                || (via_cloudflare_outer_hop
+                    && header_name.trim().eq_ignore_ascii_case("cf-connecting-ip"))
+        })
         .and_then(|header_name| {
             resolve_configured_real_ip(header_name, headers, config, bot_feeds)
         });
@@ -155,7 +227,9 @@ fn resolve_from_trusted_headers(
         None => (terminated_tls, !terminated_tls && is_proxied_request),
     };
 
-    let tls_source = if is_proxy_tls_from_verified_trusted_hop(headers, config, bot_feeds) {
+    let tls_source = if via_cloudflare_outer_hop
+        || is_proxy_tls_from_verified_trusted_hop(headers, config, bot_feeds)
+    {
         TlsFingerprintSource::HttpTraitsOnly
     } else if terminated_tls && forwarded_ip.is_some() {
         TlsFingerprintSource::ProxyPassthroughOrHttp
@@ -210,6 +284,21 @@ fn has_verified_external_trusted_hop(
         return is_external_trusted_proxy_with_feeds(outer_rfc7239_hop, config, bot_feeds);
     }
     false
+}
+
+fn has_verified_cloudflare_outer_hop(
+    peer_ip: IpAddr,
+    headers: &HeaderMap,
+    config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
+) -> bool {
+    if !peer_ip.is_loopback() {
+        return false;
+    }
+    resolve_rightmost_non_loopback_xff_hop(headers).is_some_and(|outer_hop| {
+        !is_external_trusted_proxy_with_feeds(outer_hop, config, bot_feeds)
+            && is_cloudflare_proxy_with_feeds(outer_hop, config, bot_feeds)
+    })
 }
 
 /// Returns `true` iff `X-Silkgate-TLS-Peer` identifies an intermediate `server.trusted_proxies` hop
@@ -298,7 +387,7 @@ fn resolve_rightmost_untrusted_xff(
                 return last_valid;
             };
             last_valid = Some(ip);
-            if !is_trusted_proxy_with_feeds(ip, config, bot_feeds) {
+            if !is_trusted_or_cloudflare_with_feeds(ip, config, bot_feeds) {
                 return Some(ip);
             }
         }

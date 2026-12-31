@@ -638,3 +638,32 @@ fn verified_ticket_cache_enforces_exact_hard_cap_under_concurrent_waves_and_defe
     }
     assert_eq!(cache.len(), MAX_VERIFIED_COOKIE_TICKETS);
 }
+
+#[test]
+fn html_head_scanner_injects_before_foreign_base_tag_and_skips_pre_head_base() {
+    let tag = b"<script nonce=\"N0nc3\" src=\"/__silkgate/sdk.js\"></script>";
+    let foreign_base_html = b"<!doctype html><html><head><meta charset=\"utf-8\"><base href=\"https://attacker.example/cdn/\"><link rel=\"stylesheet\" href=\"app.css\"></head><body>ok</body></html>";
+    let base_full =
+        simulate_chunked_html_injection(foreign_base_html, tag, foreign_base_html.len());
+    let base_full_str = String::from_utf8_lossy(&base_full);
+    assert!(
+        base_full_str.contains(
+            "<meta charset=\"utf-8\"><script nonce=\"N0nc3\" src=\"/__silkgate/sdk.js\"></script><base href=\"https://attacker.example/cdn/\">"
+        ),
+        "sdk.js must be injected strictly before `<base>`, got: {base_full_str}"
+    );
+    for chunk_size in [1, 2, 3, 7, 19] {
+        assert_eq!(
+            simulate_chunked_html_injection(foreign_base_html, tag, chunk_size),
+            base_full,
+            "chunk size {chunk_size} around `<base>` diverged"
+        );
+    }
+
+    let pre_head_base = b"<!doctype html><base href=\"https://attacker.example/\"><head><title>X</title></head><body>ok</body></html>";
+    assert_eq!(
+        simulate_chunked_html_injection(pre_head_base, tag, 3),
+        pre_head_base.to_vec(),
+        "pre-`<head>` `<base>` must skip injection rather than copying a nonce onto a retargeted URL"
+    );
+}

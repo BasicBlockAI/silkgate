@@ -146,11 +146,16 @@ map $http_host $__sg_authority {{
     default $http_host;
 }}
 
+map $__sg_authority $__sg_safe_sdk_origin {{
+    \"~*^[a-z0-9.-]+(?::[0-9]+)?$\" \"$__sg_forwarded_proto://$__sg_authority\";
+    default                       \"\";
+}}
+
 map $upstream_http_content_security_policy $__sg_csp_sdk_tag {{
-    \"~*script-src(?:-elem)?[^;,]*'nonce-([A-Za-z0-9+/=_-]+)'\" \"<script nonce=\\\"$1\\\" src=\\\"/__silkgate/sdk.js\\\"></script></head>\";
+    \"~*script-src(?:-elem)?[^;,]*'nonce-([A-Za-z0-9+/=_-]+)'\" \"<script nonce=\\\"$1\\\" src=\\\"$__sg_safe_sdk_origin/__silkgate/sdk.js\\\"></script></head>\";
     \"~*script-src(?:-elem)?[^;,]*'sha(?:256|384|512)-\"        \"</head>\";
     \"~*(?:script-src(?:-elem)?|default-src)[ \\t]+'none'\"     \"</head>\";
-    default                                                   \"<script src=\\\"/__silkgate/sdk.js\\\"></script></head>\";
+    default                                                   \"<script src=\\\"$__sg_safe_sdk_origin/__silkgate/sdk.js\\\"></script></head>\";
 }}
 
 map $__sg_inject_sdk $__sg_final_head_tag {{

@@ -294,7 +294,7 @@ fn build_topology_diagnostics(
 
     let active_cdn_ip = raw
         .untrusted_cdn_sample_ip
-        .filter(|&ip| !config.is_trusted_proxy_ip(ip));
+        .filter(|&ip| !config.is_trusted_proxy_ip(ip) && !config.is_cloudflare_proxy_ip(ip));
     let active_cdn_suspected = raw.untrusted_cdn_suspected && active_cdn_ip.is_some();
     let active_cdn_hits = if active_cdn_suspected {
         raw.untrusted_public_proxy_header_hits

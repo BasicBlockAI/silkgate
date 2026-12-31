@@ -58,6 +58,17 @@ fn spawn_frontend_origin(listener: TcpListener, mut shutdown_rx: watch::Receiver
                                         b"<!doctype html><html><head><meta charset=\"utf-8\"><script nonce=\"N0nc3T0k3n==\" src=\"/app.js\"></script></head><body>csp</body></html>",
                                     )))
                                     .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()))),
+                                "/csp-foreign-base" => Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                                    .header(
+                                        header::CONTENT_SECURITY_POLICY,
+                                        "default-src 'self'; script-src 'nonce-B4s3N0nc3==' 'strict-dynamic'",
+                                    )
+                                    .body(Full::new(Bytes::from_static(
+                                        b"<!doctype html><html><head><meta charset=\"utf-8\"><base href=\"https://attacker.example/sub/\"><script nonce=\"B4s3N0nc3==\" src=\"app.js\"></script></head><body>base</body></html>",
+                                    )))
+                                    .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()))),
                                 "/csp-hash-only" => Response::builder()
                                     .status(StatusCode::OK)
                                     .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
@@ -501,6 +512,36 @@ async fn streaming_html_head_sdk_auto_injection_honors_csp_deduplication_compres
     assert!(!big_no_head_body.contains("/__silkgate/sdk.js"));
     assert_eq!(big_no_head_body.matches('Y').count(), 256 * 1024);
     assert!(big_no_head_body.ends_with("<!--FRAG-END--></div>"));
+
+    // 6. Foreign `<base href="https://attacker.example/sub/">` with CSP `'nonce-...' 'strict-dynamic'`
+    //    injects `<script nonce="B4s3N0nc3==" src="/__silkgate/sdk.js"></script>` strictly BEFORE `<base>`:
+    let foreign_base_res = client
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy_addr}/csp-foreign-base"))
+                .header(header::HOST, "www.example.test")
+                .header(header::USER_AGENT, CHROME_UA)
+                .header(header::ACCEPT, "text/html")
+                .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+                .header("sec-fetch-mode", "navigate")
+                .header(header::COOKIE, &cookie_header)
+                .body(Full::new(Bytes::new()))?,
+        )
+        .await?;
+    let foreign_base_body = String::from_utf8(
+        foreign_base_res
+            .into_body()
+            .collect()
+            .await?
+            .to_bytes()
+            .to_vec(),
+    )?;
+    assert!(
+        foreign_base_body.contains(
+            "<meta charset=\"utf-8\"><script nonce=\"B4s3N0nc3==\" src=\"/__silkgate/sdk.js\"></script><base href=\"https://attacker.example/sub/\">"
+        ),
+        "injected nonce SDK script must precede `<base>`, got: {foreign_base_body}"
+    );
 
     let _ = shutdown_tx.send(true);
     Ok(())
