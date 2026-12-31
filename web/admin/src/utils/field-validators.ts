@@ -105,7 +105,101 @@ function ipv6Value(address: string): bigint | null {
   return BigInt("0x" + words.map((word) => word.padStart(4, "0")).join(""));
 }
 
-function validateIpEntry(entry: string, mode: "allow" | "deny"): "loopback" | "broadCidr" | "invalidIp" | null {
+const RESERVED_REAL_IP_HEADERS = new Set([
+  "host",
+  "cookie",
+  "set-cookie",
+  "authorization",
+  "proxy-authorization",
+  "content-length",
+  "content-type",
+  "transfer-encoding",
+  "connection",
+  "upgrade",
+  "origin",
+  "referer",
+  "user-agent",
+  "forwarded",
+  "x-forwarded-proto",
+  "x-forwarded-host",
+  "x-forwarded-scheme",
+  "x-client-scheme",
+  "cloudfront-forwarded-proto",
+  "x-silkgate-sig",
+  "x-silkgate-admin",
+  "x-silkgate-bypass",
+  "x-silkgate-tls-ciphers",
+  "x-silkgate-tls-curves",
+  "x-silkgate-tls-peer",
+  "x-silkgate-http-proto",
+]);
+
+const RESERVED_NON_PUBLIC_ACME_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".internal",
+  ".lan",
+  ".home.arpa",
+  ".corp",
+  ".invalid",
+];
+
+export function validateRealIpHeaderInput(raw: string) {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/.test(trimmed)) return "realIpHeader" as const;
+  return RESERVED_REAL_IP_HEADERS.has(trimmed.toLowerCase()) ? ("realIpHeader" as const) : null;
+}
+
+export function isEligibleAcmePublicDomain(rawHost: string): boolean {
+  const cleaned = rawHost.trim().replace(/\.+$/, "").toLowerCase();
+  if (!cleaned || cleaned.includes("*") || cleaned.includes(":")) return false;
+  if (ipv4Octets(cleaned) !== null) return false;
+  if (!isDomain(cleaned)) return false;
+  return !RESERVED_NON_PUBLIC_ACME_SUFFIXES.some((suffix) => cleaned.endsWith(suffix));
+}
+
+export function splitAcmeDomainsInput(rawText: string): string[] {
+  const seen = new Set<string>();
+  for (const segment of rawText.split(/[,\r\n]/)) {
+    const cleaned = segment.trim().replace(/\.+$/, "").toLowerCase();
+    if (cleaned) {
+      seen.add(cleaned);
+    }
+  }
+  return Array.from(seen);
+}
+
+export function validateAcmeDomainsInput(raw: string) {
+  const items = splitAcmeDomainsInput(raw);
+  if (items.length > 128) return "acmeDomains" as const;
+  return items.every((item) => isEligibleAcmePublicDomain(item)) ? null : ("acmeDomains" as const);
+}
+
+export function validateHttpRedirectBindInput(raw: string) {
+  const trimmed = raw.trim();
+  if (!trimmed || /^(?:off|none)$/i.test(trimmed)) return null;
+  if (trimmed.startsWith("[")) {
+    const closeIdx = trimmed.indexOf("]");
+    if (closeIdx < 2 || trimmed[closeIdx + 1] !== ":") return "httpRedirectBind" as const;
+    const portStr = trimmed.slice(closeIdx + 2);
+    const port = Number(portStr);
+    if (!/^\d{1,5}$/.test(portStr) || port < 1 || port > 65535) return "httpRedirectBind" as const;
+    return ipv6Value(trimmed.slice(1, closeIdx)) !== null ? null : ("httpRedirectBind" as const);
+  }
+  const colonIdx = trimmed.indexOf(":");
+  if (colonIdx < 1 || trimmed.indexOf(":", colonIdx + 1) !== -1) return "httpRedirectBind" as const;
+  const hostPart = trimmed.slice(0, colonIdx);
+  const portStr = trimmed.slice(colonIdx + 1);
+  const port = Number(portStr);
+  if (!/^\d{1,5}$/.test(portStr) || port < 1 || port > 65535) return "httpRedirectBind" as const;
+  return ipv4Octets(hostPart) !== null ? null : ("httpRedirectBind" as const);
+}
+
+function validateIpEntry(
+  entry: string,
+  mode: "allow" | "deny" | "trusted",
+): "loopback" | "broadCidr" | "invalidIp" | null {
   const [address, length, extra] = entry.split("/");
   const ipv6 = address.includes(":");
   const bits = ipv6 ? 128 : 32;
@@ -128,10 +222,10 @@ function validateIpEntry(entry: string, mode: "allow" | "deny"): "loopback" | "b
 
   if (mode === "allow") return null;
   if (prefix < (ipv6 ? 16 : 8)) return "broadCidr";
-  return loopback ? "loopback" : null;
+  return mode === "deny" && loopback ? "loopback" : null;
 }
 
-export function validateIpCidrListInput(raw: string, mode: "allow" | "deny") {
+export function validateIpCidrListInput(raw: string, mode: "allow" | "deny" | "trusted") {
   for (const entry of splitIpCsvInput(raw)) {
     const issue = validateIpEntry(entry, mode);
     if (issue) return issue;

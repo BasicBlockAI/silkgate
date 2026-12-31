@@ -34,6 +34,8 @@ pub enum RemoteFeedTarget {
     Bingbot,
     /// Authenticates `Applebot` exclusively.
     Applebot,
+    /// Authenticates Cloudflare public origin-pull proxy CIDRs (`trusted_proxies` extension, never a crawler bypass).
+    CloudflareProxy,
     /// Authenticates any known [`VerifiedCrawlerIdentity`] (dynamic `verified_bot_cidrs` pool).
     #[default]
     VerifiedBots,
@@ -50,6 +52,7 @@ impl RemoteFeedTarget {
             Self::Googlebot => "googlebot",
             Self::Bingbot => "bingbot",
             Self::Applebot => "applebot",
+            Self::CloudflareProxy => "cloudflare_proxy",
             Self::VerifiedBots => "verified_bots",
         }
     }
@@ -67,6 +70,7 @@ impl RemoteFeedTarget {
             Self::Googlebot => matches!(identity, VerifiedCrawlerIdentity::Googlebot),
             Self::Bingbot => matches!(identity, VerifiedCrawlerIdentity::Bingbot),
             Self::Applebot => matches!(identity, VerifiedCrawlerIdentity::Applebot),
+            Self::CloudflareProxy => false,
             Self::VerifiedBots => true,
         }
     }

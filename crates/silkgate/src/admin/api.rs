@@ -24,6 +24,7 @@ use crate::config::{
     IpRuleMode, MasterSecret, SilkGateConfig,
 };
 use crate::core::metrics::GatewayMetrics;
+use crate::proxy::acme_manager::AcmeManager;
 use crate::proxy::bot_feeds::BotFeedManager;
 use crate::proxy::event_log::{EventLogSink, new_shared_event_log_sink};
 use crate::proxy::geoip::GeoIpResolver;
@@ -58,6 +59,8 @@ pub struct AdminState {
     pub telemetry_store: Arc<TelemetrySnapshotStore>,
     /// Live listener TLS reload handle enabling `0ms` Web Admin SNI certificate hot-swaps.
     pub tls_listener: ListenerTlsReloadHandle,
+    /// Shared built-in ACME automatic HTTPS manager.
+    pub acme: Arc<AcmeManager>,
     /// Shared upstream reverse-proxy pool notified on configuration reloads to refresh CA trust stores.
     pub upstream: UpstreamClient,
     /// Shared non-blocking `JSONL` audit/event stream flushed prior to on-demand Admin log queries.
@@ -73,7 +76,12 @@ impl AdminState {
         bot_feeds: Arc<BotFeedManager>,
     ) -> Self {
         let (credentials, _report) = AdminCredentialManager::in_memory_ephemeral();
-        bot_feeds.reconcile_configured_specs(&config.load().bots);
+        let initial_cfg = config.load();
+        bot_feeds.reconcile_configured_specs_with_cdn(
+            &initial_cfg.bots,
+            initial_cfg.server.trust_cloudflare_ips,
+        );
+        drop(initial_cfg);
         let event_log = new_shared_event_log_sink();
         event_log.bind_metrics(&metrics);
         Self {
@@ -85,6 +93,7 @@ impl AdminState {
             master_secret: Arc::new(MasterSecret::generate()),
             telemetry_store: TelemetrySnapshotStore::in_memory(),
             tls_listener: ListenerTlsReloadHandle::Unbound,
+            acme: Arc::new(AcmeManager::empty()),
             upstream: UpstreamClient::new(),
             event_log,
         }
@@ -113,6 +122,7 @@ impl AdminState {
             master_secret,
             telemetry_store,
             tls_listener: ListenerTlsReloadHandle::Unbound,
+            acme: Arc::new(AcmeManager::empty()),
             upstream: UpstreamClient::new(),
             event_log,
         }
@@ -148,6 +158,13 @@ impl AdminState {
     #[must_use]
     pub fn with_tls_listener(mut self, tls_listener: ListenerTlsReloadHandle) -> Self {
         self.tls_listener = tls_listener;
+        self
+    }
+
+    /// Attaches the runtime [`AcmeManager`] for live ACME status projections and immediate retry triggers.
+    #[must_use]
+    pub fn with_acme(mut self, acme: Arc<AcmeManager>) -> Self {
+        self.acme = acme;
         self
     }
 
@@ -363,6 +380,13 @@ async fn dispatch_authorized_admin_route(
             let fresh = state.config.load();
             config_view_response(&fresh, state)
         }
+        (&Method::POST, "/api/tls/acme/retry") => {
+            drop(config);
+            state.acme.trigger_immediate_retry();
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            let fresh = state.config.load();
+            config_view_response(&fresh, state)
+        }
         (&Method::POST, "/api/bots/discover-origin") => {
             let config_snapshot = Arc::clone(&config);
             drop(config);
@@ -427,12 +451,20 @@ async fn read_bounded_json<T: DeserializeOwned>(
 
 fn handle_post_reload_config(state: &AdminState) -> Response<AdminBody> {
     match state.config.reload_from_disk_preserving_startup_and_commit(
-        |candidate| state.tls_listener.prepare_update(candidate),
+        |candidate| {
+            state
+                .tls_listener
+                .prepare_update_with_acme(candidate, Some(&state.acme))
+        },
         |fresh, prepared_tls| {
             state.tls_listener.commit_update(prepared_tls);
+            state.acme.notify_config_changed(fresh);
             state.upstream.notify_config_reloaded();
             state.geoip.reload_if_changed(&fresh.geoip);
-            state.bot_feeds.reconcile_configured_specs(&fresh.bots);
+            state.bot_feeds.reconcile_configured_specs_with_cdn(
+                &fresh.bots,
+                fresh.server.trust_cloudflare_ips,
+            );
             state
                 .metrics
                 .gearbox
@@ -454,13 +486,18 @@ async fn handle_put_config(state: &AdminState, request: Request<Incoming>) -> Re
             Ok(parsed) => parsed,
             Err(error_response) => return error_response,
         };
-    let has_bots_patch = patch.bots.is_some();
+    let has_feeds_patch = patch.bots.is_some() || patch.trust_cloudflare_ips.is_some();
 
     match state.config.apply_admin_patch_and_commit(
         &patch,
-        |candidate| state.tls_listener.prepare_update(candidate),
+        |candidate| {
+            state
+                .tls_listener
+                .prepare_update_with_acme(candidate, Some(&state.acme))
+        },
         |updated, prepared_tls| {
             state.tls_listener.commit_update(prepared_tls);
+            state.acme.notify_config_changed(updated);
             state.upstream.notify_config_reloaded();
             state
                 .metrics
@@ -469,13 +506,16 @@ async fn handle_put_config(state: &AdminState, request: Request<Incoming>) -> Re
             state
                 .metrics
                 .reconcile_site_trends(&updated.configured_site_trend_keys());
-            if has_bots_patch {
-                state.bot_feeds.reconcile_configured_specs(&updated.bots);
+            if has_feeds_patch {
+                state.bot_feeds.reconcile_configured_specs_with_cdn(
+                    &updated.bots,
+                    updated.server.trust_cloudflare_ips,
+                );
             }
         },
     ) {
         Ok(updated) => {
-            if has_bots_patch {
+            if has_feeds_patch {
                 let feed_manager = Arc::clone(&state.bot_feeds);
                 if !updated.bots.auto_sync_official_feeds && updated.bots.remote_feeds.is_empty() {
                     let _ = feed_manager.sync_now().await;

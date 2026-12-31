@@ -2,8 +2,10 @@
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
+use super::geoip::GeoIpPolicyPatch;
 use super::logging::LoggingPolicyPatch;
-use super::schema::{BotsConfig, RouteRule};
+use super::schema::{BotsConfig, RouteRule, parse_flexible_ip_net};
+use super::server::TlsPolicyPatch;
 use super::sites::SiteConfig;
 use super::store::AdminConfigPatch;
 use crate::core::cookie::canonicalize_cookie_domain;
@@ -49,18 +51,14 @@ fn with_section_table(document: &mut DocumentMut, section: &str, update: impl Fn
 }
 
 pub(super) fn apply_patch_to_document(document: &mut DocumentMut, patch: &AdminConfigPatch) {
-    if patch.upstream_target.is_some() || patch.expose_identity_headers.is_some() {
+    if patch.upstream_target.is_some()
+        || patch.expose_identity_headers.is_some()
+        || patch.trusted_proxies.is_some()
+        || patch.trust_cloudflare_ips.is_some()
+        || patch.real_ip_header.is_some()
+    {
         with_section_table(document, "server", |server_table| {
-            if let Some(raw_target) = &patch.upstream_target {
-                set_table_item(server_table, "target", value(raw_target.trim()));
-            }
-            if let Some(expose_headers) = patch.expose_identity_headers {
-                set_table_item(
-                    server_table,
-                    "expose_identity_headers",
-                    value(expose_headers),
-                );
-            }
+            apply_server_patch(server_table, patch);
         });
     }
 
@@ -109,47 +107,7 @@ pub(super) fn apply_patch_to_document(document: &mut DocumentMut, patch: &AdminC
 
     if let Some(geoip) = &patch.geoip {
         with_section_table(document, "geoip", |geoip_table| {
-            set_table_item(
-                geoip_table,
-                "escalate_datacenter_asn",
-                value(geoip.escalate_datacenter_asn),
-            );
-            let mut escalate_array = Array::new();
-            for &asn in &geoip.escalate_asns {
-                escalate_array.push(i64::from(asn));
-            }
-            set_table_item(geoip_table, "escalate_asns", value(escalate_array));
-
-            let mut deny_array = Array::new();
-            for &asn in &geoip.deny_asns {
-                deny_array.push(i64::from(asn));
-            }
-            set_table_item(geoip_table, "deny_asns", value(deny_array));
-
-            if let Some(targets) = &geoip.target_countries {
-                let mut arr = Array::new();
-                for code in targets {
-                    arr.push(code.as_str());
-                }
-                set_table_item(geoip_table, "target_countries", value(arr));
-            }
-            if let Some(action) = geoip.non_target_action {
-                set_table_item(geoip_table, "non_target_action", value(action.as_str()));
-            }
-            if let Some(escalates) = &geoip.escalate_countries {
-                let mut arr = Array::new();
-                for code in escalates {
-                    arr.push(code.as_str());
-                }
-                set_table_item(geoip_table, "escalate_countries", value(arr));
-            }
-            if let Some(denies) = &geoip.deny_countries {
-                let mut arr = Array::new();
-                for code in denies {
-                    arr.push(code.as_str());
-                }
-                set_table_item(geoip_table, "deny_countries", value(arr));
-            }
+            apply_geoip_patch(geoip_table, geoip);
         });
     }
 
@@ -168,12 +126,135 @@ pub(super) fn apply_patch_to_document(document: &mut DocumentMut, patch: &AdminC
         apply_logging_patch(document, logging);
     }
 
+    if let Some(tls) = &patch.tls {
+        apply_tls_patch(document, tls);
+    }
+
     if let Some(sites) = &patch.sites {
         apply_sites_patch(document, sites);
     }
 
     if let Some(routes) = &patch.routes {
         apply_routes_patch(document, routes);
+    }
+}
+
+fn apply_server_patch(server_table: &mut Table, patch: &AdminConfigPatch) {
+    if let Some(raw_target) = &patch.upstream_target {
+        set_table_item(server_table, "target", value(raw_target.trim()));
+    }
+    if let Some(expose_headers) = patch.expose_identity_headers {
+        set_table_item(
+            server_table,
+            "expose_identity_headers",
+            value(expose_headers),
+        );
+    }
+    if let Some(trust_cf) = patch.trust_cloudflare_ips {
+        set_table_item(server_table, "trust_cloudflare_ips", value(trust_cf));
+    }
+    if let Some(raw_header) = &patch.real_ip_header {
+        set_or_remove_optional_str(server_table, "real_ip_header", Some(raw_header));
+    }
+    if let Some(proxies) = &patch.trusted_proxies {
+        let mut array = Array::new();
+        for item in proxies {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                let normalized = parse_flexible_ip_net(trimmed)
+                    .map_or_else(|_| trimmed.to_owned(), |net| net.to_string());
+                array.push(normalized);
+            }
+        }
+        set_table_item(server_table, "trusted_proxies", value(array));
+    }
+}
+
+fn apply_geoip_patch(geoip_table: &mut Table, geoip: &GeoIpPolicyPatch) {
+    set_table_item(
+        geoip_table,
+        "escalate_datacenter_asn",
+        value(geoip.escalate_datacenter_asn),
+    );
+    let mut escalate_array = Array::new();
+    for &asn in &geoip.escalate_asns {
+        escalate_array.push(i64::from(asn));
+    }
+    set_table_item(geoip_table, "escalate_asns", value(escalate_array));
+
+    let mut deny_array = Array::new();
+    for &asn in &geoip.deny_asns {
+        deny_array.push(i64::from(asn));
+    }
+    set_table_item(geoip_table, "deny_asns", value(deny_array));
+
+    if let Some(targets) = &geoip.target_countries {
+        let mut arr = Array::new();
+        for code in targets {
+            arr.push(code.as_str());
+        }
+        set_table_item(geoip_table, "target_countries", value(arr));
+    }
+    if let Some(action) = geoip.non_target_action {
+        set_table_item(geoip_table, "non_target_action", value(action.as_str()));
+    }
+    if let Some(escalates) = &geoip.escalate_countries {
+        let mut arr = Array::new();
+        for code in escalates {
+            arr.push(code.as_str());
+        }
+        set_table_item(geoip_table, "escalate_countries", value(arr));
+    }
+    if let Some(denies) = &geoip.deny_countries {
+        let mut arr = Array::new();
+        for code in denies {
+            arr.push(code.as_str());
+        }
+        set_table_item(geoip_table, "deny_countries", value(arr));
+    }
+}
+
+fn apply_tls_patch(document: &mut DocumentMut, tls: &TlsPolicyPatch) {
+    with_section_table(document, "tls", |tls_table| {
+        if let Some(cert_raw) = &tls.cert_file {
+            set_or_remove_optional_str(tls_table, "cert_file", Some(cert_raw));
+        }
+        if let Some(key_raw) = &tls.key_file {
+            set_or_remove_optional_str(tls_table, "key_file", Some(key_raw));
+        }
+        if let Some(acme_enabled) = tls.acme_enabled {
+            set_table_item(tls_table, "acme_enabled", value(acme_enabled));
+        }
+        if let Some(email_raw) = &tls.acme_email {
+            set_or_remove_optional_str(tls_table, "acme_email", Some(email_raw));
+        }
+        if let Some(domains) = &tls.acme_domains {
+            let mut arr = Array::new();
+            for raw in domains {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    let stored = crate::core::acme_domain::canonicalize_acme_domain(trimmed)
+                        .unwrap_or_else(|_| trimmed.to_owned());
+                    arr.push(stored);
+                }
+            }
+            if arr.is_empty() {
+                tls_table.remove("acme_domains");
+            } else {
+                set_table_item(tls_table, "acme_domains", value(arr));
+            }
+        }
+        if let Some(dir_raw) = &tls.acme_directory_url {
+            set_or_remove_optional_str(tls_table, "acme_directory_url", Some(dir_raw));
+        }
+        if let Some(redirect_raw) = &tls.http_redirect_bind {
+            set_or_remove_optional_str(tls_table, "http_redirect_bind", Some(redirect_raw));
+        }
+    });
+    if let Some(Item::Table(tbl)) = document.get("tls")
+        && tbl.is_empty()
+    {
+        document.remove("tls");
     }
 }
 

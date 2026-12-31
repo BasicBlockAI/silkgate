@@ -2,6 +2,7 @@ import {
   type AdminConfigResponse,
   type BotsConfig,
   type GearboxSensitivity,
+  type SiteRule,
 } from "../api/client";
 import type { AdvancedInputErrors } from "../utils/draft";
 import type { AdminLocaleMessages } from "../i18n/types";
@@ -13,18 +14,23 @@ import {
   parseAsnCsvInput,
 } from "../utils/policy-helpers";
 import { BypassTokenField } from "./BypassTokenField";
+import { CdnProxySection } from "./CdnProxySection";
 import { Icon } from "./Controls";
 import { LoggingPolicySection } from "./LoggingPolicySection";
 import { Field, Group, Limit } from "./SettingsFields";
 import { SwitchToggle } from "./SwitchToggle";
+import { TlsAcmeSection } from "./TlsAcmeSection";
 
 interface AdvancedProps {
   messages: AdminLocaleMessages;
   config: AdminConfigResponse;
+  sites?: readonly SiteRule[];
   droppedEvents?: number;
   draft: AdvancedPolicyDraft;
   errors: AdvancedInputErrors;
   bots: BotsConfig;
+  retryingAcme?: boolean;
+  onRetryAcme?: () => void;
   update: (patch: Partial<AdvancedPolicyDraft>) => void;
   updateBots: (bots: BotsConfig) => void;
 }
@@ -212,6 +218,23 @@ export function AdvancedPolicyDrawer(props: AdvancedProps) {
           />
         </Field>
       </Group>
+      <CdnProxySection
+        messages={messages}
+        config={config}
+        draft={draft}
+        errors={props.errors}
+        update={update}
+      />
+      <TlsAcmeSection
+        messages={messages}
+        config={config}
+        sites={props.sites ?? config.sites ?? []}
+        draft={draft}
+        errors={props.errors}
+        retryingAcme={props.retryingAcme}
+        onRetryAcme={props.onRetryAcme}
+        update={update}
+      />
       <Group
         icon="pulse"
         title={

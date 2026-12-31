@@ -16,7 +16,7 @@ import { DEFAULT_LOGGING } from "../api/client";
 import type { AdminLocaleMessages } from "../i18n/types";
 import { canonicalizeCountryList } from "./country-helpers";
 import { randomAlphanumeric } from "./random";
-import { splitIpCsvInput } from "./field-validators";
+import { isEligibleAcmePublicDomain, splitIpCsvInput } from "./field-validators";
 import {
   canonicalizeIpv6Literal,
   canonicalizeRouteHostScope,
@@ -109,12 +109,23 @@ export function evaluateVerifyRpmNotice(verifyRpm: number) {
   return null;
 }
 
+export const DEFAULT_TRUSTED_PROXIES = ["127.0.0.1/32", "::1/128"] as const;
+
 export interface AdvancedPolicyDraft {
   readonly bypassTokenMode: "unchanged" | "set" | "clear";
   readonly bypassTokenInput: string;
   readonly logging: Required<LoggingPolicyPatch>;
   readonly loggingExcludePathsInput: string;
   readonly exposeIdentityHeaders: boolean;
+  readonly trustedProxiesInput: string;
+  readonly trustCloudflareIps: boolean;
+  readonly realIpHeader: string;
+  readonly tlsAcmeEnabled: boolean;
+  readonly tlsAcmeDomainsInput: string;
+  readonly tlsAcmeEmail: string;
+  readonly tlsHttpRedirectBind: string;
+  readonly tlsCertFile: string;
+  readonly tlsKeyFile: string;
   readonly cookieTtl: number;
   readonly cookieDomain: string;
   readonly autoInjectSdk: boolean;
@@ -139,12 +150,22 @@ export interface AdvancedPolicyDraft {
 
 export function createAdvancedPolicyDraft(config: AdminConfigResponse): AdvancedPolicyDraft {
   const normalizedLogging = normalizeLoggingPatch(config.logging);
+  const trustedProxies = config.diagnostics?.trusted_proxies ?? DEFAULT_TRUSTED_PROXIES;
   return {
     bypassTokenMode: "unchanged",
     bypassTokenInput: "",
     logging: normalizedLogging,
     loggingExcludePathsInput: normalizedLogging.exclude_paths.join("\n"),
     exposeIdentityHeaders: config.expose_identity_headers,
+    trustedProxiesInput: trustedProxies.join(", "),
+    trustCloudflareIps: Boolean(config.diagnostics?.trust_cloudflare_ips),
+    realIpHeader: config.diagnostics?.real_ip_header ?? "",
+    tlsAcmeEnabled: Boolean(config.tls?.acme_enabled),
+    tlsAcmeDomainsInput: (config.tls?.acme_domains ?? []).join(", "),
+    tlsAcmeEmail: config.tls?.acme_email ?? "",
+    tlsHttpRedirectBind: config.tls?.http_redirect_bind ?? "",
+    tlsCertFile: config.tls?.cert_file ?? "",
+    tlsKeyFile: config.tls?.key_file ?? "",
     cookieTtl: config.security.cookie_ttl_secs,
     cookieDomain: config.security.cookie_domain ?? "",
     autoInjectSdk: Boolean(config.security.auto_inject_sdk),
@@ -166,6 +187,85 @@ export function createAdvancedPolicyDraft(config: AdminConfigResponse): Advanced
     denyCountries: canonicalizeCountryList(config.geoip.deny_countries),
     gearbox: config.gearbox,
   };
+}
+
+export type CdnPresetId = "cloudflare" | "aliyun_cdn" | "tencent_eo" | "standard_xff";
+
+export function applyCdnPreset(preset: CdnPresetId): Partial<AdvancedPolicyDraft> {
+  switch (preset) {
+    case "cloudflare":
+      return { trustCloudflareIps: true, realIpHeader: "CF-Connecting-IP" };
+    case "aliyun_cdn":
+      return { realIpHeader: "Ali-CDN-Real-IP" };
+    case "tencent_eo":
+      return { realIpHeader: "EO-Connecting-IP" };
+    case "standard_xff":
+      return { trustCloudflareIps: false, realIpHeader: "" };
+  }
+}
+
+export function detectActiveCdnPreset(
+  trustCloudflareIps: boolean,
+  realIpHeader: string,
+): CdnPresetId | "custom" {
+  const lower = realIpHeader.trim().toLowerCase();
+  if (trustCloudflareIps && (lower === "cf-connecting-ip" || lower === "")) {
+    return "cloudflare";
+  }
+  if (!trustCloudflareIps && lower === "ali-cdn-real-ip") {
+    return "aliyun_cdn";
+  }
+  if (!trustCloudflareIps && lower === "eo-connecting-ip") {
+    return "tencent_eo";
+  }
+  if (!trustCloudflareIps && lower === "") {
+    return "standard_xff";
+  }
+  return "custom";
+}
+
+export function appendTrustedProxyEntry(rawInput: string, candidateIpOrCidr: string): string {
+  const trimmedCandidate = candidateIpOrCidr.trim();
+  if (!trimmedCandidate) return rawInput;
+  const existing = splitIpCsvInput(rawInput);
+  if (
+    existing.includes(trimmedCandidate) ||
+    existing.includes(`${trimmedCandidate}/32`) ||
+    existing.includes(`${trimmedCandidate}/128`)
+  ) {
+    return rawInput;
+  }
+  return [...existing, trimmedCandidate].join(", ");
+}
+
+export function deduceEligibleSiteAcmeDomains(
+  sites:
+    | readonly {
+        readonly host: string;
+        readonly cert_file?: string | null;
+        readonly key_file?: string | null;
+      }[]
+    | undefined,
+): { readonly eligible: string[]; readonly skippedWildcards: string[] } {
+  const eligible: string[] = [];
+  const skippedWildcards: string[] = [];
+  for (const site of sites ?? []) {
+    if (site.cert_file?.trim() && site.key_file?.trim()) {
+      continue;
+    }
+    const cleaned = site.host.trim().replace(/\.+$/, "").toLowerCase();
+    if (!cleaned) continue;
+    if (cleaned.startsWith("*.")) {
+      if (!skippedWildcards.includes(cleaned)) {
+        skippedWildcards.push(cleaned);
+      }
+      continue;
+    }
+    if (isEligibleAcmePublicDomain(cleaned) && !eligible.includes(cleaned)) {
+      eligible.push(cleaned);
+    }
+  }
+  return { eligible, skippedWildcards };
 }
 
 export interface NetworkTagFields {
@@ -852,6 +952,12 @@ export interface AdvancedCustomizationSummaryInput {
   readonly bypassTokenConfigured?: boolean;
   readonly bypassTokenMode?: AdvancedPolicyDraft["bypassTokenMode"];
   readonly logging?: LoggingPolicyPatch;
+  readonly trustedProxiesInput?: string;
+  readonly trustCloudflareIps?: boolean;
+  readonly realIpHeader?: string;
+  readonly tlsAcmeEnabled?: boolean;
+  readonly tlsCertFile?: string;
+  readonly tlsKeyFile?: string;
   readonly allowIpsInput: string;
   readonly denyIpsInput: string;
   readonly verifyRpm?: number;
@@ -882,6 +988,18 @@ export function countAdvancedCustomizations(input: AdvancedCustomizationSummaryI
   const keepingToken = input.bypassTokenConfigured && input.bypassTokenMode !== "clear";
   if (keepingToken || input.bypassTokenMode === "set") count += 1;
   if (input.logging?.event_log && input.logging.event_log !== "off") count += 1;
+  if (
+    input.trustCloudflareIps ||
+    Boolean(input.realIpHeader?.trim()) ||
+    (input.trustedProxiesInput !== undefined &&
+      JSON.stringify(splitIpCsvInput(input.trustedProxiesInput)) !==
+        JSON.stringify([...DEFAULT_TRUSTED_PROXIES]))
+  ) {
+    count += 1;
+  }
+  if (input.tlsAcmeEnabled || Boolean(input.tlsCertFile?.trim() && input.tlsKeyFile?.trim())) {
+    count += 1;
+  }
   if (splitIpCsvInput(input.allowIpsInput).length > 0) count += 1;
   if (splitIpCsvInput(input.denyIpsInput).length > 0) count += 1;
   if (input.verifyRpm !== undefined && input.verifyRpm > 0) count += 1;

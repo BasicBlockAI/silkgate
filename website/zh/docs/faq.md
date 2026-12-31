@@ -46,9 +46,14 @@ sudo systemctl status silkgate --no-pager
 - 对方服务器有专用固定 IP 时，可考虑 `allow_ips`。自有服务器的脚本可在 `X-Silkgate-Bypass` 里发送配置好的 `bypass_token`。密钥只保存在服务端。
 - [网页和 App 共用路径时先拆分](/zh/docs/configuration#shared-api)。后端仍要核对身份和签名。发一条测试通知，确认收到再恢复正式防护。
 
-## 4. 用了 Cloudflare 或国内 CDN，为什么访客 IP 全是节点 IP？
+## 4. 网站前面已经套了 Cloudflare 或国内 CDN 还能用吗？为什么访客 IP 全是节点 IP？
 
-核对 `[server]` 的 `trusted_proxies` 有没有包含 CDN 当前回源网段和中间的可信代理。Nginx 要保留 `X-Forwarded-For`。如果填了 `real_ip_header`，确认 CDN 确实会覆盖写入这个字段。只信任 `127.0.0.1` 还不能确认 CDN 身份。[对照配置，再用两个网络测试](/zh/docs/modes#cdn)。
+可以直接用，不会因为套了 CDN 而误拦正常访客。请求经过受信任的 CDN 回源时，SilkGate 会自动把通行 Cookie 绑定切换为浏览器 HTTP 特征，无感 WASM 验证、点击框兜底、按会话限流、接口验签与国家策略全部照常生效。
+
+如果看到访客 IP 全是 CDN 节点 IP，打开控制台「**防护策略 → 高级设置 → CDN 与可信反向代理**」：
+
+- **Cloudflare**：直接点 **Cloudflare** 预设（自动开启 `trust_cloudflare_ips = true` 并设置 `real_ip_header = "CF-Connecting-IP"`），无需手动抄写网段。
+- **阿里云 CDN / 腾讯云 EdgeOne 等**：把服务商公布的回源网段填入 `trusted_proxies`，并将 `real_ip_header` 设为 `Ali-CDN-Real-IP` 或 `EO-Connecting-IP`。中间还有 Nginx 时，保留 `X-Forwarded-For` 并透传对应请求头即可。[对照配置并用两个网络测试](/zh/docs/modes#cdn)。
 
 ## 5. AI 回复憋很久才一起出来，或 WebSocket 连不上？
 
@@ -127,3 +132,9 @@ sudo systemctl reload silkgate
 ### 如果几天前的某个旧 `.gz` 日志压缩包损坏了，还能导出日志吗？
 
 可以。SilkGate 不会因为一个旧备份损坏就拦住整个导出，而是跳过无法读取的部分，从当前日志和备份中导出最多 5,000 条可读的匹配记录，单次扫描最多读取 64 MiB 的解压后数据，同时在控制台顶部提示有部分旧归档未能读取（HTTP 响应头会附带 `X-Silkgate-Incomplete: true`）。
+
+## 12. 平滑升级新版本 {#upgrade}
+
+### 重新运行 `install.sh` 或 `docker compose pull` 会覆盖我的 `silkgate.toml`、后台密码或访客会话吗？
+
+不会。Linux 上重新执行 `curl -fsSL https://silkgate.io/install.sh | sudo sh` 时，原有的 `/etc/silkgate/silkgate.toml`、`admin.cred`、`master.key`（老访客的通行 Cookie 在升级后继续有效，无需重新验证）、`telemetry.json`、离线 `.mmdb` 归属库和 `acme/` 证书全部保留。脚本会先把旧可执行文件备份为 `/usr/local/bin/silkgate.prev`，对现有配置跑一遍 `silkgate check` 通过后才自动重启服务（校验失败会自动退回旧二进制）。Docker 部署只要保留了数据卷，执行 `docker compose pull && docker compose up -d` 即可平滑更新。详见[平滑升级与一键回退](/zh/docs/#upgrade)。

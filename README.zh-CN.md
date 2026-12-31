@@ -75,7 +75,7 @@ GET /api/search?q=rust    200
   - **办公室或学校共用一个公网 IP**：每个通过验证的浏览器会话单独计数，只有触发限流的会话会收到 `HTTP 429`，共用这个公网 IP 的其他人不受影响。
   - **手机从 Wi-Fi 切到 5G**：通行 Cookie 绑定的是客户端的 TLS 特征，切换网络后即使 IP 地址变了，原来的会话仍然有效。
   - **复制 Cookie 或重放请求**：把浏览器里的 Cookie 复制到 `curl` 或 Python 脚本里，如果 TLS 特征不匹配，网关就会拒绝请求；关键接口可引入 `2.7 KiB` 的签名 SDK（支持手动加一行 `<script>` 或开启网关自动注入 `<head>`，前后端分在 `www` 和 `api` 不同子域名也同样可用），给每个请求签名防重放，后端不用改代码。
-- **一个可执行文件就能保护多个网站**：用 `[[sites]]` 按域名把请求转发到对应的后端，再用 `[[routes]]` 为各域名设置防护规则；在后台一键下载离线 IP 归属库后，还可以按国家或地区把非目标地区的访问改为点击验证或直接返回 `403`。SilkGate 支持 TLS 1.3，通过 SNI 选择证书。程序完全用 Rust 编写，使用 Tokio、Rustls 和 Hyper 1.x，内置中英文 Web 控制台。现有的 DNS 和 CDN 可以继续使用，也不需要 Redis 或 PostgreSQL。
+- **一个可执行文件保护多个网站，套了 CDN 或无 Nginx 裸跑 `443` 都能直接用**：用 `[[sites]]` 按域名转发后端，再用 `[[routes]]` 分域名设规则；在后台一键下载离线 IP 归属库后，还可按国家或地区把非目标地区改为点击验证或返回 `403`。网站前面如果已经套了 **Cloudflare、阿里云 CDN 或腾讯云 EdgeOne**，网关会自动适配 TLS 指纹层级，不会误拦正常访客——在后台点一下 Cloudflare 预设（或填入 CDN 回源网段）就能还原真实访客 IP，无感验证、单会话限流、接口验签与国家策略照常生效。没有装 Nginx 的服务器也可以让 SilkGate 直接监听 `443` 端口，开启内置 ACME 自动向 **Let's Encrypt** 申请并续期证书，不用另装 Certbot。程序完全用 Rust 编写，内置中英文 Web 控制台，不需要 Redis 或 PostgreSQL。
 - **自带分时趋势图与可选的请求日志，无需另装日志服务**：Web 控制台内置 `24 小时` 和 `7 天` 流量趋势图，可按域名筛选，重启或升级后数据不会丢；点击柱状图中的任意一根柱子，即可检索该时段已保存的请求日志。默认不写请求日志文件；需要查历史记录或留存访问日志时，在后台打开本地轮转日志（`.jsonl` / `.gz`），即可记录拦截事件，或连正常放行的请求一并记录（仍遵守健康检查等排除规则），自动遮掉 URL 里的密钥参数，并直接在网页里检索、导出 CSV 或 JSONL。
 
 ---
@@ -108,7 +108,8 @@ docker logs silkgate   # 查看 Web 控制台的访问路径和初始密码
 
 - **Docker Compose + Nginx**：把 Compose 文件里 Nginx 服务使用的镜像从 `nginx:*` 换成 `ghcr.io/basicblockai/silkgate-nginx:latest`（[Compose 示例](./deploy/compose.nginx.yaml)），原来的 `nginx.conf`、证书和端口都不用改。
 - **Nginx、Caddy 或 Traefik 直接运行在宿主机上**：运行 `silkgate init --nginx`（或 `--caddy` / `--traefik`）生成旁路鉴权所需的配置片段。
-- **一台服务器托管多个域名**：在 `[[sites]]` 里为每个域名指定后端。由 SilkGate 直接在 `443` 端口提供 HTTPS 时，还可以为各站点单独配置证书。要让某条规则只对一个域名生效，在对应的 `[[routes]]` 里加上 `host = "chat.example.com"`。具体步骤见[多域名接入说明](https://silkgate.io/zh/docs/modes#multi-site)。
+- **一台服务器托管多个域名**：在 `[[sites]]` 里为每个域名指定后端。由 SilkGate 直接在 `443` 端口提供 HTTPS 时，开启 `[tls]` 的 `acme_enabled = true` 即可自动为各站点签发和续期证书（也支持按站点指定已有证书）。要让某条规则只对一个域名生效，在对应的 `[[routes]]` 里加上 `host = "chat.example.com"`。具体步骤见[多域名接入说明](https://silkgate.io/zh/docs/modes#multi-site)。
+- **平滑升级不丢配置与会话**：Linux 直接重跑安装命令 `curl -fsSL https://silkgate.io/install.sh | sudo sh`（Docker 执行 `docker compose pull && docker compose up -d`）即可原地升级并做启动前自检，原有的 `silkgate.toml`、后台密码、`master.key`（已登录访客无需重新验证）、流量趋势图和离线 IP 归属库全部保留。
 
 > [!IMPORTANT]
 > 发送支付回调（Webhook）的服务、原生 App 和健康检查程序都无法完成浏览器验证。切换到拦截模式（`enforce`）前，请在 Web 控制台打开「**实时日志 → 放行路径**」，把对应的路径设为免验。如果后端同样运行在 Docker Compose 网络内、需要让 SilkGate 直接监听 `443` 端口并配置 HTTPS 证书，或需要让 Nginx 转发 TLS 请求头，请参考 **[5 分钟安装与接入指南](https://silkgate.io/zh/docs/)**。

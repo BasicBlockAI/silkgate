@@ -4,7 +4,33 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use http::HeaderMap;
 
+use super::bot_feeds::BotFeedManager;
 use crate::config::SilkGateConfig;
+
+/// Evaluates whether `ip` is trusted according to `config` and optional synced Cloudflare CIDR feeds.
+#[inline]
+pub(crate) fn is_trusted_proxy_with_feeds(
+    ip: IpAddr,
+    config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
+) -> bool {
+    config.is_trusted_proxy_ip(ip)
+        || (config.server.trust_cloudflare_ips
+            && bot_feeds.is_some_and(|feeds| feeds.matches_cloudflare_proxy(ip)))
+}
+
+/// Evaluates whether `ip` is an external (non-loopback) trusted proxy hop.
+#[inline]
+pub(crate) fn is_external_trusted_proxy_with_feeds(
+    ip: IpAddr,
+    config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
+) -> bool {
+    config.is_external_trusted_proxy_ip(ip)
+        || (!ip.is_loopback()
+            && config.server.trust_cloudflare_ips
+            && bot_feeds.is_some_and(|feeds| feeds.matches_cloudflare_proxy(ip)))
+}
 
 /// Authoritative outer-edge metadata extracted right-to-left from `RFC 7239` `Forwarded` header(s).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,6 +49,14 @@ pub(crate) struct ResolvedRfc7239Forwarded<'a> {
 pub(crate) fn resolve_rfc7239_forwarded<'a>(
     headers: &'a HeaderMap,
     config: &SilkGateConfig,
+) -> ResolvedRfc7239Forwarded<'a> {
+    resolve_rfc7239_forwarded_with_feeds(headers, config, None)
+}
+
+pub(crate) fn resolve_rfc7239_forwarded_with_feeds<'a>(
+    headers: &'a HeaderMap,
+    config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
 ) -> ResolvedRfc7239Forwarded<'a> {
     if !headers.contains_key("forwarded") {
         return ResolvedRfc7239Forwarded::default();
@@ -46,7 +80,7 @@ pub(crate) fn resolve_rfc7239_forwarded<'a>(
             match elem_for_ip {
                 Some(ip) => {
                     last_valid_ip = Some(ip);
-                    if !config.is_trusted_proxy_ip(ip) {
+                    if !is_trusted_proxy_with_feeds(ip, config, bot_feeds) {
                         return ResolvedRfc7239Forwarded {
                             client_ip: Some(ip),
                             proto: elem_proto.or(fallback_proto),
@@ -78,6 +112,7 @@ pub(crate) fn is_corroborated_in_trusted_rfc7239_suffix(
     target_ip: IpAddr,
     headers: &HeaderMap,
     config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
 ) -> bool {
     if !headers.contains_key("forwarded") {
         return false;
@@ -95,7 +130,7 @@ pub(crate) fn is_corroborated_in_trusted_rfc7239_suffix(
             let (Some(hop_ip), _, _) = parse_rfc7239_element(element) else {
                 return false;
             };
-            if !config.is_trusted_proxy_ip(hop_ip) {
+            if !is_trusted_proxy_with_feeds(hop_ip, config, bot_feeds) {
                 return false;
             }
             if hop_ip == target_ip {

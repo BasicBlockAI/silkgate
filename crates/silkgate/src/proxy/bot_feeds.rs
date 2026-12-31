@@ -16,6 +16,9 @@ use super::http_fetch::build_https_client;
 use crate::config::{BUILTIN_OFFICIAL_BOT_FEEDS, BotsConfig, ConfigStore};
 use crate::core::bot_feeds::{RemoteFeedTarget, SortedIpSet};
 use crate::core::bots::VerifiedCrawlerIdentity;
+use crate::core::cdn_cidrs::{
+    CLOUDFLARE_IPS_V4_URL, CLOUDFLARE_IPS_V6_URL, CLOUDFLARE_OFFICIAL_CIDRS,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FeedSpec {
@@ -61,6 +64,7 @@ struct CompiledFeedTable {
     oai_search_bot: SortedIpSet,
     perplexity_bot: SortedIpSet,
     duck_assist_bot: SortedIpSet,
+    cloudflare_proxy: SortedIpSet,
 }
 
 impl CompiledFeedTable {
@@ -75,6 +79,7 @@ impl CompiledFeedTable {
             oai_search_bot: build_identity_set(VerifiedCrawlerIdentity::OaiSearchBot, entries),
             perplexity_bot: build_identity_set(VerifiedCrawlerIdentity::PerplexityBot, entries),
             duck_assist_bot: build_identity_set(VerifiedCrawlerIdentity::DuckAssistBot, entries),
+            cloudflare_proxy: build_cloudflare_proxy_set(entries),
         }
     }
 
@@ -104,6 +109,19 @@ fn build_identity_set(
         .collect();
     for entry in entries {
         if entry.target.matches_identity(identity) {
+            nets.extend(entry.prefixes.iter().copied());
+        }
+    }
+    SortedIpSet::from_nets(nets)
+}
+
+fn build_cloudflare_proxy_set(entries: &[CachedFeedEntry]) -> SortedIpSet {
+    let mut nets: Vec<IpNet> = CLOUDFLARE_OFFICIAL_CIDRS
+        .iter()
+        .filter_map(|raw| IpNet::from_str(raw).ok())
+        .collect();
+    for entry in entries {
+        if entry.target == RemoteFeedTarget::CloudflareProxy {
             nets.extend(entry.prefixes.iter().copied());
         }
     }
@@ -153,7 +171,13 @@ impl BotFeedManager {
     /// Initializes from `BotsConfig`, loading any validated local disk cache immediately in `< 1 ms`.
     #[must_use]
     pub fn from_config(bots: &BotsConfig) -> Self {
-        let specs = collect_active_specs(bots);
+        Self::from_config_with_cdn(bots, false)
+    }
+
+    /// Initializes from `BotsConfig` and `trust_cloudflare_ips`, loading any validated local disk cache immediately.
+    #[must_use]
+    pub fn from_config_with_cdn(bots: &BotsConfig, trust_cloudflare_ips: bool) -> Self {
+        let specs = collect_active_specs(bots, trust_cloudflare_ips);
         let disk_entries = load_validated_disk_cache(&bots.feeds_cache_file);
         let mut entry_map = HashMap::new();
         for entry in disk_entries {
@@ -189,7 +213,16 @@ impl BotFeedManager {
     /// Immediately rebuilds the active `SortedIpSet` table from cached entries matching `bots` (`0` network I/O),
     /// bumping the configuration generation so no in-flight `sync_now` can republish a removed feed source.
     pub fn reconcile_configured_specs(&self, bots: &BotsConfig) {
-        let specs = collect_active_specs(bots);
+        self.reconcile_configured_specs_with_cdn(bots, false);
+    }
+
+    /// Immediately rebuilds the active `SortedIpSet` table from cached entries matching `bots` and `trust_cloudflare_ips`.
+    pub fn reconcile_configured_specs_with_cdn(
+        &self,
+        bots: &BotsConfig,
+        trust_cloudflare_ips: bool,
+    ) {
+        let specs = collect_active_specs(bots, trust_cloudflare_ips);
         let mut state = self
             .spec_state
             .lock()
@@ -236,11 +269,27 @@ impl BotFeedManager {
             .any(|net| net.contains(&canonical))
     }
 
+    /// Hot-path `O(log N)` (`~12 ns`) check against built-in + remotely synced Cloudflare origin-pull CIDRs.
+    #[must_use]
+    pub fn matches_cloudflare_proxy(&self, peer_ip: IpAddr) -> bool {
+        !peer_ip.is_loopback() && self.table.load().cloudflare_proxy.contains(peer_ip)
+    }
+
     /// Returns the current feed synchronization status snapshot.
     #[must_use]
     pub fn status_view(&self, bots: &BotsConfig) -> BotFeedsStatusView {
+        self.status_view_with_cdn(bots, false)
+    }
+
+    /// Returns the current feed synchronization status snapshot accounting for `trust_cloudflare_ips`.
+    #[must_use]
+    pub fn status_view_with_cdn(
+        &self,
+        bots: &BotsConfig,
+        trust_cloudflare_ips: bool,
+    ) -> BotFeedsStatusView {
         let mut current = (*self.status.load_full()).clone();
-        current.configured_feeds = collect_active_specs(bots).len();
+        current.configured_feeds = collect_active_specs(bots, trust_cloudflare_ips).len();
         current
     }
 
@@ -358,13 +407,17 @@ pub fn spawn_bot_feed_sync_loop(
         loop {
             {
                 let config = store.load();
-                let current_specs = collect_active_specs(&config.bots);
+                let current_specs =
+                    collect_active_specs(&config.bots, config.server.trust_cloudflare_ips);
                 let now_unix = current_unix_secs();
                 let refresh_due = now_unix.saturating_sub(last_attempt_unix)
                     >= u64::from(config.bots.feed_refresh_secs);
                 let specs_changed = current_specs != last_specs;
                 if specs_changed {
-                    manager.reconcile_configured_specs(&config.bots);
+                    manager.reconcile_configured_specs_with_cdn(
+                        &config.bots,
+                        config.server.trust_cloudflare_ips,
+                    );
                     last_specs.clone_from(&current_specs);
                 }
 
@@ -374,9 +427,15 @@ pub fn spawn_bot_feed_sync_loop(
                     drop(config);
                     let _ = manager.sync_now().await;
                     let latest_cfg = store.load();
-                    let latest_specs = collect_active_specs(&latest_cfg.bots);
+                    let latest_specs = collect_active_specs(
+                        &latest_cfg.bots,
+                        latest_cfg.server.trust_cloudflare_ips,
+                    );
                     if latest_specs != last_specs {
-                        manager.reconcile_configured_specs(&latest_cfg.bots);
+                        manager.reconcile_configured_specs_with_cdn(
+                            &latest_cfg.bots,
+                            latest_cfg.server.trust_cloudflare_ips,
+                        );
                         last_specs = latest_specs;
                     }
                     last_attempt_unix = now_unix;
@@ -391,7 +450,7 @@ pub fn spawn_bot_feed_sync_loop(
     })
 }
 
-fn collect_active_specs(bots: &BotsConfig) -> Vec<FeedSpec> {
+fn collect_active_specs(bots: &BotsConfig, trust_cloudflare_ips: bool) -> Vec<FeedSpec> {
     let mut specs = Vec::new();
     if bots.auto_sync_official_feeds {
         for &(name, url, target) in BUILTIN_OFFICIAL_BOT_FEEDS {
@@ -399,6 +458,18 @@ fn collect_active_specs(bots: &BotsConfig) -> Vec<FeedSpec> {
                 name: name.to_owned(),
                 url: url.to_owned(),
                 target,
+            });
+        }
+        if trust_cloudflare_ips {
+            specs.push(FeedSpec {
+                name: String::from("cloudflare-ips-v4"),
+                url: String::from(CLOUDFLARE_IPS_V4_URL),
+                target: RemoteFeedTarget::CloudflareProxy,
+            });
+            specs.push(FeedSpec {
+                name: String::from("cloudflare-ips-v6"),
+                url: String::from(CLOUDFLARE_IPS_V6_URL),
+                target: RemoteFeedTarget::CloudflareProxy,
             });
         }
     }

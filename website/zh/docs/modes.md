@@ -52,7 +52,7 @@ Nginx 如果也是同一网络里的独立容器，写成 `proxy_pass http://sil
 浏览器 -> SilkGate :443 -> 你的应用 :3000
 ```
 
-SilkGate 自己接收 HTTPS 请求。[配好证书和私钥](/zh/docs/#https)后，后端端口留在内网即可。后端也可以用 HTTPS，或通过 `unix:///run/app.sock` 这样的本机文件接口连接。
+SilkGate 自己接收 HTTPS 请求。[开启内置 Let's Encrypt 自动签发（`acme_enabled = true`）或配好已有证书](/zh/docs/#https)后，后端端口留在内网即可。后端也可以用 HTTPS，或通过 `unix:///run/app.sock` 这样的本机文件接口连接。
 
 ## 一台服务器托管多个域名 {#multi-site}
 
@@ -61,7 +61,7 @@ SilkGate 自己接收 HTTPS 请求。[配好证书和私钥](/zh/docs/#https)后
 | 现在怎么运行 | 请求怎么到后端 | 需要配置什么 |
 | --- | --- | --- |
 | **Nginx 或 Caddy 负责 HTTPS** | 各站点都转给 `http://127.0.0.1:8080`，并保留访客请求中的 `Host`。 | 在 `[[sites]]` 里填 `host` 和 `target`。规则只用于指定域名时，再给 `[[routes]]` 加 `host`。 |
-| **SilkGate 在 `443` 端口提供 HTTPS** | SilkGate 选择证书，再把请求转给对应的后端。 | 在 `[tls]` 里填默认证书。某个站点需要其他证书时，在它的 `[[sites]]` 里填 `cert_file` 和 `key_file`。 |
+| **SilkGate 在 `443` 端口提供 HTTPS** | SilkGate 选择证书，再把请求转给对应的后端。 | 开启 `[tls]` 的 `acme_enabled = true`（自动为 `[[sites]]` 中的具体公网域名申请与续期证书），或手动填 `cert_file` 和 `key_file`。 |
 | **ForwardAuth 或 `silkgate-nginx`** | Nginx、Caddy 或 Traefik 照常提供文件、选择后端。 | 不用配 `[[sites]]`。规则只用于某个域名时，加上 `host = "chat.example.com"`。 |
 
 宝塔或 1Panel 管理的反代站点，也可以用第一种接法。使用 Nginx 时，按[安装示例](/zh/docs/#whole-site)保留 `proxy_set_header Host $http_host;`。
@@ -121,19 +121,27 @@ silkgate init --traefik
 
 ## 套了 Cloudflare、阿里云或腾讯云 CDN {#cdn}
 
-CDN 会就近返回缓存的内容。只有 CDN 回到你的服务器取内容时，SilkGate 才能看到请求。后台、`/__silkgate/`、受保护的页面、接口和用户专属内容都不要放进共享缓存。
+网站前面已经套了 Cloudflare、阿里云 CDN 或腾讯云 EdgeOne 时，可以直接接入 SilkGate，**不会因为 CDN 接管了 TLS 握手而误拦访客**：
 
-如果所有访客看上去都是同一个 IP，看到的很可能是 CDN 节点。找到 `[server]`，核对两项。
+- **哪些会自动适配**：请求经过受信任的 CDN 或反向代理回源时，SilkGate 会自动把通行 Cookie 的绑定方式切换为浏览器 HTTP 特征，不会把 CDN 节点的握手特征误当成访客；浏览器无感 WASM 验证、点击框兜底、按会话限流（`session_rpm`）、跨子域 `sdk.js` 接口验签以及国家/地区策略全部照常生效。
+- **缓存只需注意一点**：网关的 `/__silkgate/*` 与随机后台路径默认都带了 `Cache-Control: no-store` 不缓存响应头；只有当你在 CDN 后台开启了「忽略源站缓存头」的全站强制缓存时，才需要把 `/__silkgate/*`、后台路径与动态接口排除出共享缓存。
 
-1. `trusted_proxies` 决定**信谁报的 IP**。保留本机 Nginx 地址，再从云厂商控制台复制当前的回源网段。用到 IPv6 就一起填上。只填可信代理，不能把整个互联网都加进去。
-2. `real_ip_header` 指定**去哪个请求头找访客 IP**，可选。以厂商实际覆盖写入的字段为准，常见例子有 Cloudflare 的 `CF-Connecting-IP`、阿里云的 `Ali-CDN-Real-IP` 和腾讯云 EdgeOne 的 `EO-Connecting-IP`。
+为了让 SilkGate 识别出真实访客 IP（而不是全部显示成 CDN 回源节点 IP），可以在控制台「**防护策略 → 高级设置 → CDN 与可信反向代理**」里直接点选预设，或在 `[server]` 中设置：
 
-这里的 `192.0.2.0/24` 只是示例，**一定换成自己的 CDN 回源网段**。原来的 `bind` 和 `target` 保持不变。
+- **Cloudflare（推荐，后台一键开启或加两行）**：开启 `trust_cloudflare_ips = true` 并设置 `real_ip_header = "CF-Connecting-IP"`。SilkGate 内置了 Cloudflare 官方公布的 IPv4 与 IPv6 回源网段，离线即可生效，开启 `bots.auto_sync_official_feeds = true` 后还会自动同步更新：
+
+```toml
+[server]
+trust_cloudflare_ips = true
+real_ip_header = "CF-Connecting-IP"
+```
+
+- **阿里云 CDN、腾讯云 EdgeOne 或其他 CDN**：把服务商控制台公布的回源网段加进 `trusted_proxies`（保留本机回环地址供同机 Nginx 使用），再把 `real_ip_header` 设为厂商实际覆盖写入的字段（阿里云常用 `Ali-CDN-Real-IP`，腾讯云 EdgeOne 常用 `EO-Connecting-IP`；下面的 `192.0.2.0/24` 只是示例，请换成实际的 CDN 回源网段）：
 
 ```toml
 [server]
 trusted_proxies = ["127.0.0.1/32", "::1/128", "192.0.2.0/24"]
-real_ip_header = "CF-Connecting-IP"
+real_ip_header = "Ali-CDN-Real-IP"
 ```
 
-SilkGate 从右往左看转发记录。只有确认经过了受信任的非本机代理，才会采用厂商专用请求头。中间还有 Nginx 时，保留 `$proxy_add_x_forwarded_for` 并传递厂商的请求头。保存后分别用 Wi-Fi 和手机流量打开未缓存的页面，检查实时日志里的访客 IP 是否已区分开。
+SilkGate 从右往左核对转发链路，只有确认经过了受信任的非本机代理或 Cloudflare 网段，才会采信厂商专用请求头。如果 CDN 与 SilkGate 中间还有一层 Nginx，在 Nginx 上保留 `$proxy_add_x_forwarded_for` 并透传对应请求头（例如 `proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;`）即可。保存后分别用 Wi-Fi 和手机流量打开未缓存的页面，检查实时日志里的访客 IP 是否已区分开。

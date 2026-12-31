@@ -81,6 +81,22 @@ export const help = {
     contactEmail: "显示在点击验证卡片底部，方便遇到验证问题的访客联系你。留空则隐藏。",
     legalUrl: "在验证页脚提供隐私政策或法律声明，支持以 / 开头的站内路径或完整的 HTTP、HTTPS 链接。",
     legalLabel: "留空时按访客的浏览器语言自动显示链接文字，支持 10 种语言。",
+    trustCloudflareIps:
+      "内置 Cloudflare 官方公布的 IPv4 与 IPv6 回源网段，离线即可立即生效；开启爬虫网段自动同步后还会定期检查更新。",
+    realIpHeader:
+      "仅在物理连接或可信代理链路命中可信网段 / Cloudflare 网段时采信，防止客户端伪造请求头；留空则按 X-Forwarded-For 从右向左逐跳回溯。",
+    trustedProxies:
+      "默认信任本机回环（127.0.0.1/32、::1/128）。使用跨容器 Docker 网桥或阿里云 / 腾讯云 CDN 时，请将网桥网段或 CDN 官方回源网段填入此处，以准确还原真实访客 IP 与国家归属。",
+    acmeEnabled:
+      "通过内置 ACME v2（支持 443 端口 TLS-ALPN-01 与 80 端口 HTTP-01 双通道）自动向 Let's Encrypt 申请 90 天证书，并在到期前 30 天自动续期并加载新证书，无需重启。",
+    acmeDomains:
+      "「域名和后端」中未单独配置手动 PEM 证书的具体公网域名会自动纳入申请；单站点部署或需额外补充域名时在此填写，多个域名用逗号分隔。",
+    acmeEmail:
+      "选填，用于接收 Let's Encrypt 的证书通知；留空也可正常按 RFC 8555 无邮箱模式注册签发。",
+    httpRedirectBind:
+      "用于响应 HTTP-01 证书校验，并将已配置域名的 http:// 请求 308 永久跳转到 https://。监听 443 时留空将自动尝试绑定 80 端口；若 80 端口不可用可填 off（仅开 443 也能靠 TLS-ALPN-01 签发证书）。",
+    tlsManualFiles:
+      "不使用自动签发或需要托管泛域名证书（*.example.com）时，可在此填写默认 PEM 证书链与私钥路径。",
     gearboxEnabled: "监测源站延迟和 5xx 比例，排除 SSE 和 WebSocket 长连接。仅在源站承压且新访客突增时临时要求点击确认，恢复后自动退回无感验证。",
     gearboxSensitivity: "灵敏度越高，越早介入保护源站。常规线上业务建议选「均衡」。",
   },
@@ -97,6 +113,18 @@ export const help = {
   toml: {
     title: "核心配置字段速查",
     sections: {
+      "[server]": {
+        "bind, target": '网关监听地址（如 "0.0.0.0:443" 或 "127.0.0.1:8080"）与默认后端源站 URL。',
+        trust_cloudflare_ips: "设为 true 自动信任 Cloudflare 官方 IPv4/IPv6 回源网段，默认 false。",
+        trusted_proxies: '允许传递真实访客 IP 的反向代理与 CDN 网段，默认 ["127.0.0.1/32", "::1/128"]。',
+        real_ip_header: '可选的外层 CDN 真实访客 IP 请求头，如 "CF-Connecting-IP"、"Ali-CDN-Real-IP" 或 "EO-Connecting-IP"。',
+      },
+      "[tls]": {
+        acme_enabled: "直连 443 模式下设为 true 自动申请并续期 Let's Encrypt 证书，默认 false。",
+        acme_domains: '单站点申请证书的公网域名列表，如 ["example.com", "www.example.com"]；[[sites]] 中的具体公网域名会自动纳入。',
+        "acme_email, http_redirect_bind": '可选联系邮箱，以及 HTTP 80 端口跳转监听地址（"0.0.0.0:80" 或 "off"）。',
+        "cert_file, key_file": "可选的手动默认 PEM 证书链与私钥文件路径。",
+      },
       "[security]": {
         bypass_token: "X-Silkgate-Bypass 请求头使用的免验密钥，须为 24–256 个可见 ASCII 字符，留空即停用。",
         protection_mode: '"enforce" 正式防护，"observe" 仅记录处理结果。',

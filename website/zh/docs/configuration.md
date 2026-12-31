@@ -152,11 +152,22 @@ level = "silent"
 | `target_sni` | 可选。用 IP 连接 HTTPS 后端时，可以在这里指定证书对应的服务名。 |
 | `target_ca_cert_file` | 可选。内网证书由自己签发时，填对应的 CA 证书文件。 |
 | `target_insecure_skip_verify` | `false`，保留对后端证书的检查。 |
-| `trusted_proxies` | `["127.0.0.1/32", "::1/128"]`，信任本机代理。只添加你确认可信的代理地址。 |
-| `real_ip_header` | 可选。[使用 CDN](/zh/docs/modes#cdn) 时指定传递访客真实 IP 的请求头。 |
+| `trusted_proxies` | `["127.0.0.1/32", "::1/128"]`，信任本机代理。只添加你确认可信的代理或 CDN 回源网段。 |
+| `trust_cloudflare_ips` | `false`。开启后自动信任 Cloudflare 官方公布的 IPv4 与 IPv6 回源网段（内置快照离线即生效；开启 `bots.auto_sync_official_feeds` 后还会自动同步更新）。 |
+| `real_ip_header` | 可选。[使用 CDN](/zh/docs/modes#cdn) 时指定传递访客真实 IP 的请求头，如 `"CF-Connecting-IP"`、`"Ali-CDN-Real-IP"` 或 `"EO-Connecting-IP"`。 |
 | `expose_identity_headers` | `false`。开启后通过 `X-Silkgate-*` 请求头把流量类型、会话和可用的网络信息发给后端。 |
 
-`[tls]` 下的 `cert_file` 和 `key_file` 默认都没填。[直接提供 HTTPS](/zh/docs/#https) 时证书和私钥要一起填。Nginx 管证书时保留注释即可。
+前面由 Nginx 或 Caddy 负责 HTTPS 时，`[tls]` 不用改。由 SilkGate [直接监听 `443` 提供 HTTPS](/zh/docs/#https) 时，可开启内置 Let's Encrypt 自动签发，或指定已有证书：
+
+| `[tls]` 字段 | 初始值和用途 |
+| --- | --- |
+| `acme_enabled` | `false`。直连 `443` 模式下设为 `true`，自动向 Let's Encrypt 申请并在到期前 30 天后台续期证书（同时支持 `443` 端口 `TLS-ALPN-01` 与 `80` 端口 `HTTP-01`，热替换不断连接）。 |
+| `acme_domains` | `[]`。单站点需要签发证书的公网域名列表（如 `["example.com", "www.example.com"]`）。`[[sites]]` 中未单独填手动证书的具体公网域名会自动纳入申请。 |
+| `acme_email` | 默认不填。可选的证书通知联系邮箱（留空也可按 RFC 8555 无邮箱模式正常签发）。 |
+| `http_redirect_bind` | 默认不填。当 `server.bind` 监听 `:443` 且开启 `acme_enabled` 时，若 `80` 端口空闲会自动启用，用于响应 `HTTP-01` 校验并将已配置域名的 `http://` 请求 `308` 跳转到 `https://`。也可显式填 `"0.0.0.0:80"`，或填 `"off"` 关闭（仅开 `443` 也能靠 `TLS-ALPN-01` 签发证书）。 |
+| `acme_directory_url` | 默认不填（使用 Let's Encrypt v2 正式环境）。测试时可改为 Staging 地址或其他兼容 RFC 8555 的 CA。 |
+| `acme_storage_dir` | 默认不填（保存在 `<data_dir>/acme`，私钥权限 `0600`）。 |
+| `cert_file`、`key_file` | 默认不填。手动默认 PEM 证书链与私钥路径（两项同时填写时优先于自动签发，也用于泛域名 `*.example.com` 证书）。 |
 
 ### `[[sites]]` · 域名、后端和证书
 

@@ -19,6 +19,7 @@ use super::schema::{
     BotsConfig, ConfigError, IpRuleMode, ProtectionMode, RouteGateLevel, RouteRule, SilkGateConfig,
     parse_flexible_ip_net,
 };
+use super::server::TlsPolicyPatch;
 use super::sites::SiteConfig;
 use super::toml_patch::apply_patch_to_document;
 pub(super) use super::toml_patch::set_table_item;
@@ -36,6 +37,15 @@ pub struct AdminConfigPatch {
     /// Updated opt-in upstream `X-Silkgate-*` identity/GeoIP headers toggle.
     #[serde(default)]
     pub expose_identity_headers: Option<bool>,
+    /// Updated trusted reverse-proxy / CDN origin-pull CIDRs (`[server].trusted_proxies`).
+    #[serde(default)]
+    pub trusted_proxies: Option<Vec<String>>,
+    /// Updated 1-click official Cloudflare edge CIDR trust toggle (`[server].trust_cloudflare_ips`).
+    #[serde(default)]
+    pub trust_cloudflare_ips: Option<bool>,
+    /// Updated authoritative outer-edge CDN client-IP header (`Some("")` clears back to `None`).
+    #[serde(default)]
+    pub real_ip_header: Option<String>,
     /// Updated cookie lifetime in seconds.
     #[serde(default)]
     pub cookie_ttl_secs: Option<u32>,
@@ -81,6 +91,9 @@ pub struct AdminConfigPatch {
     /// Updated non-blocking `JSONL` security event stream mode (`"off" | "file" | "stdout"`).
     #[serde(default)]
     pub logging: Option<LoggingPolicyPatch>,
+    /// Updated standalone `[tls]` / automatic ACME HTTPS settings.
+    #[serde(default)]
+    pub tls: Option<TlsPolicyPatch>,
     /// Updated multi-domain virtual-host routing & SNI TLS table (`[[sites]]`).
     #[serde(default)]
     pub sites: Option<Vec<SiteConfig>>,
@@ -173,6 +186,18 @@ impl ConfigStore {
     #[must_use]
     pub fn backing_path(&self) -> Option<&Path> {
         self.backing_path.as_deref()
+    }
+
+    /// Runs `operation` against the active [`SilkGateConfig`] under the store write lock so side-effect
+    /// commits (such as background ACME certificate publication) stay strictly serialized with Admin
+    /// patches and `SIGHUP` disk reloads.
+    pub fn with_current_locked<R>(&self, operation: impl FnOnce(&SilkGateConfig) -> R) -> R {
+        let _guard = self
+            .write_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = self.active.load();
+        operation(&current)
     }
 
     /// Re-reads and validates `silkgate.toml` from disk, swapping atomically on success.

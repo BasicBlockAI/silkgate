@@ -12,8 +12,10 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 
+use super::acme_manager::AcmeManager;
 use super::listener::ListenerError;
 use crate::config::{ConfigError, SilkGateConfig};
+use crate::core::acme_domain::parse_x509_validity_and_dns_sans;
 use crate::core::route_policy::{
     canonicalize_host_pattern, host_pattern_matches, host_pattern_matches_rfc6125_single_label,
     normalize_request_host,
@@ -26,38 +28,57 @@ struct SniSiteEntry {
 }
 
 /// Thread-safe `Rustls` SNI certificate selector supporting exact virtual-host domains,
-/// RFC 6125 single-label wildcard certificates (`*.example.com`), and a default fallback certificate.
+/// RFC 6125 single-label wildcard certificates (`*.example.com`), and an optional default fallback certificate.
 #[derive(Debug)]
 pub struct SniCertResolver {
     exact_sites: Vec<SniSiteEntry>,
     wildcard_sites: Vec<SniSiteEntry>,
-    fallback_cert: Arc<CertifiedKey>,
+    fallback_cert: Option<Arc<CertifiedKey>>,
+    covered_dns_sans: Vec<String>,
 }
 
 impl SniCertResolver {
-    fn resolve_server_name(&self, raw_server_name: Option<&str>) -> Arc<CertifiedKey> {
+    fn resolve_server_name(&self, raw_server_name: Option<&str>) -> Option<Arc<CertifiedKey>> {
         if let Some(raw_sni) = raw_server_name
             && let Some(normalized) = normalize_request_host(raw_sni)
         {
             for entry in &self.exact_sites {
                 if host_pattern_matches(&entry.host_pattern, &normalized) {
-                    return Arc::clone(&entry.certified_key);
+                    return Some(Arc::clone(&entry.certified_key));
                 }
             }
             for entry in &self.wildcard_sites {
                 if host_pattern_matches_rfc6125_single_label(&entry.host_pattern, &normalized) {
-                    return Arc::clone(&entry.certified_key);
+                    return Some(Arc::clone(&entry.certified_key));
                 }
             }
         }
-        Arc::clone(&self.fallback_cert)
+        self.fallback_cert.as_ref().map(Arc::clone)
     }
 
     /// Computes the SHA-256 leaf-certificate fingerprint that this resolver selects for `raw_host`.
     #[must_use]
     pub fn resolve_cert_sha256_for_host(&self, raw_host: Option<&str>) -> Option<[u8; 32]> {
-        let certified = self.resolve_server_name(raw_host);
+        let certified = self.resolve_server_name(raw_host)?;
         leaf_cert_sha256(&certified)
+    }
+
+    /// Checks whether any active leaf certificate's `subjectAltName` covers `canonical_host`.
+    #[must_use]
+    pub fn covers_host(&self, canonical_host: &str) -> bool {
+        let needle = canonical_host.trim().trim_end_matches('.');
+        for san in &self.covered_dns_sans {
+            if san.eq_ignore_ascii_case(needle) {
+                return true;
+            }
+            if let Some(suffix) = san.strip_prefix("*.")
+                && host_pattern_matches_rfc6125_single_label(san, needle)
+                && !suffix.is_empty()
+            {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -73,7 +94,7 @@ pub fn leaf_cert_sha256(certified_key: &CertifiedKey) -> Option<[u8; 32]> {
 
 impl ResolvesServerCert for SniCertResolver {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        Some(self.resolve_server_name(client_hello.server_name()))
+        self.resolve_server_name(client_hello.server_name())
     }
 }
 
@@ -142,9 +163,38 @@ pub fn load_gateway_rustls_server_config(
 pub fn load_gateway_rustls_bundle(
     config: &SilkGateConfig,
 ) -> Result<Option<ActiveGatewayTls>, ListenerError> {
+    load_gateway_rustls_bundle_with_acme(config, None)
+}
+
+/// Builds both the [`RustlsServerConfig`] and its [`SniCertResolver`] from manual `[tls]` / `[[sites]]`
+/// PEM files merged with any persisted/issued certificates from `acme`.
+///
+/// Manual `cert_file` / `key_file` entries always take precedence over ACME-managed certificates.
+///
+/// # Errors
+///
+/// Returns [`ListenerError`] if any configured manual PEM certificate or private key fails to load or match.
+pub fn load_gateway_rustls_bundle_with_acme(
+    config: &SilkGateConfig,
+    acme: Option<&AcmeManager>,
+) -> Result<Option<ActiveGatewayTls>, ListenerError> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     if !config.has_tls_configured() {
         return Ok(None);
     }
+
+    let mut covered_dns_sans = Vec::new();
+    let record_cert_sans = |ck: &CertifiedKey, out: &mut Vec<String>| {
+        if let Ok(leaf) = ck.end_entity_cert()
+            && let Some(meta) = parse_x509_validity_and_dns_sans(leaf.as_ref())
+        {
+            for san in meta.dns_sans {
+                if !out.contains(&san) {
+                    out.push(san);
+                }
+            }
+        }
+    };
 
     let mut key_cache: HashMap<(PathBuf, PathBuf), Arc<CertifiedKey>> = HashMap::new();
     let mut load_cached = |cert: &Path, key: &Path| -> Result<Arc<CertifiedKey>, ListenerError> {
@@ -158,7 +208,11 @@ pub fn load_gateway_rustls_bundle(
     };
 
     let explicit_default = match config.tls.files() {
-        Some((cert, key)) => Some(load_cached(cert, key)?),
+        Some((cert, key)) => {
+            let ck = load_cached(cert, key)?;
+            record_cert_sans(&ck, &mut covered_dns_sans);
+            Some(ck)
+        }
         None => None,
     };
 
@@ -171,6 +225,7 @@ pub fn load_gateway_rustls_bundle(
             continue;
         };
         let certified_key = load_cached(cert, key)?;
+        record_cert_sans(&certified_key, &mut covered_dns_sans);
         if first_site_cert.is_none() {
             first_site_cert = Some(Arc::clone(&certified_key));
         }
@@ -187,17 +242,49 @@ pub fn load_gateway_rustls_bundle(
         }
     }
 
+    let mut first_acme_cert: Option<Arc<CertifiedKey>> = None;
+    if config.tls.acme_enabled
+        && let Some(acme_mgr) = acme
+    {
+        acme_mgr.load_persisted_certs_for_config(config);
+        let managed_order = config.collect_managed_acme_domains();
+        let active_acme = acme_mgr.active_certificates();
+        for domain in &managed_order {
+            if let Some((_, ck, meta)) = active_acme.iter().find(|(d, _, _)| d == domain) {
+                for san in &meta.dns_sans {
+                    if !covered_dns_sans.contains(san) {
+                        covered_dns_sans.push(san.clone());
+                    }
+                }
+                if first_acme_cert.is_none() {
+                    first_acme_cert = Some(Arc::clone(ck));
+                }
+                let already_manual = exact_sites
+                    .iter()
+                    .any(|entry| entry.host_pattern.eq_ignore_ascii_case(domain));
+                if !already_manual {
+                    exact_sites.push(SniSiteEntry {
+                        host_pattern: domain.clone(),
+                        certified_key: Arc::clone(ck),
+                    });
+                }
+            }
+        }
+    }
+
     // Most specific wildcard (`*.api.example.com`) wins over broader (`*.example.com`).
     wildcard_sites.sort_by_key(|entry| std::cmp::Reverse(entry.host_pattern.len()));
 
-    let Some(fallback_cert) = explicit_default.or(first_site_cert) else {
+    let fallback_cert = explicit_default.or(first_site_cert).or(first_acme_cert);
+    if fallback_cert.is_none() && !config.tls.acme_enabled {
         return Ok(None);
-    };
+    }
 
     let resolver = Arc::new(SniCertResolver {
         exact_sites,
         wildcard_sites,
         fallback_cert,
+        covered_dns_sans,
     });
     let dyn_resolver: Arc<dyn ResolvesServerCert> = Arc::<SniCertResolver>::clone(&resolver);
     let mut server_config = RustlsServerConfig::builder()
@@ -272,6 +359,19 @@ impl ListenerTlsReloadHandle {
         }
     }
 
+    /// Checks whether any currently loaded TLS certificate covers `canonical_host`.
+    #[must_use]
+    pub fn active_cert_covers_host(&self, canonical_host: &str) -> bool {
+        match self {
+            Self::Unbound => false,
+            Self::Bound {
+                active_resolver, ..
+            } => active_resolver
+                .load_full()
+                .is_some_and(|resolver| resolver.covers_host(canonical_host)),
+        }
+    }
+
     /// Validates and builds replacement TLS configuration for `candidate` before committing a config update.
     ///
     /// # Errors
@@ -281,11 +381,26 @@ impl ListenerTlsReloadHandle {
         &self,
         candidate: &SilkGateConfig,
     ) -> Result<Option<ActiveGatewayTls>, ConfigError> {
+        self.prepare_update_with_acme(candidate, None)
+    }
+
+    /// Validates and builds replacement TLS configuration merging manual PEM certs with `acme`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if any configured manual PEM certificate chain or private key fails to parse or match.
+    pub fn prepare_update_with_acme(
+        &self,
+        candidate: &SilkGateConfig,
+        acme: Option<&AcmeManager>,
+    ) -> Result<Option<ActiveGatewayTls>, ConfigError> {
         match self {
             Self::Unbound => Ok(None),
-            Self::Bound { .. } => load_gateway_rustls_bundle(candidate).map_err(|err| {
-                ConfigError::Validation(format!("TLS certificate reload failed: {err}"))
-            }),
+            Self::Bound { .. } => {
+                load_gateway_rustls_bundle_with_acme(candidate, acme).map_err(|err| {
+                    ConfigError::Validation(format!("TLS certificate reload failed: {err}"))
+                })
+            }
         }
     }
 
@@ -422,26 +537,34 @@ G1Uz5B68949hkG7ozPu7DU5jFe4K4stB8EcsV0p12g8l1CErevVTZnDn
                 host_pattern: String::from("*.wild.example.test"),
                 certified_key: Arc::clone(&ck_w),
             }],
-            fallback_cert: Arc::clone(&ck_a),
+            fallback_cert: Some(Arc::clone(&ck_a)),
+            covered_dns_sans: Vec::new(),
         };
 
         // Exact match wins over wildcard:
-        assert!(Arc::ptr_eq(
-            &resolver.resolve_server_name(Some("SPECIAL.wild.example.test.")),
-            &ck_a
-        ));
+        assert!(
+            resolver
+                .resolve_server_name(Some("SPECIAL.wild.example.test."))
+                .is_some_and(|resolved| Arc::ptr_eq(&resolved, &ck_a))
+        );
         // Single-label subdomain matches wildcard:
-        assert!(Arc::ptr_eq(
-            &resolver.resolve_server_name(Some("app.wild.example.test")),
-            &ck_w
-        ));
+        assert!(
+            resolver
+                .resolve_server_name(Some("app.wild.example.test"))
+                .is_some_and(|resolved| Arc::ptr_eq(&resolved, &ck_w))
+        );
         // Two-label subdomain `a.b.wild.example.test` does NOT match RFC 6125 wildcard -> falls back:
-        assert!(Arc::ptr_eq(
-            &resolver.resolve_server_name(Some("a.b.wild.example.test")),
-            &ck_a
-        ));
+        assert!(
+            resolver
+                .resolve_server_name(Some("a.b.wild.example.test"))
+                .is_some_and(|resolved| Arc::ptr_eq(&resolved, &ck_a))
+        );
         // Missing SNI falls back:
-        assert!(Arc::ptr_eq(&resolver.resolve_server_name(None), &ck_a));
+        assert!(
+            resolver
+                .resolve_server_name(None)
+                .is_some_and(|resolved| Arc::ptr_eq(&resolved, &ck_a))
+        );
 
         // Sites-only TLS config without `[tls]` uses the first configured site cert as fallback:
         let mut cfg = SilkGateConfig::default_local();

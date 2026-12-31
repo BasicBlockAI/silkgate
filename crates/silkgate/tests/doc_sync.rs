@@ -30,6 +30,13 @@ fn collect_all_schema_keys() -> TestResult<BTreeSet<String>> {
     sample.server.real_ip_header = Some(String::from("CF-Connecting-IP"));
     sample.tls.cert_file = Some(PathBuf::from("/etc/silkgate/fullchain.pem"));
     sample.tls.key_file = Some(PathBuf::from("/etc/silkgate/privkey.pem"));
+    sample.tls.acme_email = Some(String::from("ops@example.com"));
+    sample.tls.acme_domains = vec![String::from("example.com")];
+    sample.tls.acme_directory_url = Some(String::from(
+        "https://acme-v02.api.letsencrypt.org/directory",
+    ));
+    sample.tls.acme_storage_dir = Some(PathBuf::from("./data/acme"));
+    sample.tls.http_redirect_bind = Some(String::from("0.0.0.0:80"));
     sample.admin.credentials_file = Some(PathBuf::from("./data/admin.cred"));
     sample.admin.telemetry_file = Some(PathBuf::from("./data/telemetry.json"));
     sample.admin.auth_token = Some(String::from("sg_adm_123456789012345678901234"));

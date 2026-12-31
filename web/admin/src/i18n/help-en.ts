@@ -79,6 +79,22 @@ export const help = {
     contactEmail: "Give visitors a way to report verification problems below the checkbox. Leave blank to hide it.",
     legalUrl: "Link to your privacy policy or legal notice using a path starting with / or a full HTTP or HTTPS URL.",
     legalLabel: "Leave blank to use the visitor’s browser language. Ten languages are available.",
+    trustCloudflareIps:
+      "Trusts Cloudflare’s published IPv4 and IPv6 origin-pull CIDRs immediately offline, and refreshes them automatically when official feed sync is enabled.",
+    realIpHeader:
+      "Honored only when the connecting proxy or intermediate hop belongs to trusted proxies or Cloudflare CIDRs. Leave blank to walk X-Forwarded-For right-to-left.",
+    trustedProxies:
+      "Loopback (127.0.0.1/32, ::1/128) is trusted by default. Add Docker bridge CIDRs or Alibaba Cloud / Tencent CDN origin-pull ranges here so visitor IPs, GeoIP and FCrDNS resolve accurately.",
+    acmeEnabled:
+      "Uses RFC 8555 ACME v2 (TLS-ALPN-01 on :443 plus HTTP-01 when :80 is bound) to issue Let's Encrypt ECDSA P-256 certificates and renew them 30 days before expiry without restarting.",
+    acmeDomains:
+      "Exact public domains configured in Domains & backends without a custom PEM certificate are included automatically. List domains here for single-site setups or extra hostnames.",
+    acmeEmail:
+      "Optional contact address sent to Let's Encrypt for certificate notices. Leave blank for an email-less RFC 8555 account.",
+    httpRedirectBind:
+      "Serves /.well-known/acme-challenge/* and 308-redirects configured HTTP hosts to HTTPS. Leave blank to auto-bind :80 when listening on :443, or enter off when port 80 is unavailable (:443 TLS-ALPN-01 still works).",
+    tlsManualFiles:
+      "Fallback PEM fullchain and private key for standalone HTTPS when not using ACME or for wildcard domains.",
     gearboxEnabled: "Tracks latency and 5xx errors, excluding SSE and WebSockets. A surge in new visits during overload triggers a checkbox until the origin recovers.",
     gearboxSensitivity: "Higher sensitivity steps in sooner. Balanced suits most production sites.",
   },
@@ -95,6 +111,18 @@ export const help = {
   toml: {
     title: "Quick Field Reference",
     sections: {
+      "[server]": {
+        "bind, target": 'Listener socket (e.g. "0.0.0.0:443" or "127.0.0.1:8080") and default backend URL.',
+        trust_cloudflare_ips: "true trusts official Cloudflare IPv4/IPv6 origin-pull CIDRs automatically. Defaults to false.",
+        trusted_proxies: 'Trusted reverse-proxy / CDN CIDRs allowed to forward client IPs, default ["127.0.0.1/32", "::1/128"].',
+        real_ip_header: 'Optional outer CDN client-IP header such as "CF-Connecting-IP", "Ali-CDN-Real-IP" or "EO-Connecting-IP".',
+      },
+      "[tls]": {
+        acme_enabled: "true issues and renews Let's Encrypt HTTPS certificates automatically on standalone :443. Defaults to false.",
+        acme_domains: 'Public domains for single-site setups, e.g. ["example.com", "www.example.com"]. Exact [[sites]] domains are added automatically.',
+        "acme_email, http_redirect_bind": 'Optional contact email and HTTP :80 redirect socket ("0.0.0.0:80" or "off").',
+        "cert_file, key_file": "Optional manual PEM certificate chain and private key paths.",
+      },
       "[security]": {
         bypass_token: "Shared secret for X-Silkgate-Bypass. Use 24–256 visible ASCII characters. Leave empty to disable.",
         protection_mode: '"enforce" applies rules. "observe" only logs decisions.',

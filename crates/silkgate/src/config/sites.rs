@@ -1,11 +1,13 @@
 //! Virtual-host site origin routing and per-domain SNI TLS certificate configuration (`[[sites]]`).
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::schema::SilkGateConfig;
 use super::server::ServerConfig;
+use crate::core::acme_domain::{LETS_ENCRYPT_PRODUCTION_DIRECTORY, canonicalize_acme_domain};
 use crate::core::route_policy::{
     host_pattern_matches, host_pattern_matches_rfc6125_single_label, normalize_request_host,
 };
@@ -91,10 +93,107 @@ impl<'a> From<&'a ServerConfig> for ResolvedUpstreamOrigin<'a> {
 }
 
 impl SilkGateConfig {
-    /// Returns `true` when standalone HTTPS termination is configured via `[tls]` or any `[[sites]]` entry.
+    /// Returns `true` when standalone HTTPS termination is configured via manual PEM files or built-in ACME.
     #[must_use]
     pub fn has_tls_configured(&self) -> bool {
-        self.tls.files().is_some() || self.sites.iter().any(|site| site.tls_files().is_some())
+        self.tls.acme_enabled
+            || self.tls.files().is_some()
+            || self.sites.iter().any(|site| site.tls_files().is_some())
+    }
+
+    /// Resolves the `0700` directory storing `0600` ACME account key and issued PEM certificates.
+    #[must_use]
+    pub fn acme_storage_dir(&self) -> PathBuf {
+        if let Some(explicit) = &self.tls.acme_storage_dir {
+            return explicit.clone();
+        }
+        match self.security.master_secret_file.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join("acme"),
+            _ => PathBuf::from("./data/acme"),
+        }
+    }
+
+    /// Resolves the effective RFC 8555 ACME v2 directory URL.
+    #[must_use]
+    pub fn effective_acme_directory_url(&self) -> &str {
+        self.tls
+            .acme_directory_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .unwrap_or(LETS_ENCRYPT_PRODUCTION_DIRECTORY)
+    }
+
+    /// Collects all unique canonical public DNS domains managed automatically by ACME when `tls.acme_enabled` is `true`.
+    #[must_use]
+    pub fn collect_managed_acme_domains(&self) -> Vec<String> {
+        if !self.tls.acme_enabled {
+            return Vec::new();
+        }
+        let mut domains = Vec::new();
+        for raw in &self.tls.acme_domains {
+            if let Ok(domain) = canonicalize_acme_domain(raw)
+                && !domains.contains(&domain)
+            {
+                domains.push(domain);
+            }
+        }
+        for site in &self.sites {
+            if site.tls_files().is_some() {
+                continue;
+            }
+            if let Ok(domain) = canonicalize_acme_domain(&site.host)
+                && !domains.contains(&domain)
+            {
+                domains.push(domain);
+            }
+        }
+        domains
+    }
+
+    /// Lists wildcard `[[sites]]` hosts (`*.example.com`) lacking manual `cert_file`/`key_file` when `tls.acme_enabled` is `true`.
+    #[must_use]
+    pub fn skipped_wildcard_acme_hosts(&self) -> Vec<String> {
+        if !self.tls.acme_enabled {
+            return Vec::new();
+        }
+        let mut wildcards = Vec::new();
+        for site in &self.sites {
+            let trimmed = site.host.trim();
+            if trimmed.starts_with("*.") && site.tls_files().is_none() {
+                let lowered = trimmed.to_ascii_lowercase();
+                if !wildcards.contains(&lowered) {
+                    wildcards.push(lowered);
+                }
+            }
+        }
+        wildcards
+    }
+
+    /// Resolves the optional HTTP `:80` `HTTP-01` challenge and `http:// -> https://` `308` redirect socket address,
+    /// returning `(socket_addr, is_explicit)` when active.
+    #[must_use]
+    pub fn resolve_http_redirect_bind(&self) -> Option<(SocketAddr, bool)> {
+        if !self.has_tls_configured() {
+            return None;
+        }
+        if let Some(raw_bind) = self.tls.http_redirect_bind.as_deref() {
+            let trimmed = raw_bind.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("off")
+                || trimmed.eq_ignore_ascii_case("none")
+            {
+                return None;
+            }
+            return trimmed.parse::<SocketAddr>().ok().map(|addr| (addr, true));
+        }
+        if self.tls.acme_enabled
+            && let Ok(main_addr) = self.server.bind.trim().parse::<SocketAddr>()
+            && main_addr.port() == 443
+        {
+            return Some((SocketAddr::new(main_addr.ip(), 80), false));
+        }
+        None
     }
 
     /// Returns `true` when any `[[routes]]` rule specifies an explicit `host` domain filter.

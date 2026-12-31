@@ -52,7 +52,7 @@ If a separate Nginx container joins that network, use `proxy_pass http://silkgat
 Browser -> SilkGate :443 -> App :3000
 ```
 
-SilkGate handles HTTPS directly. [Install your certificate and key](/docs/#https) and keep the app port private. SilkGate can also reach an HTTPS backend or a local socket such as `unix:///run/app.sock`.
+SilkGate handles HTTPS directly. [Enable built-in Let's Encrypt issuance (`acme_enabled = true`) or install your own certificate](/docs/#https) and keep the app port private. SilkGate can also reach an HTTPS backend or a local socket such as `unix:///run/app.sock`.
 
 ## Multiple domains on one server {#multi-site}
 
@@ -61,7 +61,7 @@ One SilkGate service can protect several domains. Choose a setup based on which 
 | Current setup | How requests reach the app | What to configure |
 | --- | --- | --- |
 | **Nginx or Caddy handles HTTPS** | Forward each site to `http://127.0.0.1:8080` and keep the visitor's `Host`. | Add `[[sites]]` entries with `host` and `target`. Add `host` to any `[[routes]]` rule that should apply to selected domains. |
-| **SilkGate handles HTTPS on port `443`** | SilkGate chooses the certificate and sends the request to the domain's backend. | Set the default certificate in `[tls]`. Add `cert_file` and `key_file` to sites that need their own certificate. |
+| **SilkGate handles HTTPS on port `443`** | SilkGate chooses the certificate and sends the request to the domain's backend. | Enable `acme_enabled = true` under `[tls]` (automatically certifies exact public `[[sites]]` domains), or set manual `cert_file` and `key_file` paths. |
 | **ForwardAuth or `silkgate-nginx`** | Nginx, Caddy or Traefik keeps serving files and choosing backends. | Leave out `[[sites]]`. Add `host = "chat.example.com"` to protection rules for that domain. |
 
 The first setup also works with proxy sites managed through 1Panel or aaPanel. In Nginx, keep `proxy_set_header Host $http_host;` as shown in the [quickstart](/docs/#whole-site).
@@ -121,19 +121,27 @@ silkgate init --traefik
 
 ## Cloudflare, Alibaba Cloud or Tencent Cloud CDN {#cdn}
 
-A CDN answers some requests from a nearby copy. SilkGate only sees requests the CDN sends back to your server. Keep the console, `/__silkgate/`, protected pages, APIs and personalized responses out of shared caches.
+Sites behind Cloudflare, Alibaba Cloud CDN or Tencent EdgeOne work with SilkGate out of the box—you do **not** get false blocks because a CDN terminates TLS:
 
-If all visitors appear to have the same IP, SilkGate may only see the CDN node. Under `[server]`, set two things.
+- **What adapts automatically:** When requests arrive through a trusted CDN or reverse proxy, SilkGate automatically switches pass-cookie binding from raw TLS handshake traits to client HTTP traits so legitimate visitors are never challenged repeatedly. Browser WASM verification, Checkbox fallback, per-session rate limits (`session_rpm`), cross-subdomain `sdk.js` request signing, and GeoIP country rules all remain 100% effective.
+- **Caching rule to check:** `/__silkgate/*` and the console path already emit `Cache-Control: no-store`. Only add a CDN cache-bypass rule for `/__silkgate/*`, your console path, and personalized HTML/APIs if your CDN is configured to ignore origin `Cache-Control` headers.
 
-1. `trusted_proxies` lists **which servers can report a visitor address**. Keep local Nginx and add the current origin-facing address ranges from your provider, including IPv6 if used. Only trust known proxies. Never add the entire internet.
-2. `real_ip_header` optionally names **where the CDN writes that address**. Choose the header your provider actually overwrites, such as `CF-Connecting-IP` (Cloudflare), `Ali-CDN-Real-IP` (Alibaba Cloud) or `EO-Connecting-IP` (Tencent EdgeOne).
+To make sure SilkGate sees each visitor's real IP (instead of the CDN edge node IP), open **Policy Studio → Advanced settings → CDN & trusted reverse proxies** or configure `[server]`:
 
-Here `192.0.2.0/24` is an example range. **Replace it** with your CDN's real ranges. Keep your existing `bind` and `target`.
+- **Cloudflare (1-click / 2 lines):** Enable `trust_cloudflare_ips = true` and `real_ip_header = "CF-Connecting-IP"`. SilkGate includes Cloudflare's official IPv4 and IPv6 origin-pull CIDRs offline and refreshes them automatically when `bots.auto_sync_official_feeds = true`:
+
+```toml
+[server]
+trust_cloudflare_ips = true
+real_ip_header = "CF-Connecting-IP"
+```
+
+- **Alibaba Cloud CDN, Tencent EdgeOne or other CDNs:** Add your provider's published origin-pull CIDRs to `trusted_proxies` (keeping loopback for local Nginx) and set `real_ip_header` to the header your CDN overwrites (`Ali-CDN-Real-IP` on Alibaba Cloud, `EO-Connecting-IP` on Tencent EdgeOne; replace `192.0.2.0/24` below with your CDN's real ranges):
 
 ```toml
 [server]
 trusted_proxies = ["127.0.0.1/32", "::1/128", "192.0.2.0/24"]
-real_ip_header = "CF-Connecting-IP"
+real_ip_header = "Ali-CDN-Real-IP"
 ```
 
-SilkGate reads forwarded addresses from right to left. It only uses the special header with a trusted non-local proxy in the chain. If Nginx sits in between, keep `$proxy_add_x_forwarded_for` and pass the CDN header through. Apply the change, then visit an uncached page over Wi-Fi and mobile data. Look for two different visitor addresses in Live Inspector.
+SilkGate reads forwarded addresses from right to left and only honors `real_ip_header` when a trusted non-local proxy or Cloudflare CIDR is verified in the chain. If Nginx sits between the CDN and SilkGate, keep `$proxy_add_x_forwarded_for` and forward the CDN header (`proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;`). Apply the change, then visit an uncached page over Wi-Fi and mobile data and confirm two distinct visitor IPs appear in Live Inspector.

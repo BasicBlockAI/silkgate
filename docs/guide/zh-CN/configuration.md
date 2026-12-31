@@ -97,7 +97,19 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ### 不用 Nginx，直接监听 443
 
-确认 `443` 端口空闲，在服务器防火墙和云安全组放行 TCP `443`（用 HTTP 验证证书时一并放行 `80`）。将证书和私钥复制为 `silkgate` 服务账号可读：
+确认 `443` 端口空闲，在服务器防火墙和云安全组放行 TCP `443`（想开启 `HTTP-01` 与 `http://` 自动跳转 `https://` 时一并放行 `80`）。推荐直接开启内置 Let's Encrypt 自动签发与续期（免装 Certbot）：
+
+```toml
+[server]
+bind = "0.0.0.0:443"
+target = "http://127.0.0.1:3000"
+
+[tls]
+acme_enabled = true
+acme_domains = ["example.com"]
+```
+
+如果使用现有 PEM 证书（或泛域名证书），先将证书和私钥复制为 `silkgate` 服务账号可读（`0644` / `0600`），再在 `[tls]` 下填 `cert_file` 与 `key_file`：
 
 ```bash
 sudo install -o silkgate -g silkgate -m 0644 \
@@ -106,23 +118,9 @@ sudo install -o silkgate -g silkgate -m 0600 \
   /etc/letsencrypt/live/example.com/privkey.pem /etc/silkgate/privkey.pem
 ```
 
-打开 `/etc/silkgate/silkgate.toml` 修改原有的 `[server]` 与 `[tls]` 配置项：
-
-```toml
-[server]
-bind = "0.0.0.0:443"
-target = "http://127.0.0.1:3000"
-
-[tls]
-cert_file = "/etc/silkgate/fullchain.pem"
-key_file = "/etc/silkgate/privkey.pem"
-```
-
 接着[检查配置并启动服务](#systemd)。
 
-要接入其他 HTTPS 域名，在 `[[sites]]` 里指定域名（`host`）和后端地址（`target`）。如果该站点需要单独的证书，请同时设置 `cert_file` 和 `key_file`。SilkGate 会通过 SNI 选择证书。
-
-每次证书续期后，重新复制该域名的证书和私钥，再运行 `sudo systemctl reload silkgate`。
+要接入其他 HTTPS 域名，在 `[[sites]]` 里指定域名（`host`）和后端地址（`target`）。已开启 `acme_enabled = true` 时会自动为具体公网域名申请和续期证书并通过 SNI 选择证书；泛域名或自有证书可在该站点下单独设置 `cert_file` 和 `key_file`。
 
 <a id="docker"></a>
 

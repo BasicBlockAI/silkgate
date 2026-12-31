@@ -152,4 +152,99 @@ describe("Visual policy changes", () => {
       assert.equal(editAdvanced(config, { apiSigDomainsInput: badDomains }), null);
     }
   });
+
+  it("diffs CDN presets, trusted_proxies, real_ip_header, and standalone ACME Auto-HTTPS settings", () => {
+    const {
+      applyCdnPreset,
+      detectActiveCdnPreset,
+      appendTrustedProxyEntry,
+      deduceEligibleSiteAcmeDomains,
+    } = loadTsModule("../src/utils/policy-helpers.ts");
+
+    assert.equal(detectActiveCdnPreset(false, ""), "standard_xff");
+    assert.deepEqual(applyCdnPreset("cloudflare"), {
+      trustCloudflareIps: true,
+      realIpHeader: "CF-Connecting-IP",
+    });
+    assert.equal(detectActiveCdnPreset(true, "CF-Connecting-IP"), "cloudflare");
+    assert.equal(detectActiveCdnPreset(false, "Ali-CDN-Real-IP"), "aliyun_cdn");
+    assert.equal(detectActiveCdnPreset(false, "EO-Connecting-IP"), "tencent_eo");
+    assert.equal(
+      appendTrustedProxyEntry("127.0.0.1/32, ::1/128", "172.18.0.2"),
+      "127.0.0.1/32, ::1/128, 172.18.0.2",
+    );
+    assert.equal(
+      appendTrustedProxyEntry("127.0.0.1/32, 172.18.0.2/32", "172.18.0.2"),
+      "127.0.0.1/32, 172.18.0.2/32",
+    );
+
+    assert.deepEqual(
+      editAdvanced(config, {
+        trustCloudflareIps: true,
+        realIpHeader: " CF-Connecting-IP ",
+        trustedProxiesInput: "127.0.0.1/32, ::1/128, 172.18.0.0/16",
+      }),
+      {
+        trust_cloudflare_ips: true,
+        real_ip_header: "CF-Connecting-IP",
+        trusted_proxies: ["127.0.0.1/32", "::1/128", "172.18.0.0/16"],
+      },
+    );
+    for (const badHeader of ["Host", "X-Forwarded-Proto", "X-Silkgate-Sig", "bad header"]) {
+      assert.equal(editAdvanced(config, { realIpHeader: badHeader }), null);
+    }
+    assert.equal(editAdvanced(config, { trustedProxiesInput: "0.0.0.0/0" }), null);
+
+    // ACME requires at least one public domain when [[sites]] has none and manual TLS is unset:
+    assert.equal(editAdvanced(config, { tlsAcmeEnabled: true }), null);
+    assert.deepEqual(
+      editAdvanced(config, {
+        tlsAcmeEnabled: true,
+        tlsAcmeDomainsInput: " App.Example.COM. , www.example.com ",
+        tlsAcmeEmail: " ops@example.com ",
+        tlsHttpRedirectBind: "0.0.0.0:80",
+      }),
+      {
+        tls: {
+          acme_enabled: true,
+          acme_domains: ["app.example.com", "www.example.com"],
+          acme_email: "ops@example.com",
+          http_redirect_bind: "0.0.0.0:80",
+        },
+      },
+    );
+    for (const badAcmeDomain of ["*.example.com", "127.0.0.1", "localhost", "dev.local"]) {
+      assert.equal(
+        editAdvanced(config, { tlsAcmeEnabled: true, tlsAcmeDomainsInput: badAcmeDomain }),
+        null,
+      );
+    }
+    for (const badBind of ["80", "example.com:80", "0.0.0.0:70000"]) {
+      assert.equal(editAdvanced(config, { tlsHttpRedirectBind: badBind }), null);
+    }
+    assert.equal(editAdvanced(config, { tlsCertFile: "/etc/ssl/fullchain.pem" }), null);
+
+    // Multi-site configuration automatically deduces exact public domains and skips wildcards/custom-cert sites:
+    const deduced = deduceEligibleSiteAcmeDomains([
+      { host: "Chat.Example.com", target: "http://127.0.0.1:8000" },
+      { host: "*.blog.example.com", target: "http://127.0.0.1:8001" },
+      {
+        host: "manual.example.com",
+        target: "http://127.0.0.1:8002",
+        cert_file: "/etc/ssl/m.crt",
+        key_file: "/etc/ssl/m.key",
+      },
+    ]);
+    assert.deepEqual(deduced, {
+      eligible: ["chat.example.com"],
+      skippedWildcards: ["*.blog.example.com"],
+    });
+    const multiSiteCfg = {
+      ...config,
+      sites: [{ host: "chat.example.com", target: "http://127.0.0.1:8000" }],
+    };
+    assert.deepEqual(editAdvanced(multiSiteCfg, { tlsAcmeEnabled: true }), {
+      tls: { acme_enabled: true },
+    });
+  });
 });

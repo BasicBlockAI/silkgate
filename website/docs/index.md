@@ -19,7 +19,13 @@ After   Browser → Nginx :443 → SilkGate :8080 → App :3000
 | No Nginx, and port `443` is free | **[B · Let SilkGate serve HTTPS](#https)** |
 | Docker or Docker Compose | **[C · Run SilkGate in Docker](#docker)** |
 
-**Follow just one setup.** Each one takes you through to signing in.
+**Follow just one setup.** Each one takes you through to signing in. Already running SilkGate? Jump to [upgrading without losing settings or sessions](#upgrade).
+
+::: tip Already behind Cloudflare, Alibaba Cloud CDN or Tencent EdgeOne?
+Keep your CDN turned on—you don't need to disable it or worry about false blocks. When a CDN terminates HTTPS in front, SilkGate adapts pass-cookie binding automatically, while browser WASM verification, Checkbox fallback, per-session rate limits, signed APIs and country rules all continue to work.
+
+Once you sign in to the console, open **Policy Studio → Advanced settings → CDN & trusted reverse proxies** and select **Cloudflare** (or paste your CDN's origin-pull CIDRs) so visitor IPs resolve accurately. `/__silkgate/*` and the console path already send `Cache-Control: no-store`; only add a CDN cache-bypass rule for `/__silkgate/*` if you force full-site caching that ignores origin `Cache-Control` headers. See [CDN setup](/docs/modes#cdn).
+:::
 
 The examples use Ubuntu or Debian. Setups A and B use systemd. We'll assume your app is already running, your domain is `example.com` and your app listens on port `3000`. Substitute your own domain and port throughout.
 
@@ -304,11 +310,18 @@ If Nginx serves a site's static files directly, follow the [ForwardAuth instruct
 
 ## B · Let SilkGate serve HTTPS {#https}
 
-Use this setup if your app is running, you don't have Nginx and port `443` is free. SilkGate will use your certificate to serve the site over HTTPS. To add another domain and certificate on the same port, follow [step B5](#https-multi-site).
+Use this setup if your app is running, you don't have Nginx and port `443` is free. SilkGate can request and renew a **Let's Encrypt** certificate automatically (no Certbot needed), or use PEM certificate files you already have. To add another domain on the same port, follow [step B5](#https-multi-site).
 
 ### B1. Check your domain, ports and app
 
-Point your domain's A record at the server's public IPv4 address. Allow incoming TCP traffic on port `443` in your cloud firewall and on the server.
+Point your domain's A record at the server's public IPv4 address. Allow incoming TCP traffic on port `443` (and port `80` if you also want automatic `http://` → `https://` redirects) in your cloud firewall and on the server.
+
+If you use UFW, allow both ports:
+
+```bash
+sudo ufw allow 443/tcp
+sudo ufw allow 80/tcp
+```
 
 Run these commands **on the server**.
 
@@ -328,46 +341,41 @@ Install SilkGate.
 curl -fsSL https://silkgate.io/install.sh | sudo sh
 ```
 
-This creates the `silkgate` account you'll use for the certificate files.
+### B2. Choose automatic Let's Encrypt or existing certificate files
 
-### B2. Get an HTTPS certificate
-
-**Already have a certificate and private key?** Skip the certificate request and use your existing files.
-
-Otherwise, you can request a certificate with [Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html#standalone). The HTTP validation method below requires public access to TCP port `80`. Leave that port free for Certbot during issuance and renewal.
-
-If you already use UFW, allow the required ports.
-
-```bash
-sudo ufw allow 443/tcp
-sudo ufw allow 80/tcp
-```
-
-Install Certbot **on the server**. Replace `example.com` with your domain and follow the prompts.
-
-```bash
-sudo apt update && sudo apt install -y certbot
-sudo certbot certonly --standalone -d example.com
-```
-
-Certbot will print the paths to your certificate and private key.
-
-The `silkgate` service account usually can't read files under `/etc/letsencrypt/live`. Give it its own copies. Replace the source paths below with the actual paths to your files.
+- **Option 1 (Recommended — automatic Let's Encrypt, no Certbot):** Skip straight to **B3**! SilkGate requests a 90-day certificate automatically on startup (works over port `443` `TLS-ALPN-01` even when port `80` is closed, and uses port `80` for `HTTP-01` + `http://` → `https://` redirects when port `80` is free) and renews 30 days before expiry without restarting.
+- **Option 2 (Use your own PEM certificate or a wildcard `*.example.com` certificate):** Copy your fullchain and private key to `/etc/silkgate/` so the unprivileged `silkgate` service account can read them:
 
 ```bash
 sudo install -o silkgate -g silkgate -m 0644 \
-  /etc/letsencrypt/live/example.com/fullchain.pem /etc/silkgate/fullchain.pem
+  /path/to/fullchain.pem /etc/silkgate/fullchain.pem
 sudo install -o silkgate -g silkgate -m 0600 \
-  /etc/letsencrypt/live/example.com/privkey.pem /etc/silkgate/privkey.pem
+  /path/to/privkey.pem /etc/silkgate/privkey.pem
 ```
 
-### B3. Set the app address and certificate paths
+### B3. Set the app address and HTTPS settings
 
 ```bash
 sudo nano /etc/silkgate/silkgate.toml
 ```
 
-Find the existing `[server]` and `[tls]` sections. Edit them in place and remove any leading `#` from the certificate settings.
+Find the existing `[server]` and `[tls]` sections and edit them in place.
+
+**If using Option 1 (automatic Let's Encrypt):** replace `example.com` with your actual public domain (you can list several, such as `["example.com", "www.example.com"]`):
+
+```toml
+[server]
+bind = "0.0.0.0:443"
+target = "http://127.0.0.1:3000"
+
+[tls]
+acme_enabled = true
+acme_domains = ["example.com"]
+```
+
+To receive Let's Encrypt expiry notices, you can also add `acme_email = "ops@example.com"` under `[tls]`.
+
+**If using Option 2 (manual PEM files):** point `cert_file` and `key_file` to the files you copied in B2 instead:
 
 ```toml
 [server]
@@ -379,15 +387,13 @@ cert_file = "/etc/silkgate/fullchain.pem"
 key_file = "/etc/silkgate/privkey.pem"
 ```
 
-Set `target` to the app address you tested in B1. The address `0.0.0.0:443` accepts HTTPS connections on the server's IPv4 addresses.
-
-Leave `protection_mode = "observe"` under `[security]`.
+Set `target` to the app address you tested in B1. Leave `protection_mode = "observe"` under `[security]`.
 
 Press **Ctrl+O**, **Enter**, then **Ctrl+X** to save and exit.
 
 ### B4. Start SilkGate and test HTTPS
 
-Check the configuration and certificate permissions.
+Check the configuration before starting.
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
@@ -402,7 +408,7 @@ sudo journalctl -u silkgate -n 30 --no-pager
 
 Save the **`Secret Path`, `Username` and `Password`** from the log. The initial password is printed only when the account is created.
 
-Test HTTPS from the server using your own domain. This command connects directly to the local listener and checks the certificate against the domain.
+If you enabled `acme_enabled = true`, wait a few seconds for Let's Encrypt to complete the first certificate check (you can watch progress with `sudo journalctl -u silkgate -f` or in the Web Console under **Advanced settings → Standalone HTTPS**). Then test HTTPS from the server:
 
 ```bash
 curl -i --resolve example.com:443:127.0.0.1 https://example.com/
@@ -410,52 +416,35 @@ curl -i --resolve example.com:443:127.0.0.1 https://example.com/
 
 If you get the same response as in B1, SilkGate is serving your app over HTTPS.
 
-::: warning Update the certificate copies after renewal
-After each successful renewal, repeat the two certificate copy commands in B2, then run:
+::: tip Automatic vs. manual certificate renewals
+With `acme_enabled = true`, SilkGate saves certificates under `/var/lib/silkgate/data/acme/` (`0600`) and renews them automatically 30 days before expiry with `0 ms` hot swap—nothing to run by hand.
 
-```bash
-sudo systemctl reload silkgate
-```
-
-You can put all three commands in a Certbot deploy hook to run them automatically.
+If you used manual `cert_file` and `key_file` copies (Option 2), repeat the two `sudo install` copy commands in B2 after renewing your certificate and run `sudo systemctl reload silkgate`.
 :::
 
 ### B5. Add another HTTPS domain {#https-multi-site}
 
 **Skip this section if this server serves only one domain.**
 
-SilkGate uses the domain sent by the browser during the TLS handshake to choose a certificate. This is called SNI. Each domain can also use a different backend.
+SilkGate uses SNI during the TLS handshake to pick the right certificate and backend for each domain. Point the new domain's DNS A record at this server first. This example adds `chat.example.com` backed by port `8000`.
 
-Point the new domain at this server and obtain its certificate using the certificate request instructions in B2. SilkGate is already listening on port `443`. Use the separate filenames below for the new certificate and private key. This example uses `chat.example.com` and a backend on port `8000`.
-
-1. Copy the new domain's certificate and private key to `/etc/silkgate/`. These commands let the `silkgate` account read both files and set the private key’s permissions to `0600`:
-
-```bash
-sudo install -o silkgate -g silkgate -m 0644 \
-  /etc/letsencrypt/live/chat.example.com/fullchain.pem /etc/silkgate/chat-fullchain.pem
-sudo install -o silkgate -g silkgate -m 0600 \
-  /etc/letsencrypt/live/chat.example.com/privkey.pem /etc/silkgate/chat-privkey.pem
-```
-
-2. Add a `[[sites]]` entry in `/etc/silkgate/silkgate.toml` with that domain's backend and certificate files:
+- **With `acme_enabled = true`:** You don't need to edit `acme_domains` or copy certificate files. Add the new domain in the Web Console (**Policy Studio → Route rules → Add site**) or add a `[[sites]]` entry in `/etc/silkgate/silkgate.toml`:
 
 ```toml
 [[sites]]
 host = "chat.example.com"
 target = "http://127.0.0.1:8000"
-cert_file = "/etc/silkgate/chat-fullchain.pem"
-key_file = "/etc/silkgate/chat-privkey.pem"
 ```
 
-3. Run these commands one at a time. If the configuration check succeeds, reload SilkGate and test the new domain’s certificate and response locally:
+As soon as you save in the console (or run `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`), SilkGate automatically obtains and renews a Let's Encrypt certificate for `chat.example.com` in the background. (Wildcard entries like `*.example.com` still require manual `cert_file` and `key_file` paths.)
+
+- **With manual PEM files:** Copy the new certificate and private key into `/etc/silkgate/` with `sudo install` (`0644` / `0600` owned by `silkgate:silkgate`), include `cert_file` and `key_file` on that `[[sites]]` block, and run `sudo systemctl reload silkgate`.
+
+Test the new domain locally once issued:
 
 ```bash
-sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
-sudo systemctl reload silkgate
 curl -i --resolve chat.example.com:443:127.0.0.1 https://chat.example.com/
 ```
-
-Check that `curl` accepts the certificate and the new app returns its usual response. After each renewal, repeat the two copy commands for this domain and reload SilkGate.
 
 **Setup B is complete.** [Sign in and check your traffic](#login).
 
@@ -723,6 +712,50 @@ If you're editing rules by hand, put the appropriate `level = "exempt"` rules ab
 Follow the [console walkthrough](/docs/onboarding) before switching to **Enforce** (`enforce`). If your website and mobile app share an endpoint, read [handling shared APIs](/docs/configuration#shared-api) first.
 :::
 
+## Upgrade to a new version without losing settings or sessions {#upgrade}
+
+Upgrading preserves all five local state files automatically:
+
+- `silkgate.toml` (sites, routes, crawler rules and comments)
+- `admin.cred` (your `Secret Path` and console password)
+- `master.key` (verified visitors keep their active pass cookies—no re-verification storm)
+- `telemetry.json` and `events.jsonl` (`24h` / `7d` traffic charts and request logs)
+- `silkgate-*.mmdb` and `acme/` (offline GeoIP databases and issued HTTPS certificates)
+
+### Linux binary (`install.sh`)
+
+Re-run the same installer command **on the server**:
+
+```bash
+curl -fsSL https://silkgate.io/install.sh | sudo sh
+```
+
+When an existing installation is detected, `install.sh` leaves `/etc/silkgate/silkgate.toml` untouched, backs up the previous executable to `/usr/local/bin/silkgate.prev`, runs `silkgate check` against your configuration before restarting (rolling back automatically if the check fails), and restarts `silkgate` if the service is active.
+
+To roll back to the previous binary version in one command:
+
+```bash
+sudo install -m 0755 /usr/local/bin/silkgate.prev /usr/local/bin/silkgate && sudo systemctl restart silkgate
+```
+
+### Docker Compose (`silkgate-nginx` C1)
+
+In your Compose directory (keeping your `./silkgate-state:/var/lib/silkgate` volume mount):
+
+```bash
+docker compose pull web && docker compose up -d --no-deps web
+```
+
+### Standalone Docker container (C2)
+
+Pull the new image and recreate the container with the same `-v silkgate-config:/etc/silkgate -v silkgate-data:/var/lib/silkgate/data` volumes:
+
+```bash
+docker pull ghcr.io/basicblockai/silkgate:latest
+docker stop silkgate && docker rm silkgate
+# Re-run your `docker run ...` command from C2 with the same two `-v` volume mounts
+```
+
 ## Roll back in 10 seconds or uninstall {#rollback}
 
 If something breaks after the switch, restore the original route first. Once the site works again, you can decide whether to uninstall SilkGate.
@@ -887,6 +920,8 @@ Set these on the systemd service or container. Environment variables take preced
 | `SILKGATE_EVENT_LOG` | Request log destination, `logging.event_log`. Choose `off`, `file` or `stdout`. |
 | `SILKGATE_LOG_SCOPE` | Recorded requests, `logging.scope`. Choose `security`, `blocked` or `all`. |
 | `SILKGATE_LOG_DETAIL` | Log record detail, `logging.detail`. Choose `minimal`, `standard` or `forensic`. |
+| `SILKGATE_AUTO_INJECT_SDK` | Automatic `<head>` `sdk.js` injection (`true` or `false`), `security.auto_inject_sdk`. |
+| `SILKGATE_TRUST_CLOUDFLARE_IPS` | Trust official Cloudflare edge CIDRs (`true` or `false`), `server.trust_cloudflare_ips`. |
 
 ### Installer variables
 

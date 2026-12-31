@@ -151,6 +151,9 @@
 .feeds strong { color: var(--fg); }
 .discovery-box { margin-top: 12px; padding: 13px 15px; border: 1px solid var(--border); border-radius: 11px; background: var(--bg); display: grid; gap: 11px; font-size: 13px; }
 .discovery-box .notice { margin-top: 0; }
+.acme-status-box { padding: 13px 15px; border: 1px solid var(--border); border-radius: 11px; background: var(--bg); display: grid; gap: 10px; font-size: 13px; }
+.acme-domain-list { display: grid; gap: 8px; }
+.acme-domain-row { padding-top: 8px; border-top: 1px solid var(--border); display: grid; gap: 4px; }
 .discovery-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
 .discovery-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
 .discovery-conflicts { margin: 6px 0 0; padding-left: 18px; color: var(--fg-secondary); display: grid; gap: 4px; }
@@ -369,7 +372,7 @@
   .dock kbd { display: none; }
   .dock .tools { gap: 7px; }
   .dock .btn, .dock .btn-primary { font-size: 12px; padding: 9px; }
-  .settings .badge { font-size: 11px; }
+  .settings .badge { font-size: 11px; white-space: nowrap; flex-shrink: 0; }
   .dispositions .seg-group { max-width: 100%; }
   .dispositions .seg-btn { padding-inline: 7px; }
 }

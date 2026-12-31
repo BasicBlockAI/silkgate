@@ -72,7 +72,10 @@ pub(super) async fn handle_post_validate_toml(
     let response = match state
         .config
         .validate_raw_toml_with(&payload.toml, |candidate| {
-            state.tls_listener.prepare_update(candidate).map(|_| ())
+            state
+                .tls_listener
+                .prepare_update_with_acme(candidate, Some(&state.acme))
+                .map(|_| ())
         }) {
         Ok(summary) => RawTomlValidateResponse {
             valid: true,
@@ -100,9 +103,14 @@ pub(super) async fn handle_put_raw_toml(
 
     match state.config.apply_raw_toml_and_commit(
         &payload.toml,
-        |candidate| state.tls_listener.prepare_update(candidate),
+        |candidate| {
+            state
+                .tls_listener
+                .prepare_update_with_acme(candidate, Some(&state.acme))
+        },
         |updated, prepared_tls| {
             state.tls_listener.commit_update(prepared_tls);
+            state.acme.notify_config_changed(updated);
             state.upstream.notify_config_reloaded();
             state.geoip.reload_if_changed(&updated.geoip);
             state
@@ -112,7 +120,10 @@ pub(super) async fn handle_put_raw_toml(
             state
                 .metrics
                 .reconcile_site_trends(&updated.configured_site_trend_keys());
-            state.bot_feeds.reconcile_configured_specs(&updated.bots);
+            state.bot_feeds.reconcile_configured_specs_with_cdn(
+                &updated.bots,
+                updated.server.trust_cloudflare_ips,
+            );
         },
     ) {
         Ok(updated) => {

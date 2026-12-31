@@ -212,6 +212,10 @@ export const adminApi = {
     apiFetch<AdminConfigResponse>("api/bots/feeds/sync", token, {
       method: "POST",
     }),
+  retryAcme: (token: string) =>
+    apiFetch<AdminConfigResponse>("api/tls/acme/retry", token, {
+      method: "POST",
+    }),
   discoverOrigin: (token: string, host?: string, draftTarget?: OriginDiscoveryDraftTarget) => {
     const hasPayload = host !== undefined || draftTarget !== undefined;
     return apiFetch<OriginAgentDiscoveryReport>(

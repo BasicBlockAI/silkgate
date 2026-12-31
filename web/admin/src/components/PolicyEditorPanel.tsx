@@ -34,26 +34,41 @@ export interface StudioProps {
   crawlerJump: number;
   tomlJump: number;
   loggingJump?: number;
+  cdnJump?: number;
   write: ApplyConfig;
   expired: () => void;
   setDirty: (dirty: boolean) => void;
 }
 
 export function PolicyEditorPanel(props: StudioProps) {
-  const { config, messages, active, busy, token, write, setDirty, crawlerJump, tomlJump, loggingJump = 0 } = props;
+  const {
+    config,
+    messages,
+    active,
+    busy,
+    token,
+    write,
+    setDirty,
+    crawlerJump,
+    tomlJump,
+    loggingJump = 0,
+    cdnJump = 0,
+  } = props;
   const { policyEditor: copy, ui } = messages;
   const [mode, setMode] = useState<StudioMode>("visual");
   const [changes, setChanges] = useState<PolicyDraft | null>(null);
   const [countryPending, setCountryPending] = useState<CountryPendingQueries>(EMPTY_COUNTRY_PENDING);
   const [rawDirty, setRawDirty] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [retryingAcme, setRetryingAcme] = useState(false);
   const [error, setError] = useState(false);
   const form = useRef<HTMLFormElement>(null);
   const previousCrawlerJump = useRef(crawlerJump);
   const previousTomlJump = useRef(tomlJump);
   const previousLoggingJump = useRef(loggingJump);
+  const previousCdnJump = useRef(cdnJump);
   const draft = changes ?? createDraft(config);
-  const errors = advancedInputErrors(config, draft.advanced);
+  const errors = advancedInputErrors(config, draft.advanced, draft.sites);
   const patch = changes ? changedPolicy(config, draft, errors) : {};
   const hasPendingCountry = Boolean(
     (draft.advanced.nonTargetAction !== "none" && countryPending.target.trim()) ||
@@ -133,6 +148,18 @@ export function PolicyEditorPanel(props: StudioProps) {
     }
   }, [loggingJump]);
 
+  useLayoutEffect(() => {
+    if (previousCdnJump.current === cdnJump) return;
+    previousCdnJump.current = cdnJump;
+    if (switchMode("visual")) {
+      requestAnimationFrame(() => {
+        const group = document.getElementById("cdn-proxy-settings") as HTMLDetailsElement | null;
+        if (group) group.open = true;
+        visit("cdn-proxy-settings");
+      });
+    }
+  }, [cdnJump]);
+
   async function save() {
     if (busy || !active || !dirty) return;
     let effectiveDraft = draft;
@@ -180,6 +207,14 @@ export function PolicyEditorPanel(props: StudioProps) {
   async function syncFeeds() {
     setSyncing(true);
     await write(() => adminApi.syncBotFeeds(token), "botFeedsSynced");
+    setSyncing(false);
+  }
+
+  async function retryAcmeNow() {
+    setSyncing(true);
+    setRetryingAcme(true);
+    await write(() => adminApi.retryAcme(token), "acmeRetryTriggered");
+    setRetryingAcme(false);
     setSyncing(false);
   }
 
@@ -389,10 +424,13 @@ export function PolicyEditorPanel(props: StudioProps) {
                 <AdvancedPolicyDrawer
                   messages={messages}
                   config={config}
+                  sites={draft.sites ?? []}
                   droppedEvents={props.droppedEvents}
                   draft={draft.advanced}
                   errors={errors}
                   bots={draft.bots}
+                  retryingAcme={retryingAcme}
+                  onRetryAcme={retryAcmeNow}
                   update={(fields) => {
                     setChanges((current) => {
                       const activeDraft = current ?? createDraft(config);

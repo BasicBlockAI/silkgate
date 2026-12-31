@@ -263,6 +263,17 @@ impl SilkGateConfig {
     pub fn rebuild_compiled_indexes(&mut self) {
         self.security.rebuild_ip_sets();
         self.geoip.canonicalize_lists();
+        let mut clean_acme_domains = Vec::with_capacity(self.tls.acme_domains.len());
+        for raw in &self.tls.acme_domains {
+            if let Ok(canonical) = crate::core::acme_domain::canonicalize_acme_domain(raw) {
+                if !clean_acme_domains.contains(&canonical) {
+                    clean_acme_domains.push(canonical);
+                }
+            } else {
+                clean_acme_domains.push(raw.trim().to_owned());
+            }
+        }
+        self.tls.acme_domains = clean_acme_domains;
         for site in &mut self.sites {
             if let Ok(canonical) = crate::core::route_policy::canonicalize_host_pattern(&site.host)
             {
@@ -369,6 +380,14 @@ impl SilkGateConfig {
                 self.security.auto_inject_sdk = false;
             }
         }
+        if let Ok(trust_cf_override) = std::env::var("SILKGATE_TRUST_CLOUDFLARE_IPS") {
+            let normalized = trust_cf_override.trim();
+            if normalized.eq_ignore_ascii_case("true") || normalized == "1" {
+                self.server.trust_cloudflare_ips = true;
+            } else if normalized.eq_ignore_ascii_case("false") || normalized == "0" {
+                self.server.trust_cloudflare_ips = false;
+            }
+        }
     }
 
     /// Resolves the first matching [`ResolvedRoutePolicy`] for `request_path` without a `Host` filter.
@@ -425,27 +444,32 @@ impl SilkGateConfig {
             .level
     }
 
-    /// Returns `true` if `peer_ip` is loopback or falls within `server.trusted_proxies`.
+    /// Returns `true` if `peer_ip` is loopback, falls within `server.trusted_proxies`, or matches
+    /// official Cloudflare edge CIDRs when `server.trust_cloudflare_ips` is enabled.
     #[must_use]
     pub fn is_trusted_proxy_ip(&self, peer_ip: IpAddr) -> bool {
         if peer_ip.is_loopback() {
+            return true;
+        }
+        self.is_external_trusted_proxy_ip(peer_ip)
+    }
+
+    /// Returns `true` if `peer_ip` is a non-loopback address explicitly listed in `server.trusted_proxies`
+    /// or matched by `server.trust_cloudflare_ips`.
+    #[must_use]
+    pub fn is_external_trusted_proxy_ip(&self, peer_ip: IpAddr) -> bool {
+        if peer_ip.is_loopback() {
+            return false;
+        }
+        if self.server.trust_cloudflare_ips
+            && crate::core::cdn_cidrs::cloudflare_builtin_ip_set().contains(peer_ip)
+        {
             return true;
         }
         self.server
             .trusted_proxies
             .iter()
             .any(|network| network.contains(&peer_ip))
-    }
-
-    /// Returns `true` if `peer_ip` is a non-loopback address explicitly listed in `server.trusted_proxies`.
-    #[must_use]
-    pub fn is_external_trusted_proxy_ip(&self, peer_ip: IpAddr) -> bool {
-        !peer_ip.is_loopback()
-            && self
-                .server
-                .trusted_proxies
-                .iter()
-                .any(|network| network.contains(&peer_ip))
     }
 
     /// Public proxy bind address shorthand.

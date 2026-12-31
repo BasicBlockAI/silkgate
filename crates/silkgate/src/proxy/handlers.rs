@@ -5,6 +5,8 @@ use std::sync::Arc;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
 use hyper::body::Incoming;
 
+use super::acme_manager::AcmeManager;
+use super::acme_redirect::try_handle_builtin_acme_http01;
 pub(crate) use super::admin_mount::{
     IngressTrace, InterceptHttpContext, api_verification_required_response,
     dynamic_sig_required_response, dynamic_sig_subrequest_response, finalize_gateway_response,
@@ -35,7 +37,7 @@ use super::reverse_proxy::{ProxyBody, UpstreamClient};
 use super::rfc9110::has_smuggling_framing_anomaly;
 use super::sni_tls::ListenerTlsReloadHandle;
 use super::trusted_ip::{
-    PeerTransport, ResolvedClient, TlsFingerprintSource, resolve_client_identity,
+    PeerTransport, ResolvedClient, TlsFingerprintSource, resolve_client_identity_with_feeds,
     resolve_rfc7239_forwarded,
 };
 use crate::admin::credentials::AdminCredentialManager;
@@ -81,6 +83,8 @@ pub struct ProxyRuntime {
     pub telemetry_store: Arc<TelemetrySnapshotStore>,
     /// Live listener TLS reload handle enabling `0ms` Web Admin SNI certificate hot-swaps.
     pub tls_listener: ListenerTlsReloadHandle,
+    /// Built-in automatic ACME (`RFC 8555` / `RFC 8737`) certificate and challenge manager.
+    pub acme: Arc<AcmeManager>,
     /// Non-blocking micro-batched `JSONL` security and verification event stream (`0` threads when `"off"`).
     pub event_log: Arc<EventLogSink>,
     /// Streaming `Hyper 1.x` HTTP/HTTPS/Unix upstream reverse-proxy client.
@@ -98,7 +102,11 @@ impl ProxyRuntime {
     ) -> Self {
         let initial_snapshot = config.load();
         let initial_geoip = GeoIpResolver::from_config(&initial_snapshot.geoip);
-        let initial_bot_feeds = BotFeedManager::from_config(&initial_snapshot.bots);
+        let initial_bot_feeds = BotFeedManager::from_config_with_cdn(
+            &initial_snapshot.bots,
+            initial_snapshot.server.trust_cloudflare_ips,
+        );
+        let initial_acme = AcmeManager::from_config(&initial_snapshot);
         metrics.reconcile_site_trends(&initial_snapshot.configured_site_trend_keys());
         drop(initial_snapshot);
         let admin_creds = AdminCredentialManager::unconfigured_placeholder();
@@ -119,6 +127,7 @@ impl ProxyRuntime {
             admin_creds,
             telemetry_store: TelemetrySnapshotStore::in_memory(),
             tls_listener: ListenerTlsReloadHandle::Unbound,
+            acme: Arc::new(initial_acme),
             event_log,
             upstream: UpstreamClient::new(),
         }
@@ -195,6 +204,13 @@ impl ProxyRuntime {
         self.tls_listener = tls_listener;
         self
     }
+
+    /// Attaches a pre-initialized [`AcmeManager`] shared with the startup TLS loader and reconciler.
+    #[must_use]
+    pub fn with_acme(mut self, acme: Arc<AcmeManager>) -> Self {
+        self.acme = acme;
+        self
+    }
 }
 
 const _: () = {
@@ -226,7 +242,12 @@ pub async fn handle_proxy_request(
     request: Request<Incoming>,
 ) -> Result<Response<ProxyBody>, std::convert::Infallible> {
     let config = runtime.config.load();
-    let client = resolve_client_identity(transport, request.headers(), &config);
+    let client = resolve_client_identity_with_feeds(
+        transport,
+        request.headers(),
+        &config,
+        Some(&runtime.bot_feeds),
+    );
     let trace = build_ingress_trace(&config, &client, request.headers());
     let raw_request_host = resolve_effective_request_host(
         request.headers(),
@@ -254,21 +275,15 @@ pub async fn handle_proxy_request(
     let strict_subnet = config.security.strict_ip_binding.then_some(subnet);
     let (effective_native_tls, allow_proxy_tls) =
         resolve_tls_fingerprint_inputs(&client, native_tls.as_deref());
-    if is_misdirected_direct_tls_request(
+    if let Some(rejected) = reject_if_misdirected_direct_tls(
         &config,
         &runtime.tls_listener,
         effective_native_tls,
         raw_request_host,
         normalized_request_host.as_deref(),
+        &trace.request_id,
     ) {
-        return Ok(finalize_gateway_response(
-            json_response(
-                StatusCode::MISDIRECTED_REQUEST,
-                r#"{"error":"silkgate_misdirected_request"}"#,
-            ),
-            &config,
-            &trace.request_id,
-        ));
+        return Ok(rejected);
     }
     let fingerprint = extract_protocol_fingerprint(
         effective_native_tls,
@@ -296,18 +311,22 @@ pub async fn handle_proxy_request(
         let resp = handle_internal_endpoint(&runtime, &config, security, &trace, request).await;
         return Ok(finalize_gateway_response(resp, &config, &trace.request_id));
     }
-
     if config.admin.enabled
         && let Some(admin_match) = match_same_port_admin(&runtime, path, request.uri().query())
     {
-        if is_same_port_admin_ip_denied(&config, client.client_ip) {
-            return Ok(forbidden_response(
-                "silkgate_access_denied",
-                &config.challenge,
-            ));
-        }
-        drop(config);
-        return Ok(dispatch_same_port_admin(&runtime, admin_match, client, request).await);
+        return Ok(if is_same_port_admin_ip_denied(&config, client.client_ip) {
+            forbidden_response("silkgate_access_denied", &config.challenge)
+        } else {
+            drop(config);
+            dispatch_same_port_admin(&runtime, admin_match, client, request).await
+        });
+    }
+    if let Some(acme_resp) = try_handle_builtin_acme_http01(&runtime.acme, request.method(), path) {
+        return Ok(finalize_gateway_response(
+            acme_resp,
+            &config,
+            &trace.request_id,
+        ));
     }
 
     let proto_label = resolve_http_proto_label(
@@ -466,35 +485,42 @@ fn resolve_tls_fingerprint_inputs<'a>(
     }
 }
 
-fn is_misdirected_direct_tls_request(
+fn reject_if_misdirected_direct_tls(
     config: &SilkGateConfig,
     tls_listener: &ListenerTlsReloadHandle,
     effective_native_tls: Option<&NativeTlsProfile>,
     raw_request_host: Option<&str>,
     normalized_request_host: Option<&str>,
-) -> bool {
-    let Some(tls_profile) = effective_native_tls else {
-        return false;
-    };
-    if (tls_profile.sni_server_name.is_some() || config.has_multi_domain_policy())
+    request_id: &str,
+) -> Option<Response<ProxyBody>> {
+    let tls_profile = effective_native_tls?;
+    let misdirected = if (tls_profile.sni_server_name.is_some() || config.has_multi_domain_policy())
         && normalized_request_host.is_none()
     {
-        return true;
-    }
-    if tls_profile.sni_server_name.is_some()
+        true
+    } else if tls_profile.sni_server_name.is_some()
         && tls_profile.sni_server_name.as_deref() == normalized_request_host
     {
-        return false;
-    }
-    if let (Some(handshake_sha), Some(target_sha)) = (
+        false
+    } else if let (Some(handshake_sha), Some(target_sha)) = (
         tls_profile.handshake_cert_sha256,
         tls_listener.active_cert_sha256_for_host(raw_request_host),
     ) {
-        return handshake_sha != target_sha;
-    }
-    let handshake_cert = config.resolve_tls_files_for_sni(tls_profile.sni_server_name.as_deref());
-    let request_cert = config.resolve_tls_files_for_sni(raw_request_host);
-    handshake_cert != request_cert
+        handshake_sha != target_sha
+    } else {
+        config.resolve_tls_files_for_sni(tls_profile.sni_server_name.as_deref())
+            != config.resolve_tls_files_for_sni(raw_request_host)
+    };
+    misdirected.then(|| {
+        finalize_gateway_response(
+            json_response(
+                StatusCode::MISDIRECTED_REQUEST,
+                r#"{"error":"silkgate_misdirected_request"}"#,
+            ),
+            config,
+            request_id,
+        )
+    })
 }
 
 fn is_same_port_admin_ip_denied(config: &SilkGateConfig, client_ip: std::net::IpAddr) -> bool {

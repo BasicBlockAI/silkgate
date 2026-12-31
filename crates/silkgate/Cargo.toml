@@ -27,6 +27,7 @@ memchr.workspace = true
 mimalloc.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
+rcgen.workspace = true
 rust-embed.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
@@ -46,7 +47,6 @@ zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-rcgen.workspace = true
 
 [lints]
 workspace = true

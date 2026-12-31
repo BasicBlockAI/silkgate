@@ -514,4 +514,83 @@ describe("Advanced setting interactions", () => {
     assert.deepEqual(sentPatch.api_sig_domains, ["second.org"]);
     assert.ok(sentPatch.routes.some((r) => r.require_dynamic_sig === true));
   });
+
+  it("configures 1-click CDN presets, detected proxy trust, and standalone :443 ACME Auto-HTTPS with manual retry", async (context) => {
+    const nowUnix = Math.floor(Date.now() / 1000);
+    const acmeStudio = {
+      ...studio,
+      config: {
+        ...studio.config,
+        proxy_bind: "0.0.0.0:443",
+        diagnostics: {
+          untrusted_private_proxy_hits: 5,
+          untrusted_private_proxy_ip: "172.18.0.2",
+          untrusted_cdn_suspected: false,
+          untrusted_cdn_hits: 0,
+          untrusted_cdn_sample_ip: null,
+          missing_forwarded_proto_hits: 0,
+          trusted_proxies: ["127.0.0.1/32", "::1/128"],
+          trust_cloudflare_ips: false,
+        },
+        sites: [
+          { host: "app.example.com", target: "http://127.0.0.1:3000" },
+          { host: "*.wild.example.com", target: "http://127.0.0.1:3001" },
+        ],
+        acme_status: {
+          enabled: true,
+          directory_url: "https://acme-v02.api.letsencrypt.org/directory",
+          http_redirect_active: true,
+          http_redirect_addr: "0.0.0.0:80",
+          domains: [
+            {
+              domain: "app.example.com",
+              state: "valid",
+              expires_at_unix: nowUnix + 75 * 86400,
+              next_retry_unix: 0,
+            },
+          ],
+          skipped_wildcards: ["*.wild.example.com"],
+        },
+      },
+    };
+    const update = context.mock.method(adminApi, "updateConfig", async () => acmeStudio.config);
+    const retry = context.mock.method(adminApi, "retryAcme", async () => acmeStudio.config);
+    const root = mount(context, PolicyEditorPanel, acmeStudio);
+
+    // Jump straight to `#cdn-proxy-settings` via `cdnJump`:
+    await root.update({ ...acmeStudio, cdnJump: 1 });
+    assert.equal(root.find("#cdn-proxy-settings").open, true);
+
+    // Click Cloudflare preset and "+ Trust detected proxy 172.18.0.2":
+    await act(() => root.button(messages.policyEditor.cdnPresetCloudflare).click());
+    await act(() =>
+      root
+        .button(
+          messages.policyEditor.trustDetectedProxyButton.replace("{ip}", "172.18.0.2"),
+        )
+        .click(),
+    );
+
+    // Trigger immediate ACME retry and enable built-in Let's Encrypt ACME:
+    assert.ok(root.find("#tls-acme-settings").textContent.includes("0.0.0.0:80"));
+    await act(() => root.button(messages.policyEditor.acmeRetryNowButton).click());
+    await flush();
+    assert.equal(retry.mock.callCount(), 1);
+
+    const acmeSwitch = Array.from(root.querySelectorAll("[role=switch]")).find((el) =>
+      el.textContent.includes(messages.policyEditor.acmeEnabledLabel),
+    );
+    assert.ok(acmeSwitch);
+    await act(() => acmeSwitch.click());
+    assert.ok(root.find("#tls-acme-settings").textContent.includes("*.wild.example.com"));
+
+    await act(() => root.button(messages.policyEditor.saveHotReload).click());
+    assert.equal(update.mock.callCount(), 1);
+    assert.deepEqual(update.mock.calls[0].arguments[1], {
+      trust_cloudflare_ips: true,
+      real_ip_header: "CF-Connecting-IP",
+      trusted_proxies: ["127.0.0.1/32", "::1/128", "172.18.0.2"],
+      tls: { acme_enabled: true },
+    });
+  });
 });

@@ -19,7 +19,13 @@ SilkGate 装在网站后端前面，访客照常打开原来的网址。
 | 没有 Nginx，服务器的 `443` 端口空着 | **[路线 B · 让 SilkGate 直接提供 HTTPS](#https)** |
 | 已经在用 Docker 或 Docker Compose | **[路线 C · 使用容器部署](#docker)** |
 
-**只做其中一条。** 每条路线走到最后，都可以直接登录控制台。
+**只做其中一条。** 每条路线走到最后，都可以直接登录控制台。已经装过旧版本？直接看[平滑升级（不丢配置、密码和访客会话）](#upgrade)。
+
+::: tip 网站前面已经套了 Cloudflare、阿里云 CDN 或腾讯云 EdgeOne，还能用吗？
+可以直接用，不用摘掉 CDN，也不会误拦正常访客。套了 CDN 后，SilkGate 会自动切换对应的连接特征绑定层级，浏览器无感 WASM 验证、点击兜底、按会话限流、前端动态接口验签以及国家/地区策略全部照常生效。
+
+装好登录控制台后，到「**防护策略 → 高级设置 → CDN 与可信反向代理**」点一下 **Cloudflare** 预设（国内 CDN 填入服务商的回源网段）就能显示真实访客 IP。网关自身的 `/__silkgate/*` 和后台路径默认都带了 `Cache-Control: no-store` 不缓存头；只有当你在 CDN 后台强行开启了「忽略源站缓存头」的全站强制缓存时，才需要把 `/__silkgate/*` 设为不缓存。详见 [CDN 配置说明](/zh/docs/modes#cdn)。
+:::
 
 下面以 Ubuntu 或 Debian 为例。路线 A、B 使用 systemd 管理服务。假设你的网站后端已经在运行，域名是 `example.com`，后端端口是 `3000`。照着操作时，换成你自己的域名和端口。
 
@@ -304,11 +310,18 @@ curl -i -H 'Host: chat.example.com' http://127.0.0.1:8080/
 
 ## 路线 B · 让 SilkGate 直接提供 HTTPS {#https}
 
-适合没有 Nginx、后端已经在运行、`443` 端口空闲的服务器。SilkGate 使用你的域名证书，通过 HTTPS 提供网站内容。还有其他域名和证书时，再按 [B5 步骤](#https-multi-site)添加。
+适合没有装 Nginx、后端已经在运行、`443` 端口空闲的服务器。SilkGate 内置了 **Let's Encrypt** 自动签发与续期功能（不用装 Certbot，也不用写续期脚本），同样支持使用你现有的 PEM 证书文件。还有其他域名时，按 [B5 步骤](#https-multi-site)添加即可。
 
 ### B1. 确认域名、端口和后端
 
-先把域名的 A 记录指向服务器的公网 IPv4 地址。在云服务器安全组和服务器防火墙里放行入站 TCP `443`。
+先把域名的 A 记录指向服务器的公网 IPv4 地址。在云服务器安全组和服务器防火墙里放行入站 TCP `443`（想顺带把 `http://` 自动跳转到 `https://` 的话，把 TCP `80` 也一并放行）。
+
+如果服务器启用了 UFW，可以这样放行：
+
+```bash
+sudo ufw allow 443/tcp
+sudo ufw allow 80/tcp
+```
 
 在**服务器上**执行：
 
@@ -328,46 +341,41 @@ curl -i -H 'Host: example.com' http://127.0.0.1:3000/
 curl -fsSL https://silkgate.io/install.sh | sudo sh
 ```
 
-安装脚本会创建 `silkgate` 服务账号，下一步复制证书时会用到。
+### B2. 选择自动签发证书或使用已有证书
 
-### B2. 准备 HTTPS 证书
-
-**已经有证书和私钥？** 直接用自己的文件，跳过申请过程。
-
-没有证书的话，可以用 [Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html#standalone) 申请。下面使用 HTTP 验证，需要让公网能访问 TCP `80`，并确保申请时没有其他程序占用这个端口。以后续期也需要满足这个条件。
-
-如果服务器已经启用了 UFW，可以这样放行：
-
-```bash
-sudo ufw allow 443/tcp
-sudo ufw allow 80/tcp
-```
-
-在**服务器上**安装 Certbot，把 `example.com` 换成自己的域名，按提示完成申请。
-
-```bash
-sudo apt update && sudo apt install -y certbot
-sudo certbot certonly --standalone -d example.com
-```
-
-申请成功后，Certbot 会显示证书和私钥的实际路径。
-
-SilkGate 使用低权限账号运行，通常读不到 `/etc/letsencrypt/live` 里的文件。把证书和私钥各复制一份给它。下面两个源文件路径要换成你自己的。
+- **方式一（推荐 · 内置自动签发 Let's Encrypt，免装 Certbot）**：直接跳到 **B3**！SilkGate 启动后会自动向 Let's Encrypt 申请 90 天证书（即便云服务器没开 `80` 端口，只开 `443` 也能靠 `TLS-ALPN-01` 完成签发；`80` 端口空闲时还会自动把 `http://` 跳转到 `https://`），并在到期前 30 天后台自动续期热替换。
+- **方式二（使用自己现有的 PEM 证书，或泛域名 `*.example.com` 证书）**：把证书链和私钥复制到 `/etc/silkgate/`，让低权限的 `silkgate` 服务账号能读取：
 
 ```bash
 sudo install -o silkgate -g silkgate -m 0644 \
-  /etc/letsencrypt/live/example.com/fullchain.pem /etc/silkgate/fullchain.pem
+  /你的证书路径/fullchain.pem /etc/silkgate/fullchain.pem
 sudo install -o silkgate -g silkgate -m 0600 \
-  /etc/letsencrypt/live/example.com/privkey.pem /etc/silkgate/privkey.pem
+  /你的私钥路径/privkey.pem /etc/silkgate/privkey.pem
 ```
 
-### B3. 填写后端地址和证书路径
+### B3. 填写后端地址与 HTTPS 配置
 
 ```bash
 sudo nano /etc/silkgate/silkgate.toml
 ```
 
-找到原有的 `[server]` 和 `[tls]`，按下面的内容修改。证书路径前面如果有 `#`，把它删掉。不要重复添加这两个配置段。
+找到原有的 `[server]` 和 `[tls]`，在原处修改（不要重复添加这两个配置段）。
+
+**如果用方式一（自动申请 Let's Encrypt 证书）**，把 `example.com` 换成你的实际域名（多个域名可写成 `["example.com", "www.example.com"]`）：
+
+```toml
+[server]
+bind = "0.0.0.0:443"
+target = "http://127.0.0.1:3000"
+
+[tls]
+acme_enabled = true
+acme_domains = ["example.com"]
+```
+
+如需接收证书到期通知，还可在 `[tls]` 下选填 `acme_email = "ops@example.com"`。
+
+**如果用方式二（使用已有 PEM 证书文件）**，填写 B2 复制好的证书和私钥路径：
 
 ```toml
 [server]
@@ -379,15 +387,13 @@ cert_file = "/etc/silkgate/fullchain.pem"
 key_file = "/etc/silkgate/privkey.pem"
 ```
 
-`target` 填 B1 试通的后端地址。`0.0.0.0:443` 表示在服务器的 IPv4 地址上接收 HTTPS 请求。
-
-保留 `[security]` 里的 `protection_mode = "observe"`。
+`target` 填 B1 试通的后端地址。保留 `[security]` 里的 `protection_mode = "observe"`。
 
 按 **Ctrl+O**、**回车**、**Ctrl+X** 保存退出。
 
 ### B4. 启动并测试 HTTPS
 
-先检查配置和证书权限。
+先检查配置。
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
@@ -402,7 +408,7 @@ sudo journalctl -u silkgate -n 30 --no-pager
 
 保存日志里的 **`Secret Path`、`Username` 和 `Password`**。初始密码只在创建时打印一次。
 
-在服务器上用自己的域名测试 HTTPS。下面的命令会直接连接本机，同时检查域名和证书。
+开启 `acme_enabled = true` 时，首次启动需要几秒钟完成证书签发（可以用 `sudo journalctl -u silkgate -f` 或登录控制台在「**高级设置 → 直连 HTTPS 与自动证书**」里看签发状态）。签发完成后，在服务器上用自己的域名测试 HTTPS：
 
 ```bash
 curl -i --resolve example.com:443:127.0.0.1 https://example.com/
@@ -410,52 +416,35 @@ curl -i --resolve example.com:443:127.0.0.1 https://example.com/
 
 能看到 B1 中后端的正常响应，说明 SilkGate 已经能通过 HTTPS 提供网站内容了。
 
-::: warning 证书续期后记得更新 SilkGate 用的副本
-每次续期成功后，重新执行 B2 中的两条证书复制命令，然后执行：
+::: tip 自动续期与手动证书的区别
+开启 `acme_enabled = true` 后，证书保存在 `/var/lib/silkgate/data/acme/`（权限 `0600`），到期前 30 天会自动在后台续期并热加载，平时无需维护。
 
-```bash
-sudo systemctl reload silkgate
-```
-
-可以把这三条命令放进 Certbot 的续期成功脚本（deploy hook），以后自动更新。
+只有使用方式二（手动复制 `cert_file` / `key_file`）时，才需要在外部证书续期后重新执行 B2 的两条 `sudo install` 复制命令并运行 `sudo systemctl reload silkgate`。
 :::
 
 ### B5. 添加第二个 HTTPS 域名 {#https-multi-site}
 
 **只托管一个域名的话，跳过这一小节。**
 
-浏览器建立 HTTPS 连接时，会通过 SNI 告诉 SilkGate 要访问哪个域名。SilkGate 据此选择证书，再把请求转给对应的后端。
+浏览器建立 HTTPS 连接时通过 SNI 发送域名，SilkGate 据此选择证书并转给对应后端。先把新域名的 DNS A 记录指向这台服务器。这里以新增 `chat.example.com`（后端在 `8000` 端口）为例：
 
-先把新域名解析到这台服务器，再按 B2 中的证书申请步骤取得证书。此时 SilkGate 已经在监听 `443` 端口。新域名的证书和私钥请使用下面的独立文件名。这里以 `chat.example.com` 为例，后端在 `8000` 端口。
-
-1. 把新域名的证书和私钥复制到 `/etc/silkgate/`。以下命令会将两个文件交给 `silkgate` 账号管理，并将私钥权限设为 `0600`：
-
-```bash
-sudo install -o silkgate -g silkgate -m 0644 \
-  /etc/letsencrypt/live/chat.example.com/fullchain.pem /etc/silkgate/chat-fullchain.pem
-sudo install -o silkgate -g silkgate -m 0600 \
-  /etc/letsencrypt/live/chat.example.com/privkey.pem /etc/silkgate/chat-privkey.pem
-```
-
-2. 在 `/etc/silkgate/silkgate.toml` 里加一段 `[[sites]]`，写上该域名的后端地址和证书路径：
+- **已开启 `acme_enabled = true` 时**：不用改 `acme_domains`，也不用手动申请证书。直接在控制台「**防护策略 → 路由规则 → 新增站点**」添加，或在 `/etc/silkgate/silkgate.toml` 里加一段 `[[sites]]`：
 
 ```toml
 [[sites]]
 host = "chat.example.com"
 target = "http://127.0.0.1:8000"
-cert_file = "/etc/silkgate/chat-fullchain.pem"
-key_file = "/etc/silkgate/chat-privkey.pem"
 ```
 
-3. 在服务器上逐条执行以下命令。配置检查通过后，重载 SilkGate，再测试新域名的证书和后端响应：
+在控制台点击保存（或在服务器执行 `sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml && sudo systemctl reload silkgate`）后，SilkGate 会自动在后台为 `chat.example.com` 申请并续期证书。（只有 `*.example.com` 这样的泛域名仍需手动填 `cert_file` 与 `key_file`。）
+
+- **使用手动证书文件时**：按 B2 的 `sudo install` 命令把新域名的证书（`0644`）和私钥（`0600`）复制到 `/etc/silkgate/`，在该 `[[sites]]` 下填上 `cert_file` 与 `key_file`，再执行 `sudo systemctl reload silkgate`。
+
+签发或重载完成后，在本机测试新域名：
 
 ```bash
-sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
-sudo systemctl reload silkgate
 curl -i --resolve chat.example.com:443:127.0.0.1 https://chat.example.com/
 ```
-
-确认 `curl` 没有报告证书错误，且新后端响应正常。每次证书续期后，重新复制该域名的证书和私钥，再重载 SilkGate 配置。
 
 **路线 B 到这里就装好了。** [登录 Web 控制台，验证网站流量](#login)。
 
@@ -723,6 +712,50 @@ ssh -N -L 8080:127.0.0.1:18080 user@SERVER_IP
 按[控制台入门指南](/zh/docs/onboarding)测试完，再切换到**正式防护**（`enforce`）。如果网页和 App 共用同一个接口，先看[共用接口怎么处理](/zh/docs/configuration#shared-api)。
 :::
 
+## 平滑升级到新版本（不丢配置、密码和访客会话） {#upgrade}
+
+升级不会覆盖或重置你本地的五类文件：
+
+- `silkgate.toml`（站点、路由、爬虫策略及你手写的注释）
+- `admin.cred`（随机后台入口 `Secret Path` 与管理员密码哈希）
+- `master.key`（已通过验证的访客通行 Cookie 继续有效，升级瞬间不会让老访客重新弹验证）
+- `telemetry.json` 与 `events.jsonl`（`24 小时` / `7 天` 流量趋势图和历史审计日志）
+- `silkgate-*.mmdb` 与 `acme/`（离线 IP 归属库和自动签发的 HTTPS 证书）
+
+### Linux 脚本安装（`install.sh`）
+
+直接在**服务器上**重新执行原来的安装命令：
+
+```bash
+curl -fsSL https://silkgate.io/install.sh | sudo sh
+```
+
+检测到已安装时，脚本不会覆盖 `/etc/silkgate/silkgate.toml`，而是先把旧版可执行文件备份到 `/usr/local/bin/silkgate.prev`，用新版二进制对你的配置文件执行 `silkgate check` 预检（如果预检未通过会自动回滚旧二进制、不中断线上服务），预检通过后自动执行 `systemctl restart silkgate`。
+
+如果想一键退回升级前的旧版本：
+
+```bash
+sudo install -m 0755 /usr/local/bin/silkgate.prev /usr/local/bin/silkgate && sudo systemctl restart silkgate
+```
+
+### Docker Compose 一体化镜像（C1）
+
+在原有的 Compose 目录执行（保持 `./silkgate-state:/var/lib/silkgate` 挂载不变）：
+
+```bash
+docker compose pull web && docker compose up -d --no-deps web
+```
+
+### 独立 Docker 容器（C2）
+
+拉取最新镜像后，保留原来的 `-v silkgate-config:/etc/silkgate -v silkgate-data:/var/lib/silkgate/data` 两个数据卷重建容器：
+
+```bash
+docker pull ghcr.io/basicblockai/silkgate:latest
+docker stop silkgate && docker rm silkgate
+# 重新运行你在 C2 中使用的 docker run 命令（保留两个 -v 数据卷）
+```
+
 ## 10 秒切回原状与卸载 {#rollback}
 
 网站切换后出现异常，先恢复原来的访问方式。等网站恢复正常，再决定是否卸载。
@@ -887,6 +920,8 @@ sudo -u silkgate silkgate admin info --config /etc/silkgate/silkgate.toml
 | `SILKGATE_EVENT_LOG` | 请求日志输出方式，对应 `logging.event_log`，可选 `off`、`file` 或 `stdout`。 |
 | `SILKGATE_LOG_SCOPE` | 请求日志记录范围，对应 `logging.scope`，可选 `security`、`blocked` 或 `all`。 |
 | `SILKGATE_LOG_DETAIL` | 请求日志详细程度，对应 `logging.detail`，可选 `minimal`、`standard` 或 `forensic`。 |
+| `SILKGATE_AUTO_INJECT_SDK` | 自动向网页 `<head>` 注入 `sdk.js`（`true` 或 `false`），对应 `security.auto_inject_sdk`。 |
+| `SILKGATE_TRUST_CLOUDFLARE_IPS` | 自动信任 Cloudflare 官方回源网段（`true` 或 `false`），对应 `server.trust_cloudflare_ips`。 |
 
 ### 安装脚本使用的变量
 

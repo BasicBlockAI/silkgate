@@ -21,7 +21,10 @@ SilkGate 装在网站后端前面，访客继续使用原来的网址。
 | 没有 Nginx，`443` 端口空着 | [路线 B · 直接提供 HTTPS](#https) |
 | 使用 Docker 或 Docker Compose | [路线 C · 容器部署](#docker) |
 
-只做其中一条。下面以 Ubuntu 或 Debian 为例，假设网站后端已经在运行。
+只做其中一条。下面以 Ubuntu 或 Debian 为例，假设网站后端已经在运行。已经装过旧版本？直接看[平滑升级（不丢配置、密码和访客会话）](#upgrade)。
+
+> [!TIP]
+> **网站前面已经套了 Cloudflare、阿里云 CDN 或腾讯云 EdgeOne？** 可以直接用，不会误拦正常访客——套了 CDN 后网关会自动切换连接特征绑定层级，无感 WASM 验证、点击兜底、按会话限流、接口验签与国家策略照常生效。登录控制台后，在「**防护策略 → 高级设置 → CDN 与可信反向代理**」点选 **Cloudflare** 预设（国内 CDN 填入回源网段）即可显示真实访客 IP。
 
 先在**自己电脑上**打开终端。Windows 可以用 PowerShell，macOS 可以用“终端”。把 `user` 和 `SERVER_IP` 换成服务器的登录账号和公网 IP。
 
@@ -237,7 +240,7 @@ target = "http://127.0.0.1:8000"
 
 ## 路线 B · 没有 Nginx，直接提供 HTTPS
 
-先把域名的 A 记录指向服务器公网 IPv4 地址，在云服务器安全组和服务器防火墙里放行 TCP `443`。
+先把域名的 A 记录指向服务器公网 IPv4 地址，在云服务器安全组和服务器防火墙里放行 TCP `443`（想顺带把 `http://` 自动跳转到 `https://` 时把 TCP `80` 也一并放行）。
 
 ### 1. 检查后端，安装 SilkGate
 
@@ -254,35 +257,15 @@ curl -i -H 'Host: example.com' http://127.0.0.1:3000/
 curl -fsSL https://silkgate.io/install.sh | sudo sh
 ```
 
-### 2. 准备证书
+### 2. 开启内置 Let's Encrypt 自动证书（或使用已有证书）
 
-已有证书和私钥的可以跳过申请。
-
-没有证书的话，确认域名已经解析到这台服务器，TCP `80` 已对外放行并且没有程序占用，然后执行：
-
-```bash
-sudo apt update && sudo apt install -y certbot
-sudo certbot certonly --standalone -d example.com
-```
-
-把 `example.com` 换成自己的域名。
-
-申请完成后，把证书和私钥复制到 SilkGate 能读取的位置。下面的源文件路径以 Certbot 实际输出为准。
-
-```bash
-sudo install -o silkgate -g silkgate -m 0644 \
-  /etc/letsencrypt/live/example.com/fullchain.pem /etc/silkgate/fullchain.pem
-sudo install -o silkgate -g silkgate -m 0600 \
-  /etc/letsencrypt/live/example.com/privkey.pem /etc/silkgate/privkey.pem
-```
-
-### 3. 配置并启动
+打开 `/etc/silkgate/silkgate.toml`：
 
 ```bash
 sudo nano /etc/silkgate/silkgate.toml
 ```
 
-修改原有的 `[server]` 和 `[tls]`。证书配置前如果有 `#`，去掉它。`target` 换成自己的后端地址。
+- **推荐 · 内置自动签发 Let's Encrypt（`acme_enabled = true`，免装 Certbot）**：把 `example.com` 换成你的公网域名，`target` 换成自己的后端地址：
 
 ```toml
 [server]
@@ -290,36 +273,29 @@ bind = "0.0.0.0:443"
 target = "http://127.0.0.1:3000"
 
 [tls]
-cert_file = "/etc/silkgate/fullchain.pem"
-key_file = "/etc/silkgate/privkey.pem"
+acme_enabled = true
+acme_domains = ["example.com"]
 ```
 
-保留观察模式，保存退出后检查配置。
+- **使用已有 PEM 证书（或泛域名证书）**：用 `sudo install` 把证书链（`0644`）和私钥（`0600`）复制为 `silkgate:silkgate` 可读后，在 `[tls]` 下改为填 `cert_file = "/etc/silkgate/fullchain.pem"` 与 `key_file = "/etc/silkgate/privkey.pem"`。
+
+### 3. 检查并启动 HTTPS
+
+保留观察模式，保存退出后检查配置并启动：
 
 ```bash
 sudo -u silkgate silkgate check --config /etc/silkgate/silkgate.toml
-```
-
-确认输出包含 `configuration OK` 和 `mode=observe`。
-
-```bash
 sudo systemctl enable --now silkgate
 sudo journalctl -u silkgate -n 30 --no-pager
 ```
 
-保存日志中的 **`Secret Path`、`Username` 和 `Password`**。
-
-用自己的域名检查 HTTPS。
+保存日志中的 **`Secret Path`、`Username` 和 `Password`**。开启 `acme_enabled = true` 后，SilkGate 启动时会自动申请 90 天证书（支持 `:443` `TLS-ALPN-01` 与 `:80` `HTTP-01`），并在到期前 30 天后台自动续期热替换。签发完成后测试 HTTPS：
 
 ```bash
 curl -i --resolve example.com:443:127.0.0.1 https://example.com/
 ```
 
-看到网站正常响应就可以继续。
-
-每次证书续期后，重新执行这个域名的两条复制命令，再运行 `sudo systemctl reload silkgate`。
-
-要添加第二个 HTTPS 域名，先准备证书和私钥，按上面的权限要求复制到 `/etc/silkgate/`。在 `[[sites]]` 中设置 `host`、`target`、`cert_file` 和 `key_file`，然后按[第二个 HTTPS 域名的接入步骤](../../../website/zh/docs/index.md#https-multi-site)检查并重载配置，再测试新站点。
+要添加第二个 HTTPS 域名，在控制台或 `silkgate.toml` 的 `[[sites]]` 中填入 `host` 和 `target` 即可；开启 `acme_enabled = true` 时会自动为新增的具体公网域名申请与续期证书（详见[第二个 HTTPS 域名的接入步骤](../../../website/zh/docs/index.md#https-multi-site)）。
 
 **路线 B 完成。** [登录控制台，验证流量](#login)。
 
@@ -529,6 +505,12 @@ ssh -N -L 8080:127.0.0.1:8080 user@SERVER_IP
 
 用户登录、权限检查和支付验签仍然由你的应用负责。详细配置见[放行清单和路由示例](configuration.md)。
 
+<a id="upgrade"></a>
+
+## 平滑升级（不丢配置、密码和访客会话）
+
+Linux 直接重跑 `curl -fsSL https://silkgate.io/install.sh | sudo sh`（Docker 执行 `docker compose pull && docker compose up -d`）即可原地升级。原有的 `silkgate.toml`、`admin.cred`、`master.key`（老访客通行 Cookie 继续有效）、`telemetry.json` 趋势图、离线 `.mmdb` 归属库与 `acme/` 证书全部保留。脚本会把旧版可执行文件备份为 `/usr/local/bin/silkgate.prev`，并在重启前自动执行 `silkgate check` 预检（需回退旧版本时执行 `sudo install -m 0755 /usr/local/bin/silkgate.prev /usr/local/bin/silkgate && sudo systemctl restart silkgate`）。
+
 <a id="rollback"></a>
 
 ## 10 秒切回原状与卸载
@@ -645,5 +627,7 @@ silkgate version
 | `SILKGATE_EVENT_LOG` | 请求日志输出方式（`off`、`file` 或 `stdout`） |
 | `SILKGATE_LOG_SCOPE` | 请求日志记录范围（`security`、`blocked` 或 `all`） |
 | `SILKGATE_LOG_DETAIL` | 请求日志详细程度（`minimal`、`standard` 或 `forensic`） |
+| `SILKGATE_AUTO_INJECT_SDK` | 自动向网页 `<head>` 注入 `sdk.js`（`true` 或 `false`） |
+| `SILKGATE_TRUST_CLOUDFLARE_IPS` | 自动信任 Cloudflare 官方回源网段（`true` 或 `false`） |
 
 完整的命令行和环境变量说明见[官网安装文档](https://silkgate.io/zh/docs/)。想了解请求在程序内部怎么处理，可以阅读[架构说明](../../architecture.md)。

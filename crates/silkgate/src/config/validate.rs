@@ -37,6 +37,7 @@ impl SilkGateConfig {
             }
             (Some(_), Some(_)) | (None, None) => {}
         }
+        validate_tls_acme_config(&self.tls, &self.server)?;
 
         if let Some(admin_token) = self.admin.effective_auth_token() {
             validate_secret_api_token(&admin_token, "admin.auth_token")?;
@@ -313,6 +314,72 @@ fn validate_geoip_countries(geoip: &super::GeoIpConfig) -> Result<(), ConfigErro
         if geoip.target_countries.contains(&code) {
             return Err(ConfigError::Validation(format!(
                 "country `{code}` cannot appear in both `geoip.target_countries` and `geoip.escalate_countries`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_tls_acme_config(
+    tls: &super::server::TlsConfig,
+    server: &ServerConfig,
+) -> Result<(), ConfigError> {
+    if let Some(email) = tls.acme_email.as_deref().map(str::trim)
+        && !email.is_empty()
+    {
+        let valid_email = email.len() <= 254
+            && !email.chars().any(char::is_whitespace)
+            && !email.chars().any(char::is_control)
+            && email
+                .split_once('@')
+                .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'));
+        if !valid_email {
+            return Err(ConfigError::Validation(format!(
+                "`tls.acme_email` `{email}` must be a valid email address (or omitted)"
+            )));
+        }
+    }
+    if tls.acme_domains.len() > 128 {
+        return Err(ConfigError::Validation(
+            "`tls.acme_domains` must not exceed 128 domains".to_owned(),
+        ));
+    }
+    for domain in &tls.acme_domains {
+        crate::core::acme_domain::canonicalize_acme_domain(domain).map_err(|reason| {
+            ConfigError::Validation(format!(
+                "`tls.acme_domains` entry `{domain}` is invalid: {reason}"
+            ))
+        })?;
+    }
+    if let Some(dir_url) = tls.acme_directory_url.as_deref().map(str::trim)
+        && !dir_url.is_empty()
+    {
+        let parsed = Uri::from_str(dir_url).map_err(|err| {
+            ConfigError::Validation(format!(
+                "`tls.acme_directory_url` `{dir_url}` is malformed: {err}"
+            ))
+        })?;
+        if !is_allowed_remote_feed_uri(&parsed) {
+            return Err(ConfigError::Validation(format!(
+                "`tls.acme_directory_url` `{dir_url}` must use `https://` on a public ACME CA host (or local loopback test CA)"
+            )));
+        }
+    }
+    if let Some(raw_redirect_bind) = tls.http_redirect_bind.as_deref().map(str::trim)
+        && !raw_redirect_bind.is_empty()
+        && !raw_redirect_bind.eq_ignore_ascii_case("off")
+        && !raw_redirect_bind.eq_ignore_ascii_case("none")
+    {
+        let redirect_addr = raw_redirect_bind.parse::<SocketAddr>().map_err(|_| {
+            ConfigError::Validation(format!(
+                "`tls.http_redirect_bind` must be a valid `IP:port` socket address or `\"off\"` (got `{raw_redirect_bind}`)"
+            ))
+        })?;
+        if let Ok(main_addr) = server.bind.trim().parse::<SocketAddr>()
+            && redirect_addr == main_addr
+        {
+            return Err(ConfigError::Validation(format!(
+                "`tls.http_redirect_bind` (`{redirect_addr}`) must not collide with `server.bind` (`{main_addr}`)"
             )));
         }
     }

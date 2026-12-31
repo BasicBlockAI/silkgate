@@ -299,7 +299,11 @@ pub(crate) async fn serve_reloadable_tcp_listener_with_policy(
                 };
                 configure_accepted_tcp_socket(&stream);
                 let bypass_peer_cap = !policy.enforce_peer_cap_on_loopback
-                    && runtime.config.load().is_trusted_proxy_ip(peer_addr.ip());
+                    && super::rfc7239::is_trusted_proxy_with_feeds(
+                        peer_addr.ip(),
+                        &runtime.config.load(),
+                        Some(&runtime.bot_feeds),
+                    );
                 let peer_guard = if bypass_peer_cap {
                     None
                 } else {
@@ -358,12 +362,26 @@ async fn serve_tcp_connection(
     let activity = ConnectionActivity::new();
     let builder = configured_auto_conn_builder(policy, executor.clone());
     if let Some(server_config) = tls_config {
+        let alpn_runtime = Arc::clone(&runtime);
         let handshake = async {
             let acceptor = LazyConfigAcceptor::new(RustlsAcceptor::default(), stream);
             let start = acceptor.await.ok()?;
+            let client_hello = start.client_hello();
+            let offers_acme_alpn = client_hello.alpn().is_some_and(|mut protos| {
+                protos.any(|proto| proto == super::acme_cert::ACME_TLS_ALPN_PROTOCOL)
+            });
+            if offers_acme_alpn {
+                let sni_name = client_hello.server_name().map(str::to_owned);
+                if let Some(alpn_cfg) = alpn_runtime.acme.lookup_alpn01_config(sni_name.as_deref())
+                    && let Ok(mut alpn_stream) = start.into_stream(alpn_cfg).await
+                {
+                    let _ = tokio::io::AsyncWriteExt::shutdown(&mut alpn_stream).await;
+                }
+                return None;
+            }
             let cert_sha256 = server_config
                 .cert_resolver
-                .resolve(start.client_hello())
+                .resolve(client_hello)
                 .as_deref()
                 .and_then(leaf_cert_sha256);
             let profile = Arc::new(NativeTlsProfile::from_client_hello_with_cert(

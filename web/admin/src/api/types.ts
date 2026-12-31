@@ -223,6 +223,48 @@ export interface TopologyDiagnosticsView {
   readonly untrusted_cdn_sample_ip: string | null;
   readonly missing_forwarded_proto_hits: number;
   readonly trusted_proxies: readonly string[];
+  readonly trust_cloudflare_ips?: boolean;
+  readonly real_ip_header?: string | null;
+}
+
+export type AcmeDomainState = "pending" | "issuing" | "valid" | "retry_scheduled";
+
+export interface AcmeDomainStatusView {
+  readonly domain: string;
+  readonly state: AcmeDomainState;
+  readonly expires_at_unix: number;
+  readonly next_retry_unix: number;
+  readonly last_error?: string | null;
+}
+
+export interface AcmeStatusView {
+  readonly enabled: boolean;
+  readonly directory_url: string;
+  readonly http_redirect_active: boolean;
+  readonly http_redirect_addr?: string | null;
+  readonly domains: readonly AcmeDomainStatusView[];
+  readonly skipped_wildcards?: readonly string[];
+}
+
+export interface TlsView {
+  readonly cert_file?: string | null;
+  readonly key_file?: string | null;
+  readonly has_manual_tls?: boolean;
+  readonly acme_enabled: boolean;
+  readonly acme_email?: string | null;
+  readonly acme_domains?: readonly string[];
+  readonly acme_directory_url?: string | null;
+  readonly http_redirect_bind?: string | null;
+}
+
+export interface TlsPolicyPatch {
+  readonly cert_file?: string;
+  readonly key_file?: string;
+  readonly acme_enabled?: boolean;
+  readonly acme_email?: string;
+  readonly acme_domains?: readonly string[];
+  readonly acme_directory_url?: string;
+  readonly http_redirect_bind?: string;
 }
 
 export type EventLogMode = "off" | "file" | "stdout";
@@ -331,6 +373,8 @@ export interface AdminConfigResponse {
   readonly auth_required: boolean;
   readonly admin_username: string;
   readonly admin_entry_path: string | null;
+  readonly tls?: TlsView;
+  readonly acme_status?: AcmeStatusView;
   readonly security: SecurityConfig;
   readonly challenge: ChallengePageConfig;
   readonly bots: BotsConfig;
@@ -350,6 +394,10 @@ export interface AdminConfigPatch {
   readonly bypass_token?: string;
   readonly logging?: LoggingPolicyPatch;
   readonly expose_identity_headers?: boolean;
+  readonly trusted_proxies?: readonly string[];
+  readonly trust_cloudflare_ips?: boolean;
+  readonly real_ip_header?: string;
+  readonly tls?: TlsPolicyPatch;
   readonly cookie_ttl_secs?: number;
   readonly cookie_domain?: string;
   readonly auto_inject_sdk?: boolean;

@@ -5,12 +5,14 @@ import type {
   ProtectionMode,
   RouteRule,
   SiteRule,
+  TlsPolicyPatch,
 } from "../api/client";
 import { canonicalizeCountryList } from "./country-helpers";
 import {
   type AdvancedPolicyDraft,
   canonicalizeRouteHostScope,
   createAdvancedPolicyDraft,
+  deduceEligibleSiteAcmeDomains,
   isValidBypassToken,
   isValidLogMaxFiles,
   isValidLogSize,
@@ -21,12 +23,16 @@ import {
   splitIpCsvInput,
 } from "./policy-helpers";
 import {
+  splitAcmeDomainsInput,
   splitDomainCsvInput,
+  validateAcmeDomainsInput,
   validateContactEmailInput,
   validateCookieDomainInput,
   validateDomainListInput,
+  validateHttpRedirectBindInput,
   validateIpCidrListInput,
   validateLegalUrlInput,
+  validateRealIpHeaderInput,
 } from "./field-validators";
 
 export interface PolicyDraft {
@@ -49,12 +55,49 @@ export function createDraft(config: AdminConfigResponse): PolicyDraft {
   };
 }
 
-export function advancedInputErrors(config: AdminConfigResponse, draft: AdvancedPolicyDraft) {
+export function advancedInputErrors(
+  config: AdminConfigResponse,
+  draft: AdvancedPolicyDraft,
+  sites: readonly SiteRule[] = config.sites ?? [],
+) {
   // An existing gateway may allow wider deny ranges. Only validate fields being edited.
   const saved = createAdvancedPolicyDraft(config);
   const nonTargetAction = draft.nonTargetAction ?? "none";
   const targetCountries = canonicalizeCountryList(draft.targetCountries);
+  const hasCert = Boolean(draft.tlsCertFile.trim());
+  const hasKey = Boolean(draft.tlsKeyFile.trim());
+  const explicitAcmeDomains = splitAcmeDomainsInput(draft.tlsAcmeDomainsInput);
+  const deducedSites = deduceEligibleSiteAcmeDomains(sites);
+  const acmeDomainsSyntaxError =
+    draft.tlsAcmeDomainsInput !== saved.tlsAcmeDomainsInput
+      ? validateAcmeDomainsInput(draft.tlsAcmeDomainsInput)
+      : null;
+  const acmeDomainsMissingError =
+    draft.tlsAcmeEnabled &&
+    explicitAcmeDomains.length === 0 &&
+    deducedSites.eligible.length === 0 &&
+    !(hasCert && hasKey)
+      ? ("acmeDomainsRequired" as const)
+      : null;
   return {
+    trustedProxies:
+      draft.trustedProxiesInput !== saved.trustedProxiesInput
+        ? validateIpCidrListInput(draft.trustedProxiesInput, "trusted")
+        : null,
+    realIpHeader:
+      draft.realIpHeader !== saved.realIpHeader
+        ? validateRealIpHeaderInput(draft.realIpHeader)
+        : null,
+    acmeDomains: acmeDomainsSyntaxError ?? acmeDomainsMissingError,
+    acmeEmail:
+      draft.tlsAcmeEmail !== saved.tlsAcmeEmail
+        ? validateContactEmailInput(draft.tlsAcmeEmail.trim())
+        : null,
+    httpRedirectBind:
+      draft.tlsHttpRedirectBind !== saved.tlsHttpRedirectBind
+        ? validateHttpRedirectBindInput(draft.tlsHttpRedirectBind)
+        : null,
+    tlsFilePair: hasCert !== hasKey ? ("tlsFilePair" as const) : null,
     cookieDomain: draft.cookieDomain !== saved.cookieDomain ? validateCookieDomainInput(draft.cookieDomain) : null,
     apiSigDomains:
       draft.apiSigDomainsInput !== saved.apiSigDomainsInput
@@ -106,8 +149,32 @@ function toPatch(
     bypassToken = "";
   }
 
+  const tlsDomains = splitAcmeDomainsInput(advanced.tlsAcmeDomainsInput);
+  const savedTlsDomains = splitAcmeDomainsInput(savedAdvanced.tlsAcmeDomainsInput);
+  const tlsPatch: TlsPolicyPatch = {
+    ...(advanced.tlsAcmeEnabled !== savedAdvanced.tlsAcmeEnabled && {
+      acme_enabled: advanced.tlsAcmeEnabled,
+    }),
+    ...(JSON.stringify(tlsDomains) !== JSON.stringify(savedTlsDomains) && {
+      acme_domains: tlsDomains,
+    }),
+    ...(advanced.tlsAcmeEmail.trim() !== savedAdvanced.tlsAcmeEmail.trim() && {
+      acme_email: advanced.tlsAcmeEmail.trim(),
+    }),
+    ...(advanced.tlsHttpRedirectBind.trim() !== savedAdvanced.tlsHttpRedirectBind.trim() && {
+      http_redirect_bind: advanced.tlsHttpRedirectBind.trim(),
+    }),
+    ...(advanced.tlsCertFile.trim() !== savedAdvanced.tlsCertFile.trim() && {
+      cert_file: advanced.tlsCertFile.trim(),
+    }),
+    ...(advanced.tlsKeyFile.trim() !== savedAdvanced.tlsKeyFile.trim() && {
+      key_file: advanced.tlsKeyFile.trim(),
+    }),
+  };
+
   return {
     ...(bypassToken !== undefined && { bypass_token: bypassToken }),
+    ...(Object.keys(tlsPatch).length > 0 && { tls: tlsPatch }),
     upstream_target: (upstreamTarget ?? config.upstream_target ?? "").trim(),
     sites: (sites ?? config.sites ?? []).map(normalizeSiteRule),
     logging: {
@@ -116,6 +183,9 @@ function toPatch(
     },
     protection_mode: mode,
     expose_identity_headers: advanced.exposeIdentityHeaders,
+    trusted_proxies: splitIpCsvInput(advanced.trustedProxiesInput),
+    trust_cloudflare_ips: advanced.trustCloudflareIps,
+    real_ip_header: advanced.realIpHeader.trim(),
     cookie_ttl_secs: advanced.cookieTtl,
     cookie_domain: advanced.cookieDomain.trim(),
     auto_inject_sdk: advanced.autoInjectSdk,
@@ -171,7 +241,7 @@ function toPatch(
 export function changedPolicy(
   config: AdminConfigResponse,
   draft: PolicyDraft,
-  errors = advancedInputErrors(config, draft.advanced),
+  errors = advancedInputErrors(config, draft.advanced, draft.sites),
 ): AdminConfigPatch | null {
   if (Object.values(errors).some(Boolean)) return null;
   const baseline = toPatch(config, createDraft(config));

@@ -11,12 +11,14 @@ use crate::admin::credentials::{AdminBootstrapReport, AdminCredentialManager};
 use crate::admin::telemetry_store::{TelemetrySnapshotStore, spawn_telemetry_flush_loop};
 use crate::config::{ConfigError, ConfigStore, MasterSecret, SilkGateConfig};
 use crate::core::metrics::GatewayMetrics;
+use crate::proxy::acme_manager::{AcmeManager, spawn_acme_reconcile_loop};
+use crate::proxy::acme_redirect::spawn_http_redirect_supervisor;
 use crate::proxy::bot_feeds::spawn_bot_feed_sync_loop;
 use crate::proxy::fcrdns::FcrDnsVerifier;
 use crate::proxy::handlers::ProxyRuntime;
 use crate::proxy::listener::serve_reloadable_tcp_listener;
 use crate::proxy::sni_tls::{
-    ActiveGatewayTls, ListenerTlsReloadHandle, load_gateway_rustls_bundle,
+    ActiveGatewayTls, ListenerTlsReloadHandle, load_gateway_rustls_bundle_with_acme,
 };
 
 /// Active in-process `SilkGate` listener fleet shared between `silkgate serve` and `silkgate nginx supervise`.
@@ -37,14 +39,20 @@ impl RunningGateway {
     /// [`SilkGateConfig`] snapshot (supporting `0ms` HTTP <-> HTTPS switching as well as SNI renewals).
     pub(super) fn reload_from_disk(&self) {
         match self.store.reload_from_disk_preserving_startup_and_commit(
-            |candidate| self.runtime.tls_listener.prepare_update(candidate),
+            |candidate| {
+                self.runtime
+                    .tls_listener
+                    .prepare_update_with_acme(candidate, Some(&self.runtime.acme))
+            },
             |fresh, prepared_tls| {
                 self.runtime.tls_listener.commit_update(prepared_tls);
+                self.runtime.acme.notify_config_changed(fresh);
                 self.runtime.upstream.notify_config_reloaded();
                 self.runtime.geoip.reload_if_changed(&fresh.geoip);
-                self.runtime
-                    .bot_feeds
-                    .reconcile_configured_specs(&fresh.bots);
+                self.runtime.bot_feeds.reconcile_configured_specs_with_cdn(
+                    &fresh.bots,
+                    fresh.server.trust_cloudflare_ips,
+                );
                 self.runtime
                     .metrics
                     .gearbox
@@ -116,9 +124,10 @@ struct BoundGatewaySockets {
 
 async fn bind_configured_sockets(
     initial_config: &SilkGateConfig,
+    acme: &AcmeManager,
     unix_socket_mode: u32,
 ) -> Result<BoundGatewaySockets, ExitCode> {
-    let tls_bundle = match load_gateway_rustls_bundle(initial_config) {
+    let tls_bundle = match load_gateway_rustls_bundle_with_acme(initial_config, Some(acme)) {
         Ok(maybe_tls) => maybe_tls,
         Err(err) => {
             eprintln!("failed to load TLS certificates: {err}");
@@ -172,12 +181,13 @@ pub(super) async fn start_gateway_listeners(
     unix_socket_mode: u32,
 ) -> Result<RunningGateway, ExitCode> {
     let initial_config = store.load();
+    let acme = Arc::new(AcmeManager::from_config(&initial_config));
     let BoundGatewaySockets {
         proxy_listener,
         #[cfg(unix)]
         maybe_unix_listener,
         tls_bundle,
-    } = bind_configured_sockets(&initial_config, unix_socket_mode).await?;
+    } = bind_configured_sockets(&initial_config, &acme, unix_socket_mode).await?;
 
     let tls_reload_handle = ListenerTlsReloadHandle::bound(tls_bundle);
     let tcp_tls = tls_reload_handle.listener_swap();
@@ -192,6 +202,7 @@ pub(super) async fn start_gateway_listeners(
         &metrics,
         &telemetry_store,
         tls_reload_handle,
+        Arc::clone(&acme),
     ) {
         Ok(pair) => pair,
         Err(err) => {
@@ -251,6 +262,18 @@ pub(super) async fn start_gateway_listeners(
     }
     drop(listener_failed_tx);
 
+    join_handles.push(spawn_http_redirect_supervisor(
+        Arc::clone(&store),
+        Arc::clone(&runtime.acme),
+        runtime.tls_listener.clone(),
+        shutdown_rx.clone(),
+    ));
+    join_handles.push(spawn_acme_reconcile_loop(
+        Arc::clone(&store),
+        Arc::clone(&runtime.acme),
+        runtime.tls_listener.clone(),
+        shutdown_rx.clone(),
+    ));
     join_handles.push(spawn_bot_feed_sync_loop(
         Arc::clone(&store),
         Arc::clone(&runtime.bot_feeds),
@@ -301,6 +324,7 @@ fn build_proxy_runtime(
     metrics: &Arc<GatewayMetrics>,
     telemetry_store: &Arc<TelemetrySnapshotStore>,
     tls_listener: ListenerTlsReloadHandle,
+    acme: Arc<AcmeManager>,
 ) -> Result<(Arc<ProxyRuntime>, AdminBootstrapReport), ConfigError> {
     let master_secret = MasterSecret::load_or_create(initial_config.master_secret_file())?;
     let (admin_creds, bootstrap_report) =
@@ -315,7 +339,8 @@ fn build_proxy_runtime(
         )
         .with_admin_credentials(admin_creds)
         .with_telemetry_store(Arc::clone(telemetry_store))
-        .with_tls_listener(tls_listener),
+        .with_tls_listener(tls_listener)
+        .with_acme(acme),
     );
     Ok((runtime, bootstrap_report))
 }

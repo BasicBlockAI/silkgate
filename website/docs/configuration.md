@@ -152,11 +152,22 @@ The tables describe the Linux starter file. The installer uses `/var/lib/silkgat
 | `target_sni` | Optional server name for an HTTPS backend, for example when connecting by IP. |
 | `target_ca_cert_file` | Optional certificate authority file for a privately issued backend certificate. |
 | `target_insecure_skip_verify` | `false` keeps backend certificate checks on. |
-| `trusted_proxies` | `["127.0.0.1/32", "::1/128"]` trusts local proxies. Add only proxies you know. |
-| `real_ip_header` | Optional visitor IP header for a [trusted CDN](/docs/modes#cdn). |
+| `trusted_proxies` | `["127.0.0.1/32", "::1/128"]` trusts local proxies. Add only proxies or CDN origin-pull CIDRs you control. |
+| `trust_cloudflare_ips` | `false`. Turn on to trust Cloudflare's published IPv4 and IPv6 origin-pull CIDRs automatically (active offline immediately, and refreshed when `bots.auto_sync_official_feeds = true`). |
+| `real_ip_header` | Optional visitor IP header for a [trusted CDN](/docs/modes#cdn), such as `"CF-Connecting-IP"`, `"Ali-CDN-Real-IP"` or `"EO-Connecting-IP"`. |
 | `expose_identity_headers` | `false`. Turn on to send traffic type, session and available network details to the app in `X-Silkgate-*` headers. |
 
-Under `[tls]`, `cert_file` and `key_file` are both unset. Supply both for [direct HTTPS](/docs/#https). Leave them commented out when Nginx handles HTTPS.
+Leave `[tls]` alone when Nginx or Caddy handles HTTPS in front. When SilkGate [serves HTTPS directly on port `443`](/docs/#https), either enable built-in Let's Encrypt issuance or point to your own PEM files:
+
+| `[tls]` key | Default and purpose |
+| --- | --- |
+| `acme_enabled` | `false`. Set to `true` on standalone `:443` to request and renew Let's Encrypt certificates automatically (30 days before expiry, `0 ms` hot swap, using `TLS-ALPN-01` on `:443` and `HTTP-01` when `:80` is bound). |
+| `acme_domains` | `[]`. Public domains to certify on single-site setups (for example `["example.com", "www.example.com"]`). Exact public domains in `[[sites]]` without custom `cert_file` / `key_file` are included automatically. |
+| `acme_email` | Unset. Optional contact address for Let's Encrypt notices (email-less RFC 8555 accounts are supported). |
+| `http_redirect_bind` | Unset. When `server.bind` listens on `:443` and `acme_enabled = true`, SilkGate binds `:80` on the same IP if available to answer `HTTP-01` checks and `308`-redirect configured HTTP hosts to HTTPS. Set an explicit `"0.0.0.0:80"` or `"off"` (port `443`-only `TLS-ALPN-01` still works). |
+| `acme_directory_url` | Unset (uses Let's Encrypt v2 production). Override for Let's Encrypt Staging or another RFC 8555 CA. |
+| `acme_storage_dir` | Unset (uses `<data_dir>/acme` with `0600` key permissions). |
+| `cert_file`, `key_file` | Unset. Optional manual fallback PEM certificate chain and private key paths (take priority over ACME when both are set; also used for wildcard certificates). |
 
 ### `[[sites]]` · Domains, backends and certificates
 

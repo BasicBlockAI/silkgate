@@ -6,10 +6,11 @@ interface DiagnosticsProps extends GeoIpDownloadProps {
   alerts: readonly Diagnostic[];
   dismiss: (id: Diagnostic["id"]) => void;
   onEditToml: () => void;
+  onConfigureProxy?: () => void;
 }
 
 function DiagnosticAction({ id, ...props }: DiagnosticsProps & { id: Diagnostic["id"] }) {
-  const { messages, onEditToml, busy } = props;
+  const { messages, onEditToml, onConfigureProxy, busy } = props;
   const copy = messages.diagnostics;
   switch (id) {
     case "geoip_unloaded":
@@ -19,9 +20,14 @@ function DiagnosticAction({ id, ...props }: DiagnosticsProps & { id: Diagnostic[
     case "untrusted_private_proxy":
     case "untrusted_cdn":
       return (
-        <button type="button" class="btn" disabled={busy} onClick={onEditToml}>
-          <Icon name="file" />
-          {copy.editToml}
+        <button
+          type="button"
+          class="btn"
+          disabled={busy}
+          onClick={onConfigureProxy ?? onEditToml}
+        >
+          <Icon name={onConfigureProxy ? "globe" : "file"} />
+          {onConfigureProxy ? copy.configureProxy : copy.editToml}
         </button>
       );
   }

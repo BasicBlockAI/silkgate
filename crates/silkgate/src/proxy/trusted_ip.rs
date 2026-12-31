@@ -7,9 +7,11 @@ use http::HeaderMap;
 use crate::config::SilkGateConfig;
 use crate::core::diagnostics::{UntrustedPeerObservation, is_private_or_internal_proxy_ip};
 
+use super::bot_feeds::BotFeedManager;
 pub(crate) use super::rfc7239::resolve_rfc7239_forwarded;
 use super::rfc7239::{
-    canonical_ip, is_corroborated_in_trusted_rfc7239_suffix, parse_rfc7239_for_ip,
+    canonical_ip, is_corroborated_in_trusted_rfc7239_suffix, is_external_trusted_proxy_with_feeds,
+    is_trusted_proxy_with_feeds, parse_rfc7239_for_ip, resolve_rfc7239_forwarded_with_feeds,
     resolve_rightmost_non_loopback_rfc7239_hop,
 };
 
@@ -65,13 +67,24 @@ pub fn resolve_client_identity(
     headers: &HeaderMap,
     config: &SilkGateConfig,
 ) -> ResolvedClient {
+    resolve_client_identity_with_feeds(transport, headers, config, None)
+}
+
+/// Resolves true client IP and HTTPS scheme using both `config` and optional live-synced CDN feeds.
+#[must_use]
+pub fn resolve_client_identity_with_feeds(
+    transport: PeerTransport,
+    headers: &HeaderMap,
+    config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
+) -> ResolvedClient {
     match transport {
         PeerTransport::Tcp {
             peer_addr,
             terminated_tls,
         } => {
             let peer_ip = canonical_ip(peer_addr.ip());
-            if !config.is_trusted_proxy_ip(peer_ip) {
+            if !is_trusted_proxy_with_feeds(peer_ip, config, bot_feeds) {
                 let has_forwarding_headers = has_proxy_forwarding_headers(headers);
                 let untrusted_peer_observation = if is_private_or_internal_proxy_ip(peer_ip) {
                     has_forwarding_headers
@@ -92,11 +105,11 @@ pub fn resolve_client_identity(
                     untrusted_peer_observation,
                 };
             }
-            resolve_from_trusted_headers(peer_ip, terminated_tls, false, headers, config)
+            resolve_from_trusted_headers(peer_ip, terminated_tls, false, headers, config, bot_feeds)
         }
         PeerTransport::UnixSocket => {
             let fallback = IpAddr::V4(Ipv4Addr::LOCALHOST);
-            resolve_from_trusted_headers(fallback, false, true, headers, config)
+            resolve_from_trusted_headers(fallback, false, true, headers, config, bot_feeds)
         }
     }
 }
@@ -107,9 +120,10 @@ fn resolve_from_trusted_headers(
     is_unix_socket: bool,
     headers: &HeaderMap,
     config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
 ) -> ResolvedClient {
     let via_external_trusted_proxy =
-        has_verified_external_trusted_hop(fallback_ip, headers, config);
+        has_verified_external_trusted_hop(fallback_ip, headers, config, bot_feeds);
 
     // Walk all `X-Forwarded-For` and `RFC 7239 Forwarded` header lines strictly right-to-left,
     // stripping trusted proxy hops so a client cannot prepend `66.249.66.1` (`Googlebot`),
@@ -119,9 +133,11 @@ fn resolve_from_trusted_headers(
         .real_ip_header
         .as_deref()
         .filter(|_| via_external_trusted_proxy)
-        .and_then(|header_name| resolve_configured_real_ip(header_name, headers, config));
-    let xff_ip = resolve_rightmost_untrusted_xff(headers, config);
-    let rfc7239 = resolve_rfc7239_forwarded(headers, config);
+        .and_then(|header_name| {
+            resolve_configured_real_ip(header_name, headers, config, bot_feeds)
+        });
+    let xff_ip = resolve_rightmost_untrusted_xff(headers, config, bot_feeds);
+    let rfc7239 = resolve_rfc7239_forwarded_with_feeds(headers, config, bot_feeds);
 
     let forwarded_ip = configured_cdn_ip
         .or(xff_ip)
@@ -139,7 +155,7 @@ fn resolve_from_trusted_headers(
         None => (terminated_tls, !terminated_tls && is_proxied_request),
     };
 
-    let tls_source = if is_proxy_tls_from_verified_trusted_hop(headers, config) {
+    let tls_source = if is_proxy_tls_from_verified_trusted_hop(headers, config, bot_feeds) {
         TlsFingerprintSource::HttpTraitsOnly
     } else if terminated_tls && forwarded_ip.is_some() {
         TlsFingerprintSource::ProxyPassthroughOrHttp
@@ -179,18 +195,19 @@ fn has_verified_external_trusted_hop(
     peer_ip: IpAddr,
     headers: &HeaderMap,
     config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
 ) -> bool {
-    if config.is_external_trusted_proxy_ip(peer_ip) {
+    if is_external_trusted_proxy_with_feeds(peer_ip, config, bot_feeds) {
         return true;
     }
     if !peer_ip.is_loopback() {
         return false;
     }
     if let Some(outer_xff_hop) = resolve_rightmost_non_loopback_xff_hop(headers) {
-        return config.is_external_trusted_proxy_ip(outer_xff_hop);
+        return is_external_trusted_proxy_with_feeds(outer_xff_hop, config, bot_feeds);
     }
     if let Some(outer_rfc7239_hop) = resolve_rightmost_non_loopback_rfc7239_hop(headers) {
-        return config.is_external_trusted_proxy_ip(outer_rfc7239_hop);
+        return is_external_trusted_proxy_with_feeds(outer_rfc7239_hop, config, bot_feeds);
     }
     false
 }
@@ -199,7 +216,11 @@ fn has_verified_external_trusted_hop(
 /// AND that exact IP is corroborated in the proxy-appended right-hand trusted chain of `X-Forwarded-For`
 /// or `RFC 7239 Forwarded` (preventing client header spoofing through older Nginx configs that omit
 /// `proxy_set_header X-Silkgate-TLS-Peer $remote_addr;`).
-fn is_proxy_tls_from_verified_trusted_hop(headers: &HeaderMap, config: &SilkGateConfig) -> bool {
+fn is_proxy_tls_from_verified_trusted_hop(
+    headers: &HeaderMap,
+    config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
+) -> bool {
     let Some(raw_tls_peer) = headers
         .get("x-silkgate-tls-peer")
         .and_then(|value| value.to_str().ok())
@@ -209,17 +230,18 @@ fn is_proxy_tls_from_verified_trusted_hop(headers: &HeaderMap, config: &SilkGate
     let Some(tls_peer_ip) = parse_rfc7239_for_ip(raw_tls_peer.trim()) else {
         return false;
     };
-    if !config.is_trusted_proxy_ip(tls_peer_ip) {
+    if !is_trusted_proxy_with_feeds(tls_peer_ip, config, bot_feeds) {
         return false;
     }
-    is_corroborated_in_trusted_xff_suffix(tls_peer_ip, headers, config)
-        || is_corroborated_in_trusted_rfc7239_suffix(tls_peer_ip, headers, config)
+    is_corroborated_in_trusted_xff_suffix(tls_peer_ip, headers, config, bot_feeds)
+        || is_corroborated_in_trusted_rfc7239_suffix(tls_peer_ip, headers, config, bot_feeds)
 }
 
 fn is_corroborated_in_trusted_xff_suffix(
     target_ip: IpAddr,
     headers: &HeaderMap,
     config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
 ) -> bool {
     if !headers.contains_key("x-forwarded-for") {
         return false;
@@ -238,7 +260,7 @@ fn is_corroborated_in_trusted_xff_suffix(
             let Some(hop_ip) = parse_rfc7239_for_ip(trimmed) else {
                 return false;
             };
-            if !config.is_trusted_proxy_ip(hop_ip) {
+            if !is_trusted_proxy_with_feeds(hop_ip, config, bot_feeds) {
                 // Reached the first untrusted client IP from the right; stop before any client-controlled left entries.
                 return false;
             }
@@ -250,7 +272,11 @@ fn is_corroborated_in_trusted_xff_suffix(
     false
 }
 
-fn resolve_rightmost_untrusted_xff(headers: &HeaderMap, config: &SilkGateConfig) -> Option<IpAddr> {
+fn resolve_rightmost_untrusted_xff(
+    headers: &HeaderMap,
+    config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
+) -> Option<IpAddr> {
     if !headers.contains_key("x-forwarded-for") {
         return None;
     }
@@ -272,7 +298,7 @@ fn resolve_rightmost_untrusted_xff(headers: &HeaderMap, config: &SilkGateConfig)
                 return last_valid;
             };
             last_valid = Some(ip);
-            if !config.is_trusted_proxy_ip(ip) {
+            if !is_trusted_proxy_with_feeds(ip, config, bot_feeds) {
                 return Some(ip);
             }
         }
@@ -296,13 +322,14 @@ fn resolve_configured_real_ip(
     header_name: &str,
     headers: &HeaderMap,
     config: &SilkGateConfig,
+    bot_feeds: Option<&BotFeedManager>,
 ) -> Option<IpAddr> {
     let trimmed_name = header_name.trim();
     if trimmed_name.is_empty() {
         return None;
     }
     if trimmed_name.eq_ignore_ascii_case("x-forwarded-for") {
-        return resolve_rightmost_untrusted_xff(headers, config);
+        return resolve_rightmost_untrusted_xff(headers, config, bot_feeds);
     }
     headers
         .get_all(trimmed_name)

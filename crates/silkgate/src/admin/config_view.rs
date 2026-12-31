@@ -6,8 +6,10 @@ use super::api::AdminState;
 use crate::config::{
     BotsConfig, ChallengePageConfig, EventLogMode, GearboxConfig, GeoIpConfig, LogDetail, LogScope,
     LoggingConfig, ProtectionMode, RouteRule, SecurityConfig, SilkGateConfig, SiteConfig,
+    TlsConfig,
 };
 use crate::core::metrics::GatewayMetrics;
+use crate::proxy::acme_manager::AcmeStatusView;
 use crate::proxy::bot_feeds::BotFeedsStatusView;
 
 #[derive(Debug, Serialize)]
@@ -20,6 +22,8 @@ pub(super) struct AdminConfigView {
     auth_required: bool,
     admin_username: String,
     admin_entry_path: Option<String>,
+    tls: TlsView,
+    acme_status: AcmeStatusView,
     security: SecurityView,
     challenge: ChallengePageConfig,
     bots: BotsConfig,
@@ -31,6 +35,39 @@ pub(super) struct AdminConfigView {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     sites: Vec<SiteView>,
     routes: Vec<RouteRule>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TlsView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cert_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_file: Option<String>,
+    has_manual_tls: bool,
+    acme_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acme_email: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    acme_domains: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acme_directory_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_redirect_bind: Option<String>,
+}
+
+impl From<&TlsConfig> for TlsView {
+    fn from(tls: &TlsConfig) -> Self {
+        Self {
+            cert_file: tls.cert_file.as_ref().map(|p| p.display().to_string()),
+            key_file: tls.key_file.as_ref().map(|p| p.display().to_string()),
+            has_manual_tls: tls.files().is_some(),
+            acme_enabled: tls.acme_enabled,
+            acme_email: tls.acme_email.clone(),
+            acme_domains: tls.acme_domains.clone(),
+            acme_directory_url: tls.acme_directory_url.clone(),
+            http_redirect_bind: tls.http_redirect_bind.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,6 +156,9 @@ struct TopologyDiagnosticsView {
     untrusted_cdn_sample_ip: Option<String>,
     missing_forwarded_proto_hits: u64,
     trusted_proxies: Vec<String>,
+    trust_cloudflare_ips: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    real_ip_header: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -221,10 +261,14 @@ pub(super) fn build_config_view(config: &SilkGateConfig, state: &AdminState) -> 
         auth_required: true,
         admin_username: state.credentials.username(),
         admin_entry_path,
+        tls: TlsView::from(&config.tls),
+        acme_status: state.acme.status_view(config),
         security: SecurityView::from(&config.security),
         challenge: config.challenge.clone(),
         bots: config.bots.clone(),
-        bot_feeds_status: state.bot_feeds.status_view(&config.bots),
+        bot_feeds_status: state
+            .bot_feeds
+            .status_view_with_cdn(&config.bots, config.server.trust_cloudflare_ips),
         geoip: GeoIpView::from(&config.geoip),
         diagnostics: build_topology_diagnostics(config, &state.metrics),
         gearbox: config.gearbox,
@@ -271,5 +315,7 @@ fn build_topology_diagnostics(
             .iter()
             .map(ToString::to_string)
             .collect(),
+        trust_cloudflare_ips: config.server.trust_cloudflare_ips,
+        real_ip_header: config.server.real_ip_header.clone(),
     }
 }

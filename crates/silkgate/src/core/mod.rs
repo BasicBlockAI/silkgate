@@ -1,5 +1,6 @@
 //! Pure deterministic domain layer (`0` network or OS socket imports).
 
+pub mod acme_domain;
 pub mod agent_readiness;
 pub mod api_shield;
 pub mod api_ticket;
@@ -7,6 +8,7 @@ pub mod asn;
 pub mod bot_feeds;
 pub mod bot_policy;
 pub mod bots;
+pub mod cdn_cidrs;
 pub mod challenge;
 mod challenge_physics;
 mod challenge_token;
@@ -30,6 +32,8 @@ pub mod sdk_html_scan;
 pub mod secret;
 pub mod session_rate;
 
+#[cfg(test)]
+mod tests_acme;
 #[cfg(test)]
 mod tests_api_shield;
 #[cfg(test)]

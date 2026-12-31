@@ -97,7 +97,19 @@ In either setup, add `host = "chat.example.com"` to a `[[routes]]` entry when th
 
 ### Direct HTTPS on port 443
 
-When port `443` is free, open TCP `443` (and `80` if using HTTP ACME validation) in your firewall. Copy your certificate and private key so the unprivileged `silkgate` service user can read them:
+When port `443` is free, open TCP `443` (and `80` if you want `HTTP-01` + automatic `http://` → `https://` redirects) in your firewall. You can use built-in Let's Encrypt issuance without Certbot:
+
+```toml
+[server]
+bind = "0.0.0.0:443"
+target = "http://127.0.0.1:3000"
+
+[tls]
+acme_enabled = true
+acme_domains = ["example.com"]
+```
+
+Or copy existing PEM certificate and private key files so the unprivileged `silkgate` service user can read them (`0644` / `0600`) and set `cert_file` and `key_file` under `[tls]` instead:
 
 ```bash
 sudo install -o silkgate -g silkgate -m 0644 \
@@ -106,23 +118,9 @@ sudo install -o silkgate -g silkgate -m 0600 \
   /etc/letsencrypt/live/example.com/privkey.pem /etc/silkgate/privkey.pem
 ```
 
-Update the existing `[server]` and `[tls]` entries in `/etc/silkgate/silkgate.toml`:
-
-```toml
-[server]
-bind = "0.0.0.0:443"
-target = "http://127.0.0.1:3000"
-
-[tls]
-cert_file = "/etc/silkgate/fullchain.pem"
-key_file = "/etc/silkgate/privkey.pem"
-```
-
 Then [validate and start the service](#systemd).
 
-To add another HTTPS domain, create a `[[sites]]` entry with its `host` and `target`. Add `cert_file` and `key_file` if it needs a separate certificate. SilkGate uses SNI to select the certificate.
-
-After each certificate renewal, repeat the copy commands for that domain and run `sudo systemctl reload silkgate`.
+To add another HTTPS domain, create a `[[sites]]` entry with its `host` and `target`. With `acme_enabled = true`, SilkGate automatically certifies exact public `[[sites]]` domains and selects certificates via SNI; for wildcard domains or custom certificates, set `cert_file` and `key_file` on that site.
 
 <a id="docker"></a>
 

@@ -46,9 +46,14 @@ Look for `{"error":"silkgate_verification_required"}` and `X-Silkgate-Mitigated:
 - For a trusted server with a dedicated fixed IP, consider `allow_ips`. Your own server jobs can send the configured `bypass_token` in `X-Silkgate-Bypass`. Keep this secret server-side.
 - [Separate shared app and web paths](/docs/configuration#shared-api). Keep authenticating callers at the backend. Send a test notification and check delivery before resuming Enforce.
 
-## 4. Why does everyone have a CDN address?
+## 4. Can I use SilkGate behind Cloudflare or another CDN? Why does everyone have a CDN address?
 
-Check `[server].trusted_proxies` for the CDN's current origin-facing ranges and any proxy in front of SilkGate. Keep `X-Forwarded-For` on Nginx. If using `real_ip_header`, check that the CDN writes that exact header and overwrites client input. Loopback alone doesn't establish a trusted CDN. [Compare the settings and test on two networks](/docs/modes#cdn).
+Yes—SilkGate works directly behind Cloudflare, Alibaba Cloud CDN, Tencent EdgeOne and other CDNs without false blocks. When requests arrive through a trusted CDN, SilkGate automatically switches pass-cookie binding from raw TLS handshake traits to client HTTP traits, while WASM verification, Checkbox fallback, per-session limits, signed APIs and country rules stay active.
+
+If every visitor appears under a CDN edge IP, open **Policy Studio → Advanced settings → CDN & trusted reverse proxies**:
+
+- **Cloudflare:** Turn on **Trust official Cloudflare edge IPs automatically** (`trust_cloudflare_ips = true`) and set `real_ip_header = "CF-Connecting-IP"` (or click the **Cloudflare** preset).
+- **Other CDNs:** Paste your CDN's origin-pull CIDRs into `trusted_proxies` and set `real_ip_header` (such as `Ali-CDN-Real-IP` or `EO-Connecting-IP`). If Nginx sits in between, keep `X-Forwarded-For` and pass the CDN header through. [Compare the settings and test on two networks](/docs/modes#cdn).
 
 ## 5. Why does chat arrive all at once, or WebSocket fail?
 
@@ -127,3 +132,9 @@ By default `event_log = "off"` writes no request log files. When you switch to `
 ### What happens if an old `.gz` log backup is damaged when I export logs?
 
 SilkGate does not abort the download. It skips the unreadable archive data, exports up to 5,000 readable matching records from the active log and backups, scanning at most 64 MiB of decompressed data, and shows a warning notice in the console (with `X-Silkgate-Incomplete: true` on the HTTP response).
+
+## 12. Upgrading to a new version {#upgrade}
+
+### Will re-running `install.sh` or `docker compose pull` overwrite my `silkgate.toml`, password or visitor sessions?
+
+No. Re-running `curl -fsSL https://silkgate.io/install.sh | sudo sh` on Linux preserves `/etc/silkgate/silkgate.toml`, `admin.cred`, `master.key` (active visitor pass cookies remain valid across the upgrade), `telemetry.json`, `.mmdb` GeoIP files and `acme/` certificates. The script saves `/usr/local/bin/silkgate.prev`, runs `silkgate check` before restarting, and rolls back automatically if validation fails. In Docker, `docker compose pull && docker compose up -d` preserves everything stored in your `/etc/silkgate` and `/var/lib/silkgate` volumes. See [upgrading and version rollback](/docs/#upgrade).

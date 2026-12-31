@@ -106,6 +106,10 @@ fn parse_unix_upstream_target(
 /// Data-plane listener and upstream origin configuration (`[server]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "1:1 TOML deserialization of independent [server] toggle switches"
+)]
 pub struct ServerConfig {
     /// Public TCP bind address (`host:port`).
     #[serde(default = "default_server_bind")]
@@ -137,6 +141,10 @@ pub struct ServerConfig {
     /// Trusted reverse-proxy CIDRs permitted to supply `X-Forwarded-For` and `X-Silkgate-TLS-*`.
     #[serde(default = "default_trusted_proxies")]
     pub trusted_proxies: Vec<IpNet>,
+    /// Automatically trusts official Cloudflare IPv4 & IPv6 origin-pull CIDRs (`false` by default;
+    /// uses built-in offline snapshot immediately and syncs updates when `bots.auto_sync_official_feeds = true`).
+    #[serde(default)]
+    pub trust_cloudflare_ips: bool,
     /// Optional authoritative outer-edge client-IP header (`"Ali-CDN-Real-IP"`, `"CF-Connecting-IP"`,
     /// `"EO-Connecting-IP"`, `"True-Client-IP"`) honored exclusively across external
     /// `server.trusted_proxies` CDN/LB boundaries (`None` by default, using right-to-left `X-Forwarded-For`).
@@ -157,12 +165,13 @@ impl Default for ServerConfig {
             target_insecure_skip_verify: false,
             expose_identity_headers: false,
             trusted_proxies: default_trusted_proxies(),
+            trust_cloudflare_ips: false,
             real_ip_header: None,
         }
     }
 }
 
-/// Standalone `Rustls` HTTPS termination configuration (`[tls]`).
+/// Standalone `Rustls` HTTPS termination and automatic ACME (`Let's Encrypt`) configuration (`[tls]`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlsConfig {
@@ -172,10 +181,56 @@ pub struct TlsConfig {
     /// Path to PEM-encoded private key file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_file: Option<PathBuf>,
+    /// Enables built-in automatic ACME (`Let's Encrypt`) certificate issuance and 30-day renewal (`false` by default).
+    #[serde(default)]
+    pub acme_enabled: bool,
+    /// Optional ACME account contact email (omitted when empty; RFC 8555 permits email-less accounts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acme_email: Option<String>,
+    /// Explicit domains managed via ACME for single-site setups (or in addition to `[[sites]]` exact domains).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acme_domains: Vec<String>,
+    /// Optional custom RFC 8555 ACME v2 directory URL (defaults to Let's Encrypt v2 production).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acme_directory_url: Option<String>,
+    /// Optional directory storing `0600` ACME account key and issued PEM certificates (defaults to `<data_dir>/acme`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acme_storage_dir: Option<PathBuf>,
+    /// Optional plain-HTTP bind address (`"0.0.0.0:80"` or `"off"`) serving `HTTP-01` ACME challenges
+    /// and redirecting (`308`) configured HTTP hosts to HTTPS (auto-binds `<bind_ip>:80` best-effort when `server.bind` is on `:443` and `acme_enabled = true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_redirect_bind: Option<String>,
+}
+
+/// Partial `[tls]` update payload submitted by the Web Admin visual policy editor.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsPolicyPatch {
+    /// Updated default PEM certificate path (`Some("")` clears).
+    #[serde(default)]
+    pub cert_file: Option<String>,
+    /// Updated default PEM private key path (`Some("")` clears).
+    #[serde(default)]
+    pub key_file: Option<String>,
+    /// Updated built-in automatic ACME HTTPS toggle.
+    #[serde(default)]
+    pub acme_enabled: Option<bool>,
+    /// Updated optional ACME contact email (`Some("")` clears).
+    #[serde(default)]
+    pub acme_email: Option<String>,
+    /// Updated explicit ACME domains list.
+    #[serde(default)]
+    pub acme_domains: Option<Vec<String>>,
+    /// Updated custom ACME directory URL (`Some("")` restores Let's Encrypt production default).
+    #[serde(default)]
+    pub acme_directory_url: Option<String>,
+    /// Updated HTTP `:80` challenge & HTTPS redirect listener address (`Some("")` restores automatic mode, `Some("off")` disables).
+    #[serde(default)]
+    pub http_redirect_bind: Option<String>,
 }
 
 impl TlsConfig {
-    /// Returns `Some((cert, key))` when standalone TLS termination is configured.
+    /// Returns `Some((cert, key))` when standalone manual TLS termination files are configured.
     #[must_use]
     pub fn files(&self) -> Option<(&Path, &Path)> {
         match (&self.cert_file, &self.key_file) {

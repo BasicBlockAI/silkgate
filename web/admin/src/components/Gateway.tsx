@@ -54,6 +54,7 @@ export function Gateway(props: GatewayProps) {
   const [crawlerJump, setCrawlerJump] = useState(0);
   const [tomlJump, setTomlJump] = useState(0);
   const [loggingJump, setLoggingJump] = useState(0);
+  const [cdnJump, setCdnJump] = useState(0);
   const username = session.username || DEFAULT_USERNAME;
   const observe = config?.security.protection_mode === "observe";
   const gear = telemetry?.metrics.gearbox;
@@ -284,6 +285,10 @@ export function Gateway(props: GatewayProps) {
               setTomlJump((value) => value + 1);
               open("policies");
             }}
+            onConfigureProxy={() => {
+              setCdnJump((value) => value + 1);
+              open("policies");
+            }}
           />
         )}
         {notice && (
@@ -407,6 +412,7 @@ export function Gateway(props: GatewayProps) {
                     crawlerJump,
                     tomlJump,
                     loggingJump,
+                    cdnJump,
                   }}
                   active={active === "policies" && !changingPassword}
                 />
