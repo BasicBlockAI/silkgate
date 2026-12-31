@@ -2,7 +2,7 @@
 
 [English](../en/configuration.md) | 简体中文
 
-第一次使用请先看[安装与 5 分钟上手步骤](overview.md)。本页汇总[开启正式防护前的放行核对](#exemptions)以及 [systemd](#systemd)、[同机 Nginx](#nginx)、[直接监听 443](#https) 和 [Docker](#docker) 部署命令。
+第一次使用请先看[安装与 5 分钟上手步骤](overview.md)。本页汇总[开启正式防护前的放行核对](#exemptions)、[systemd](#systemd)、[同机 Nginx](#nginx)、[直接监听 443](#https)、[Docker](#docker) 部署命令以及[流量趋势与请求日志](#logs)。
 
 完整字段说明和五套示例见[配置参考](../../../website/zh/docs/configuration.md)。示例包括博客、AI 聊天、登录与支付回调、网页与 App，以及多个域名。[初始配置文件](../../../deploy/silkgate.example.toml)也附有各项设置的说明。
 
@@ -154,3 +154,15 @@ docker logs silkgate
 ```
 
 若后端也在同一 Compose 网络的容器中，参考 [`deploy/compose.yaml`](../../../deploy/compose.yaml) 与 [`deploy/silkgate.container.toml`](../../../deploy/silkgate.container.toml)。按首次启动日志中的随机路径[登录控制台并确认流量](overview.md)，遇到报错可对照 [`website/zh/docs/faq.md`](../../../website/zh/docs/faq.md) 排查。
+
+<a id="logs"></a>
+
+## 流量趋势与请求日志
+
+**流量总览**页的 `1 小时`、`6 小时`、`24 小时` 和 `7 天` 分时趋势图（支持看全站或按域名筛选）会自动保存在数据目录的 `telemetry.json`（权限 `0600`）中，重启或升级 SilkGate 不会清空历史曲线。点击柱状图中的任意一根柱子，即可在**落盘请求审计**中检索该时段已保存的请求日志。
+
+默认不写本地请求日志文件（`event_log = "off"`）。如果想保留超过最近 200 条的历史记录，打开控制台「**防护策略 → 高级设置 → 请求审计与安全事件日志（JSONL）**」，把**输出方式**改为「**本地定量轮转文件（.jsonl / .gz，推荐）**」：
+
+- **记录范围（`scope`）**：日常使用选 `security`（记录触发验证、拦截和源站 `5xx`）；选 `all` 时也会记录正常放行和 `ForwardAuth` 请求（健康检查等 `exclude_*` 排除规则仍然生效）。
+- **轮转与保留数量**：默认单文件满 `10 MiB` 自动切割，后台压缩并最多保留 `5` 份 `.gz` 历史文件（压缩前约 `60 MiB` 上限；压缩后的实际占用取决于日志内容）。习惯用系统的 `logrotate` 管理时，把单文件上限设为 `0`，并在切割后执行 `sudo systemctl reload silkgate` 即可重开文件。
+- **检索与导出**：在「**实时日志 → 落盘请求审计**」中可按时间段、域名、IP、路径或状态码筛选，直接导出 CSV 或 JSONL；URL 参数里的 `token`、`key`、`code` 等敏感值会在写入前自动遮掉。全部字段见[配置参考中的 `[logging]` 说明](../../../website/zh/docs/configuration.md)。

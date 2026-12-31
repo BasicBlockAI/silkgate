@@ -68,7 +68,7 @@ The **Observed** filter shows predictions. Clear it to see actual checks after s
 | Failed | The browser sent a result that didn't pass. | Expand the row and check the reason. |
 | Abandoned (Unverified · Blocked) | No result arrived in time. The visitor may have closed the tab. | Look for a pattern before blocking anyone. |
 
-In **Overview**, the **Traffic trends** chart keeps `1h`, `6h`, `24h` and `7d` history (global or per site) across restarts. Click any bar to jump straight to that time window in **Disk audit logs**. If you need persistent request history on disk—either security events or 100% of requests with CSV/JSONL export—turn on file logging under **Policy Studio → Advanced settings → Request Audit & Event Logs**.
+In **Overview**, the **Traffic trends** chart keeps `1h`, `6h`, `24h` and `7d` history (for all traffic or per site) across restarts. Click a bar to search retained request logs for that window under **Disk audit logs**. If you want to retain request logs on disk for later search or CSV/JSONL export—either security events or passed requests too (`exclude_*` rules still apply)—turn on file logging under **Policy Studio → Advanced settings → Request Audit & Event Logs (JSONL)**.
 
 For text edits, open **Policy Studio → silkgate.toml**, click **Validate**, then **Apply & hot-reload**. It edits the same file as the visual builder.
 

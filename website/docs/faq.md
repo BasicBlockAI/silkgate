@@ -113,3 +113,17 @@ Browsers can sometimes reuse one HTTP/2 connection for several domains. If SilkG
 In a multi-domain setup, a missing or invalid request host can also cause `421`. Opening a new connection does not repair an invalid host.
 
 When testing with `curl`, keep the domain in the URL and any `Host` override consistent. To connect to a specific IP, use `--resolve`, as shown in the [HTTPS test](/docs/#https-multi-site).
+
+## 11. Traffic trends and disk request logs {#logs}
+
+### Do traffic charts reset when I restart or upgrade SilkGate?
+
+No. SilkGate saves cumulative counters, `24h` (`1m`) and `7d` (`1h`) global and per-site trend bars, and the latest 200 events to `telemetry.json` in its data directory (`0600`). In Docker, mount `/var/lib/silkgate/data` (or `/var/lib/silkgate` on the combined Nginx image) so recreating the container preserves the file.
+
+### Will turning on request logs fill up a small VPS disk?
+
+By default `event_log = "off"` writes no request log files. When you switch to `event_log = "file"`, log rotation and retention are controlled by `max_file_size_mb` (`10` MiB by default) and `max_files` (`5` `.gz`-compressed backups by default, about `60 MiB` before compression); older backups roll off automatically. If you let host `logrotate` manage rotation instead, set `max_file_size_mb = 0` and run `sudo systemctl reload silkgate` after rotating so SilkGate reopens the file without dropping connections.
+
+### What happens if an old `.gz` log backup is damaged when I export logs?
+
+SilkGate does not abort the download. It skips the unreadable archive data, exports up to 5,000 readable matching records from the active log and backups, scanning at most 64 MiB of decompressed data, and shows a warning notice in the console (with `X-Silkgate-Incomplete: true` on the HTTP response).

@@ -707,6 +707,8 @@ Press **Ctrl+C** when you're done to close the tunnel.
 
 **If the site works and you can see the traffic you just generated, those requests are going through SilkGate.**
 
+Below the top counters, the **Traffic trends** chart shows traffic over the past `1h`, `6h`, `24h` or `7d` and keeps it across restarts. **Live Inspector** keeps the latest 200 events and saves them with the traffic statistics; to retain longer request logs on disk and search or export CSV/JSONL, open **Policy Studio → Advanced settings → Request Audit & Event Logs (JSONL)** and set **Destination** to **Rotating local file (.jsonl / .gz)**.
+
 If the counter stays flat, try a page your browser or CDN hasn't cached. If it still doesn't move, check which Nginx `location` actually handles that page.
 
 A test through the SSH tunnel confirms that the local setup works. To check the public route, repeat the test using your usual HTTPS domain.
@@ -882,7 +884,9 @@ Set these on the systemd service or container. Environment variables take preced
 | `SILKGATE_ADMIN_TOKEN` | Full administrative access, `admin.auth_token`. |
 | `SILKGATE_METRICS_TOKEN` | Read-only monitoring access, `admin.metrics_token`. |
 | `SILKGATE_BYPASS_TOKEN` | Secret for exempting trusted service requests, `security.bypass_token`. |
-| `SILKGATE_EVENT_LOG` | Event log destination. Choose `off`, `file` or `stdout`. |
+| `SILKGATE_EVENT_LOG` | Request log destination, `logging.event_log`. Choose `off`, `file` or `stdout`. |
+| `SILKGATE_LOG_SCOPE` | Recorded requests, `logging.scope`. Choose `security`, `blocked` or `all`. |
+| `SILKGATE_LOG_DETAIL` | Log record detail, `logging.detail`. Choose `minimal`, `standard` or `forensic`. |
 
 ### Installer variables
 

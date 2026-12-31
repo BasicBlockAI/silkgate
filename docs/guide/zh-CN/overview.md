@@ -515,6 +515,8 @@ ssh -N -L 8080:127.0.0.1:8080 user@SERVER_IP
 
 **网站能正常使用，刚才产生的请求也能在控制台里看到，说明这条访问路径已经接入成功。**
 
+统计卡片下方的**分时流量趋势**以柱状图展示过去 `1 小时`、`6 小时`、`24 小时` 或 `7 天` 的流量，重启或升级后也不会清零。控制台保留最近 200 条事件记录，并随流量统计一起保存到 `telemetry.json`；如果想把更长时间的请求日志存到硬盘上，方便日后按时间检索或导出 CSV / JSONL，去「**防护策略 → 高级设置 → 请求审计与安全事件日志（JSONL）**」把**输出方式**改成「**本地定量轮转文件（.jsonl / .gz，推荐）**」即可。
+
 如果数字没变，试一个没有被缓存的页面，再检查 Nginx 实际使用的 `location`。通过 SSH 隧道测试时，只能确认本机转发正常，公网接入还要用实际域名验证。
 
 ### 什么时候可以开启正式防护？
@@ -640,6 +642,8 @@ silkgate version
 | `SILKGATE_ADMIN_TOKEN` | 管理权限令牌 |
 | `SILKGATE_METRICS_TOKEN` | 只读监控令牌 |
 | `SILKGATE_BYPASS_TOKEN` | 自有服务免验密钥 |
-| `SILKGATE_EVENT_LOG` | 事件日志输出方式 |
+| `SILKGATE_EVENT_LOG` | 请求日志输出方式（`off`、`file` 或 `stdout`） |
+| `SILKGATE_LOG_SCOPE` | 请求日志记录范围（`security`、`blocked` 或 `all`） |
+| `SILKGATE_LOG_DETAIL` | 请求日志详细程度（`minimal`、`standard` 或 `forensic`） |
 
 完整的命令行和环境变量说明见[官网安装文档](https://silkgate.io/zh/docs/)。想了解请求在程序内部怎么处理，可以阅读[架构说明](../../architecture.md)。

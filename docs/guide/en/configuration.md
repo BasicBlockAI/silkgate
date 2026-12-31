@@ -2,7 +2,7 @@
 
 English | [简体中文](../zh-CN/configuration.md)
 
-New here? [Install and check the gateway first](overview.md). This guide covers [pre-Enforce exemptions](#exemptions), [systemd](#systemd), [Nginx](#nginx), [direct HTTPS](#https) and [Docker](#docker).
+New here? [Install and check the gateway first](overview.md). This guide covers [pre-Enforce exemptions](#exemptions), [systemd](#systemd), [Nginx](#nginx), [direct HTTPS](#https), [Docker](#docker) and [traffic trends & request logs](#logs).
 
 See the [configuration reference](../../../website/docs/configuration.md) for every `silkgate.toml` field and five examples: blogs, AI chat, login and payment callbacks, web and mobile clients, and multiple domains. The [starter configuration](../../../deploy/silkgate.example.toml) includes comments explaining the settings.
 
@@ -154,3 +154,15 @@ docker logs silkgate
 ```
 
 For containerized backends on a shared Compose network, see [`deploy/compose.yaml`](../../../deploy/compose.yaml) and [`deploy/silkgate.container.toml`](../../../deploy/silkgate.container.toml). Use the secret path from the startup log to [sign in and verify traffic](overview.md), or consult [`website/docs/faq.md`](../../../website/docs/faq.md) if anything fails.
+
+<a id="logs"></a>
+
+## Traffic trends and request logs
+
+**Overview** keeps `1h`, `6h`, `24h` and `7d` traffic bars (for all traffic and per configured domain) in `telemetry.json` inside SilkGate's data directory (`0600`), so restarting or upgrading SilkGate does not reset your charts. Clicking a bar searches retained request logs for that time range under **Live Inspector → Disk audit logs**.
+
+Request logging is off by default (`event_log = "off"`). To retain history beyond the latest 200 events, open **Policy Studio → Advanced settings → Request Audit & Event Logs (JSONL)** and choose **Rotating local file (.jsonl / .gz)**:
+
+- **Recorded requests (`scope`):** Start with `security` (challenges, blocks and origin `5xx`), or switch to `all` to include passed browser visits, exempt routes and `ForwardAuth` checks too (`exclude_*` rules such as health-check skipping still apply).
+- **Rotation and retention:** By default SilkGate rotates at `10 MiB` and keeps `5` `.gz`-compressed backups (`~60 MiB` before compression; compressed size depends on the log contents). If you prefer host `logrotate`, set `max_file_size_mb = 0` and run `sudo systemctl reload silkgate` in `postrotate`.
+- **Search and export:** Filter by time window, domain, IP, path or status under **Live Inspector → Disk audit logs** and export matching rows as CSV or JSONL. Sensitive URL parameters such as `token`, `key` and `code` are masked automatically before writing. See [`[logging]` in the configuration reference](../../../website/docs/configuration.md) for every option.

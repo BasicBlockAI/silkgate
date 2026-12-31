@@ -1,6 +1,6 @@
 # SilkGate
 
-> SilkGate is a self-hosted bot protection and per-session rate-limiting reverse proxy for websites and APIs, written in pure Rust (`Tokio + Rustls + Hyper 1.x`, Apache-2.0). It ships as a single `9.1 MiB` static Linux binary (`13.1 MiB` idle RSS) with TLS 1.3 termination, a `< 15 ms` in-browser WebAssembly probe, TLS-bound pass cookies, optional zero-backend-code API request signing (`X-Silkgate-Sig`), DNS/IP crawler verification, and a built-in bilingual (`en` / `zh-CN`) Web Console.
+> SilkGate is a self-hosted bot protection and per-session rate-limiting reverse proxy for websites and APIs, written in pure Rust (`Tokio + Rustls + Hyper 1.x`, Apache-2.0). It ships as a single `9.8 MiB` static Linux binary (`13.1 MiB` idle RSS) with TLS 1.3 termination, a `< 15 ms` in-browser WebAssembly probe, TLS-bound pass cookies, optional API request signing (`X-Silkgate-Sig`) that requires no backend changes, DNS/IP crawler verification, persistent `24h` / `7d` traffic trend charts, optional rotating JSONL/gzip request logs, and a built-in bilingual (`en` / `zh-CN`) Web Console.
 
 SilkGate starts in `observe` (dry-run) mode by default so operators can inspect live traffic and exempt non-browser endpoints (payment webhooks, native mobile apps, health checks) in the Web Console before switching to `enforce`.
 

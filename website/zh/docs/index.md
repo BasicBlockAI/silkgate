@@ -707,6 +707,8 @@ ssh -N -L 8080:127.0.0.1:18080 user@SERVER_IP
 
 **网站能正常使用，刚才的访问也能在控制台里看到，就说明这条访问路径已经经过 SilkGate。**
 
+统计卡片下方的**分时流量趋势**以柱状图展示过去 `1 小时`、`6 小时`、`24 小时` 或 `7 天` 的流量，重启或升级后也不会清零。控制台保留最近 200 条事件记录，并随流量统计一起保存到 `telemetry.json`；如果想把更长时间的请求日志存到硬盘上，方便日后按时间检索或导出 CSV / JSONL，去「**防护策略 → 高级设置 → 请求审计与安全事件日志（JSONL）**」把**输出方式**改成「**本地定量轮转文件（.jsonl / .gz，推荐）**」即可。
+
 如果数字没动，换一个没有被浏览器或 CDN 缓存的页面再试。还没变化，就检查这个页面实际命中了哪一段 Nginx `location`。
 
 如果只通过 SSH 隧道测试，说明本机转发已经正常。要确认公网也接入了，还要用原来的 HTTPS 域名再测一次。
@@ -882,7 +884,9 @@ sudo -u silkgate silkgate admin info --config /etc/silkgate/silkgate.toml
 | `SILKGATE_ADMIN_TOKEN` | 完整管理权限，对应 `admin.auth_token`。 |
 | `SILKGATE_METRICS_TOKEN` | 只读监控权限，对应 `admin.metrics_token`。 |
 | `SILKGATE_BYPASS_TOKEN` | 自有服务免验密钥，对应 `security.bypass_token`。 |
-| `SILKGATE_EVENT_LOG` | 事件日志输出方式，可选 `off`、`file` 或 `stdout`。 |
+| `SILKGATE_EVENT_LOG` | 请求日志输出方式，对应 `logging.event_log`，可选 `off`、`file` 或 `stdout`。 |
+| `SILKGATE_LOG_SCOPE` | 请求日志记录范围，对应 `logging.scope`，可选 `security`、`blocked` 或 `all`。 |
+| `SILKGATE_LOG_DETAIL` | 请求日志详细程度，对应 `logging.detail`，可选 `minimal`、`standard` 或 `forensic`。 |
 
 ### 安装脚本使用的变量
 

@@ -515,6 +515,8 @@ If SilkGate uses `18080` on the server, change only the last port in the SSH com
 
 **If the site works and you can see the requests you just made, that route is going through SilkGate.**
 
+Below the top counters, the **Traffic trends** chart shows traffic over the past `1h`, `6h`, `24h` or `7d` and keeps it across restarts. **Live Inspector** keeps the latest 200 events and saves them with the traffic statistics; to retain longer request logs on disk and search or export CSV/JSONL, open **Policy Studio → Advanced settings → Request Audit & Event Logs (JSONL)** and set **Destination** to **Rotating local file (.jsonl / .gz)**.
+
 If the count doesn't change, try an uncached page and check which Nginx `location` handles it. A test through the SSH tunnel confirms the local setup. Use your public domain to check the route visitors take.
 
 ### When should I switch to Enforce?
@@ -640,6 +642,8 @@ Environment variables override the corresponding settings in the configuration f
 | `SILKGATE_ADMIN_TOKEN` | Administrative access token |
 | `SILKGATE_METRICS_TOKEN` | Read-only monitoring token |
 | `SILKGATE_BYPASS_TOKEN` | Secret for exempting trusted service requests |
-| `SILKGATE_EVENT_LOG` | Event log destination |
+| `SILKGATE_EVENT_LOG` | Request log destination (`off`, `file` or `stdout`) |
+| `SILKGATE_LOG_SCOPE` | Recorded requests (`security`, `blocked` or `all`) |
+| `SILKGATE_LOG_DETAIL` | Log record detail (`minimal`, `standard` or `forensic`) |
 
 See the [full installation guide](https://silkgate.io/docs/) for the complete command and environment variable reference. For a closer look at how SilkGate processes requests, read the [architecture guide](../../architecture.md).
