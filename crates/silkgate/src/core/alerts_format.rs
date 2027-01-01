@@ -56,16 +56,22 @@ pub fn prepare_webhook_request(
         ResolvedWebhookFormat::Feishu => {
             build_feishu_request(base_url, clean_secret, timestamp_secs, &full_plain)
         }
-        ResolvedWebhookFormat::Dingtalk => build_dingtalk_request(
-            &parsed,
-            base_url,
-            clean_secret,
-            timestamp_ms,
-            &title,
-            &lines,
-        ),
+        ResolvedWebhookFormat::Dingtalk => {
+            let md_title = notification.render_markdown_title();
+            let md_lines = notification.render_markdown_summary_lines();
+            build_dingtalk_request(
+                &parsed,
+                base_url,
+                clean_secret,
+                timestamp_ms,
+                &md_title,
+                &md_lines,
+            )
+        }
         ResolvedWebhookFormat::Wecom => {
-            build_wecom_request(base_url, clean_secret, timestamp_secs, &title, &lines)
+            let md_title = notification.render_markdown_title();
+            let md_lines = notification.render_markdown_summary_lines();
+            build_wecom_request(base_url, clean_secret, timestamp_secs, &md_title, &md_lines)
         }
         ResolvedWebhookFormat::Slack => build_simple_body_request(
             base_url,
@@ -76,16 +82,21 @@ pub fn prepare_webhook_request(
             }),
             ResolvedWebhookFormat::Slack,
         ),
-        ResolvedWebhookFormat::Discord => build_simple_body_request(
-            ensure_discord_wait_query(parsed),
-            clean_secret,
-            timestamp_secs,
-            &serde_json::json!({
-                "content": truncate_chars(&full_plain, 1_900),
-                "allowed_mentions": { "parse": [] },
-            }),
-            ResolvedWebhookFormat::Discord,
-        ),
+        ResolvedWebhookFormat::Discord => {
+            let md_title = notification.render_markdown_title();
+            let md_summary = notification.render_markdown_summary_lines().join("\n");
+            let full_md = format!("{md_title}\n{md_summary}");
+            build_simple_body_request(
+                ensure_discord_wait_query(parsed),
+                clean_secret,
+                timestamp_secs,
+                &serde_json::json!({
+                    "content": truncate_chars_markdown_safe(&full_md, 1_900),
+                    "allowed_mentions": { "parse": [] },
+                }),
+                ResolvedWebhookFormat::Discord,
+            )
+        }
         ResolvedWebhookFormat::Telegram => {
             let (chat_id, thread_id) = extract_telegram_target(&parsed)?;
             let mut payload = serde_json::json!({
@@ -198,8 +209,8 @@ fn build_dingtalk_request(
     let payload = serde_json::json!({
         "msgtype": "markdown",
         "markdown": {
-            "title": truncate_utf8_bytes(title, 128),
-            "text": truncate_utf8_bytes(&md_raw, 3_800),
+            "title": truncate_utf8_bytes_markdown_safe(title, 128),
+            "text": truncate_utf8_bytes_markdown_safe(&md_raw, 3_800),
         }
     });
     Ok(PreparedWebhookRequest {
@@ -221,7 +232,7 @@ fn build_wecom_request(
     let md_raw = format!("**{title}**\n{}", md_lines.join("\n"));
     let payload = serde_json::json!({
         "msgtype": "markdown",
-        "markdown": { "content": truncate_utf8_bytes(&md_raw, 3_900) }
+        "markdown": { "content": truncate_utf8_bytes_markdown_safe(&md_raw, 3_900) }
     });
     build_simple_body_request(
         target_url,
@@ -442,6 +453,21 @@ fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
     out
 }
 
+fn truncate_utf8_bytes_markdown_safe(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let cap = max_bytes.saturating_sub(3);
+    let mut end = cap.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = text.get(..end).unwrap_or("").to_owned();
+    strip_dangling_markdown_escape(&mut out);
+    out.push_str("...");
+    out
+}
+
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let count = text.chars().count();
     if count <= max_chars {
@@ -451,6 +477,25 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut out: String = text.chars().take(keep).collect();
     out.push_str("...");
     out
+}
+
+fn truncate_chars_markdown_safe(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_owned();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = text.chars().take(keep).collect();
+    strip_dangling_markdown_escape(&mut out);
+    out.push_str("...");
+    out
+}
+
+fn strip_dangling_markdown_escape(buf: &mut String) {
+    let trailing_backslashes = buf.chars().rev().take_while(|&c| c == '\\').count();
+    if trailing_backslashes % 2 == 1 {
+        let _ = buf.pop();
+    }
 }
 
 fn extract_error_message_from_body(body_text: &str) -> Option<String> {

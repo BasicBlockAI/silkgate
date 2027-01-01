@@ -221,6 +221,135 @@ fn crafted_request_paths_with_chat_mentions_are_neutralized_and_discord_sets_emp
 }
 
 #[test]
+fn markdown_links_emphasis_code_and_truncation_boundaries_in_paths_are_neutralized_across_providers()
+ {
+    let collector = AlertSignalCollector::new();
+    let injection_path = "/[Review](https://attacker.example/)/*bold*__under__~~strike~~`code`\\[[nested]](https://evil.test)";
+    for _ in 0..65 {
+        collector.record_event(
+            AlertSignalEvent {
+                now_sec: 60_010,
+                kind: AlertSignalSampleKind::Blocked403,
+                site_key: None,
+                host: "example.test",
+                path: injection_path,
+                source: Some("spoofed_seo · [Click](https://phish.test) *emph*"),
+            },
+            &[],
+        );
+    }
+
+    let mut evaluator = AlertEvaluator::new();
+    let thresholds = AlertThresholds {
+        blocked_403_per_min: 60,
+        ..AlertThresholds::default()
+    };
+    let empty_trends = TrendsSnapshot::default();
+    let snap = collector.snapshot_at(60_012, &[]);
+    let actions = evaluator.evaluate(AlertEvaluationInput {
+        now_unix: 60_012,
+        thresholds,
+        trends: &empty_trends,
+        signals: Some(&snap),
+        custom_rules: &[],
+        has_configured_sites: false,
+        certs: &[],
+    });
+    assert_eq!(actions.len(), 1);
+    let Some(action) = actions.first() else {
+        return;
+    };
+
+    for (url, field_ptr) in [
+        (
+            "https://oapi.dingtalk.com/robot/send?access_token=test_token",
+            "/markdown/text",
+        ),
+        (
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test_key",
+            "/markdown/content",
+        ),
+        (
+            "https://discord.com/api/webhooks/123456789/abcdef_token",
+            "/content",
+        ),
+    ] {
+        let outcome = prepare_webhook_request(
+            url,
+            None,
+            WebhookFormat::Auto,
+            &action.notification,
+            60_012_000,
+        );
+        assert!(outcome.is_ok());
+        let Ok(prepared) = outcome else {
+            return;
+        };
+        let parsed = serde_json::from_slice::<serde_json::Value>(&prepared.body);
+        assert!(parsed.is_ok());
+        let Ok(json_val) = parsed else {
+            return;
+        };
+        let rendered = json_val
+            .pointer(field_ptr)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        assert_ne!(rendered, "");
+        assert!(!rendered.contains("[Review]("));
+        assert!(!rendered.contains("[Click]("));
+        assert!(!rendered.contains("https://attacker.example"));
+        assert!(!rendered.contains("https://evil.test"));
+        assert!(!rendered.contains("*bold*"));
+        assert!(!rendered.contains("__under__"));
+        assert!(!rendered.contains("~~strike~~"));
+        assert!(!rendered.contains("`code`"));
+        assert!(rendered.contains("%5BReview%5D%28https%3A//attacker.example/"));
+    }
+
+    // Verify truncation across a long dynamic detail with Markdown escapes never leaves a dangling `\` before `...`:
+    let long_notif = AlertNotification {
+        event: AlertEventKind::TlsCert,
+        lifecycle: AlertLifecycle::Firing,
+        locale: AlertLocale::En,
+        timestamp_unix: 60_020,
+        site: Some(String::from("cert.example.test")),
+        metrics: AlertMetricsPayload {
+            threshold: 14,
+            cert_days_left: Some(2),
+            detail: Some("*".repeat(2_200)),
+            ..AlertMetricsPayload::default()
+        },
+    };
+    let discord_long = prepare_webhook_request(
+        "https://discord.com/api/webhooks/123456789/abcdef_token",
+        None,
+        WebhookFormat::Auto,
+        &long_notif,
+        60_020_000,
+    );
+    assert!(discord_long.is_ok());
+    let Ok(discord_long_req) = discord_long else {
+        return;
+    };
+    let Ok(discord_long_json) = serde_json::from_slice::<serde_json::Value>(&discord_long_req.body)
+    else {
+        return;
+    };
+    let content = discord_long_json
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    assert!(content.ends_with("..."));
+    let without_dots = content.strip_suffix("...").unwrap_or("");
+    let trailing_slashes = without_dots
+        .chars()
+        .rev()
+        .take_while(|&c| c == '\\')
+        .count();
+    assert_eq!(trailing_slashes % 2, 0);
+}
+
+#[test]
 fn unrelated_visitor_challenges_and_blocks_never_overwrite_admin_login_or_api_abuse_attribution() {
     let collector = AlertSignalCollector::new();
     for _ in 0..5 {

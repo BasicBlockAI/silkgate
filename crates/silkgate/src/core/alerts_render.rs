@@ -5,6 +5,15 @@ use super::alerts_types::{
     AlertEventKind, AlertLifecycle, AlertLocale, AlertMetricsPayload, AlertNotification,
 };
 
+/// Target text dialect for escaping dynamic fragments inside alert titles and summary lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AlertTextEncoding {
+    /// Plain text (used for RFC 5322 text/HTML email inputs, Telegram, Feishu text, Slack, Generic JSON).
+    Plain,
+    /// Markdown text (used for `Discord` `content`, `DingTalk` `markdown`, and `WeCom` `markdown`).
+    Markdown,
+}
+
 impl AlertNotification {
     /// Constructs a synthetic webhook connectivity-probe notification (`POST /api/alerts/test`).
     #[must_use]
@@ -38,13 +47,25 @@ impl AlertNotification {
     /// Concise single-line notification title localized to `self.locale`.
     #[must_use]
     pub fn render_title(&self) -> String {
+        self.render_title_with_encoding(AlertTextEncoding::Plain)
+    }
+
+    /// Concise single-line notification title with dynamic fragments escaped for Markdown sinks.
+    #[must_use]
+    pub(super) fn render_markdown_title(&self) -> String {
+        self.render_title_with_encoding(AlertTextEncoding::Markdown)
+    }
+
+    fn render_title_with_encoding(&self, encoding: AlertTextEncoding) -> String {
         let zh = self.locale == AlertLocale::ZhCn;
         let firing = self.lifecycle == AlertLifecycle::Firing;
         let scope_prefix = self
             .site
             .as_deref()
             .filter(|s| !s.is_empty())
-            .map_or_else(String::new, |host| format!("{host} "));
+            .map_or_else(String::new, |host| {
+                format!("{} ", encode_dynamic_fragment(host, false, encoding))
+            });
 
         match self.event {
             AlertEventKind::Test => {
@@ -115,10 +136,12 @@ impl AlertNotification {
                 }
             },
             AlertEventKind::CustomRule => {
-                let name = self.metrics.rule_name.as_deref().unwrap_or("custom");
+                let raw_name = self.metrics.rule_name.as_deref().unwrap_or("custom");
+                let name = encode_dynamic_fragment(raw_name, false, encoding);
                 let scope_note = format_custom_scope_suffix(
                     self.site.as_deref(),
                     self.metrics.path_filter.as_deref(),
+                    encoding,
                 );
                 match (zh, firing) {
                     (true, true) => format!("[SilkGate 告警] {name}{scope_note}"),
@@ -133,6 +156,16 @@ impl AlertNotification {
     /// Multi-line plain-text details body localized to `self.locale` (free of fragile Markdown escapes).
     #[must_use]
     pub fn render_summary_lines(&self) -> Vec<String> {
+        self.render_summary_lines_with_encoding(AlertTextEncoding::Plain)
+    }
+
+    /// Multi-line details body with all untrusted and dynamic fragments contextually escaped for Markdown sinks.
+    #[must_use]
+    pub(super) fn render_markdown_summary_lines(&self) -> Vec<String> {
+        self.render_summary_lines_with_encoding(AlertTextEncoding::Markdown)
+    }
+
+    fn render_summary_lines_with_encoding(&self, encoding: AlertTextEncoding) -> Vec<String> {
         let zh = self.locale == AlertLocale::ZhCn;
         let mut lines = Vec::with_capacity(6);
 
@@ -159,10 +192,11 @@ impl AlertNotification {
             zh,
             self.site.as_deref(),
             self.metrics.path_filter.as_deref(),
+            encoding,
         ));
 
         match self.lifecycle {
-            AlertLifecycle::Firing => self.append_firing_lines(zh, &mut lines),
+            AlertLifecycle::Firing => self.append_firing_lines(zh, encoding, &mut lines),
             AlertLifecycle::Resolved => self.append_resolved_lines(zh, &mut lines),
         }
 
@@ -174,7 +208,7 @@ impl AlertNotification {
         lines
     }
 
-    fn append_firing_lines(&self, zh: bool, lines: &mut Vec<String>) {
+    fn append_firing_lines(&self, zh: bool, encoding: AlertTextEncoding, lines: &mut Vec<String>) {
         let metrics = &self.metrics;
         match self.event {
             AlertEventKind::Origin5xx => {
@@ -207,7 +241,7 @@ impl AlertNotification {
                         metrics.blocked_per_min, metrics.threshold
                     )
                 });
-                append_attribution_lines(zh, metrics, lines);
+                append_attribution_lines(zh, metrics, encoding, lines);
             }
             AlertEventKind::ApiAbuse => {
                 lines.push(if zh {
@@ -227,7 +261,7 @@ impl AlertNotification {
                         metrics.threshold
                     )
                 });
-                append_attribution_lines(zh, metrics, lines);
+                append_attribution_lines(zh, metrics, encoding, lines);
             }
             AlertEventKind::BlockSpike => {
                 let total = metrics
@@ -244,7 +278,7 @@ impl AlertNotification {
                         metrics.blocked_per_min, metrics.challenged_per_min, metrics.threshold
                     )
                 });
-                append_attribution_lines(zh, metrics, lines);
+                append_attribution_lines(zh, metrics, encoding, lines);
             }
             AlertEventKind::TlsCert => {
                 if let Some(days) = metrics.cert_days_left {
@@ -258,7 +292,7 @@ impl AlertNotification {
                     });
                 }
                 if let Some(err) = metrics.detail.as_deref().filter(|s| !s.is_empty()) {
-                    let clean_err = sanitize_untrusted_attribution(err, false);
+                    let clean_err = encode_dynamic_fragment(err, false, encoding);
                     lines.push(if zh {
                         format!("最近错误：{clean_err}")
                     } else {
@@ -279,7 +313,7 @@ impl AlertNotification {
                     )
                 });
                 if let Some(src) = metrics.top_source.as_deref().filter(|s| !s.is_empty()) {
-                    let clean_src = sanitize_untrusted_attribution(src, false);
+                    let clean_src = encode_dynamic_fragment(src, false, encoding);
                     lines.push(if zh {
                         format!("最近来源 IP：{clean_src}")
                     } else {
@@ -289,7 +323,8 @@ impl AlertNotification {
             }
             AlertEventKind::CustomRule => {
                 let win_mins = (metrics.window_secs / 60).max(1);
-                let sig = metrics.detail.as_deref().unwrap_or("events");
+                let raw_sig = metrics.detail.as_deref().unwrap_or("events");
+                let sig = encode_dynamic_fragment(raw_sig, false, encoding);
                 lines.push(if zh {
                     format!(
                         "最近 {win_mins} 分钟{sig}：{} 次（规则阈值：{} 次）",
@@ -301,7 +336,7 @@ impl AlertNotification {
                         metrics.observed_count, metrics.threshold
                     )
                 });
-                append_attribution_lines(zh, metrics, lines);
+                append_attribution_lines(zh, metrics, encoding, lines);
             }
             AlertEventKind::Test => {}
         }
@@ -348,9 +383,17 @@ impl AlertNotification {
     }
 }
 
-fn format_custom_scope_suffix(site: Option<&str>, path: Option<&str>) -> String {
-    let site_label = site.filter(|v| !v.is_empty());
-    let path_label = path.filter(|v| !v.is_empty() && *v != "/*");
+fn format_custom_scope_suffix(
+    site: Option<&str>,
+    path: Option<&str>,
+    encoding: AlertTextEncoding,
+) -> String {
+    let site_label = site
+        .filter(|v| !v.is_empty())
+        .map(|host| encode_dynamic_fragment(host, false, encoding));
+    let path_label = path
+        .filter(|v| !v.is_empty() && *v != "/*")
+        .map(|pat| encode_dynamic_fragment(pat, false, encoding));
     match (site_label, path_label) {
         (Some(host), Some(pat)) => format!(" ({host}{pat})"),
         (Some(host), None) => format!(" ({host})"),
@@ -359,9 +402,18 @@ fn format_custom_scope_suffix(site: Option<&str>, path: Option<&str>) -> String 
     }
 }
 
-fn render_scope_line(zh: bool, site: Option<&str>, path: Option<&str>) -> String {
-    let site_label = site.filter(|v| !v.is_empty());
-    let path_label = path.filter(|v| !v.is_empty() && *v != "/*");
+fn render_scope_line(
+    zh: bool,
+    site: Option<&str>,
+    path: Option<&str>,
+    encoding: AlertTextEncoding,
+) -> String {
+    let site_label = site
+        .filter(|v| !v.is_empty())
+        .map(|host| encode_dynamic_fragment(host, false, encoding));
+    let path_label = path
+        .filter(|v| !v.is_empty() && *v != "/*")
+        .map(|pat| encode_dynamic_fragment(pat, false, encoding));
     match (zh, site_label, path_label) {
         (true, Some(host), Some(pat)) => format!("监控范围：{host} · {pat}"),
         (true, Some(host), None) => format!("站点：{host}"),
@@ -374,9 +426,14 @@ fn render_scope_line(zh: bool, site: Option<&str>, path: Option<&str>) -> String
     }
 }
 
-fn append_attribution_lines(zh: bool, metrics: &AlertMetricsPayload, lines: &mut Vec<String>) {
+fn append_attribution_lines(
+    zh: bool,
+    metrics: &AlertMetricsPayload,
+    encoding: AlertTextEncoding,
+    lines: &mut Vec<String>,
+) {
     if let Some(target) = metrics.top_target.as_deref().filter(|s| !s.is_empty()) {
-        let clean_target = sanitize_untrusted_attribution(target, true);
+        let clean_target = encode_dynamic_fragment(target, true, encoding);
         lines.push(if zh {
             format!("高频路径：{clean_target}")
         } else {
@@ -384,7 +441,7 @@ fn append_attribution_lines(zh: bool, metrics: &AlertMetricsPayload, lines: &mut
         });
     }
     if let Some(source) = metrics.top_source.as_deref().filter(|s| !s.is_empty()) {
-        let clean_source = sanitize_untrusted_attribution(source, false);
+        let clean_source = encode_dynamic_fragment(source, false, encoding);
         lines.push(if zh {
             format!("主要来源：{clean_source}")
         } else {
@@ -393,23 +450,83 @@ fn append_attribution_lines(zh: bool, metrics: &AlertMetricsPayload, lines: &mut
     }
 }
 
-/// Neutralizes control characters and chat-platform broadcast/mention tokens (`@everyone`,
-/// `@here`, `<@...`, `<!...`, `<at...`) inside untrusted request attribution strings without
-/// inserting invisible zero-width characters.
+fn encode_dynamic_fragment(raw: &str, is_url_target: bool, encoding: AlertTextEncoding) -> String {
+    let base = sanitize_untrusted_attribution(raw, is_url_target);
+    match encoding {
+        AlertTextEncoding::Plain => base,
+        AlertTextEncoding::Markdown => escape_markdown_fragment(&base),
+    }
+}
+
+/// Neutralizes control characters, Markdown/URL link delimiters, bare URL schemes inside paths,
+/// and chat-platform broadcast/mention tokens (`@everyone`, `@here`, `<@...`, `<!...`, `<at...`)
+/// inside untrusted request attribution strings without inserting invisible zero-width characters.
 fn sanitize_untrusted_attribution(raw: &str, is_url_target: bool) -> String {
     let mut cleaned = String::with_capacity(raw.len());
+    let mut in_path = false;
     for ch in raw.chars() {
         if ch.is_control() {
             cleaned.push(' ');
-        } else if ch == '<' {
-            cleaned.push_str(if is_url_target { "%3C" } else { "[" });
-        } else if ch == '>' {
-            cleaned.push_str(if is_url_target { "%3E" } else { "]" });
+            continue;
+        }
+        if is_url_target {
+            if ch == '/' {
+                in_path = true;
+            }
+            match ch {
+                '<' => cleaned.push_str("%3C"),
+                '>' => cleaned.push_str("%3E"),
+                '[' => cleaned.push_str("%5B"),
+                ']' => cleaned.push_str("%5D"),
+                '(' => cleaned.push_str("%28"),
+                ')' => cleaned.push_str("%29"),
+                '\\' => cleaned.push_str("%5C"),
+                '`' => cleaned.push_str("%60"),
+                '"' => cleaned.push_str("%22"),
+                '\'' => cleaned.push_str("%27"),
+                ':' if in_path => cleaned.push_str("%3A"),
+                _ => cleaned.push(ch),
+            }
         } else {
-            cleaned.push(ch);
+            match ch {
+                '<' => cleaned.push('{'),
+                '>' => cleaned.push('}'),
+                _ => cleaned.push(ch),
+            }
         }
     }
     neutralize_at_broadcast_tokens(&cleaned, if is_url_target { "%40" } else { "@ " })
+}
+
+/// Escapes all `CommonMark` / GFM / `Discord` / `DingTalk` / `WeCom` Markdown syntax
+/// metacharacters on a dynamic fragment while leaving trusted surrounding template markup untouched.
+fn escape_markdown_fragment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len().saturating_add(16));
+    for ch in input.chars() {
+        if matches!(
+            ch,
+            '\\' | '`'
+                | '*'
+                | '_'
+                | '{'
+                | '}'
+                | '['
+                | ']'
+                | '('
+                | ')'
+                | '#'
+                | '+'
+                | '!'
+                | '|'
+                | '~'
+                | '<'
+                | '>'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn neutralize_at_broadcast_tokens(input: &str, at_replacement: &str) -> String {
