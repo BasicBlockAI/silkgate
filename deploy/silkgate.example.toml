@@ -35,8 +35,8 @@ acme_enabled = false
 # Exact domains take priority. If several wildcards match, the longest suffix wins.
 # Domains with no matching entry use [server].target.
 # If SilkGate serves HTTPS directly, set both cert_file and key_file for a site's certificate.
-# Edit this file on the server, then run `sudo systemctl reload silkgate`.
-# This sends SIGHUP so SilkGate reloads the configuration without closing existing connections.
+# You can add or edit `[[sites]]` directly in the Web Console (`Policy Studio -> Route rules`, 0ms hot-reload),
+# or edit this file on the server and run `sudo systemctl reload silkgate` (sends SIGHUP without closing connections).
 # [[sites]]
 # host = "blog.example.com"
 # target = "http://127.0.0.1:3000"

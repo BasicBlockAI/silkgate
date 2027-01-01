@@ -1,6 +1,6 @@
 # SilkGate
 
-> SilkGate is a self-hosted reverse proxy for browser verification, crawler policies, and per-session API rate limits, written in pure Rust (`Tokio + Rustls + Hyper 1.x`, Apache-2.0). It ships as a single `10.5 MiB` static Linux binary (`13.1 MiB` idle RSS) with a built-in bilingual (`en` / `zh-CN`) Web Console and starts in `observe` (dry-run) mode by default.
+> SilkGate is a self-hosted reverse proxy for browser verification, crawler policies, and per-session API rate limits, written in pure Rust (`Tokio + Rustls + Hyper 1.x`, Apache-2.0). It ships as a single `12.1 MiB` static Linux binary (`20.9 MiB` idle RSS) with a built-in bilingual (`en` / `zh-CN`) Web Console and starts in `observe` (dry-run) mode by default.
 
 Key capabilities:
 - **Browser & API protection:** `< 15 ms` local WebAssembly browser check (`200 ms` delayed card, closed-Shadow-DOM checkbox fallback), TLS/HTTP-bound pass cookies, per-session route quotas (`session_rpm`), and single-use `X-Silkgate-Sig` API request signing (`2.8 KiB` gzipped `sdk.js`, supporting cross-subdomain `www -> api` calls and optional `<head>` `auto_inject_sdk`).
@@ -22,7 +22,7 @@ Distribution:
 - [Route Recipes and Settings](https://silkgate.io/docs/configuration.md): Five copy-ready `[[routes]]` / `[[sites]]` templates and full `silkgate.toml` reference (`https://silkgate.io/docs/configuration`).
 - [Limit and Sign Browser API Calls](https://silkgate.io/docs/api-shield.md): Per-session quotas (`session_rpm`), `<head>` auto-injection or `<script>` setup for `sdk.js`, and cross-subdomain (`www -> api`) request signing (`https://silkgate.io/docs/api-shield`).
 - [Search Crawlers, GeoIP and Busy Servers](https://silkgate.io/docs/bots-and-geoip.md): `FCrDNS` + official CIDR crawler rules, offline Country/ASN `.mmdb` databases, regional/country rules, and Auto-Gearbox (`https://silkgate.io/docs/bots-and-geoip`).
-- [Troubleshooting Common Problems](https://silkgate.io/docs/faq.md): Fixes for console `404`/`403`, port conflicts, webhooks, CDN IPs, `SSE`/`WebSocket`, multi-site/ACME certificates, country rules, request logs & webhook alerts, and upgrades (`https://silkgate.io/docs/faq`).
+- [Troubleshooting Common Problems](https://silkgate.io/docs/faq.md): Fixes for console `404`/`403`, port conflicts, webhooks, CDN IPs, `SSE`/`WebSocket`, multi-site/ACME certificates, country rules, request logs, webhook & email alerts, and upgrades (`https://silkgate.io/docs/faq`).
 - [How Browser Checks Work](https://silkgate.io/docs/security-model.md): WASM micro-VM checks, 3-tier TLS/HTTP cookie binding, and `RFC 6479` sliding replay windows (`https://silkgate.io/docs/security-model`).
 - [Architecture & Wire Format](https://silkgate.io/docs/architecture.md): Complete technical specification and cryptographic wire layouts.
 

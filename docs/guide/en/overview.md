@@ -645,5 +645,12 @@ Environment variables override the corresponding settings in the configuration f
 | `SILKGATE_LOG_DETAIL` | Log record detail (`minimal`, `standard` or `forensic`) |
 | `SILKGATE_AUTO_INJECT_SDK` | Automatic `<head>` `sdk.js` injection (`true` or `false`) |
 | `SILKGATE_TRUST_CLOUDFLARE_IPS` | Trust official Cloudflare edge CIDRs (`true` or `false`) |
+| `SILKGATE_ALERTS_ENABLED` | Enable background anomaly alerts (`true` or `false`) |
+| `SILKGATE_ALERT_WEBHOOK_URL` | Webhook alert destination URL |
+| `SILKGATE_ALERT_SECRET` | Webhook bot or `HMAC-SHA256` signing secret |
+| `SILKGATE_ALERT_SMTP_HOST` | Outbound SMTP server hostname or IP |
+| `SILKGATE_ALERT_SMTP_USER` | SMTP login username |
+| `SILKGATE_ALERT_SMTP_PASSWORD` | SMTP password or app authorization code |
+| `SILKGATE_ALERT_EMAIL_TO` | Comma-separated alert recipient email addresses |
 
 See the [full installation guide](https://silkgate.io/docs/) for the complete command and environment variable reference. For a closer look at how SilkGate processes requests, read the [architecture guide](../../architecture.md).

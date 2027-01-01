@@ -922,6 +922,13 @@ sudo -u silkgate silkgate admin info --config /etc/silkgate/silkgate.toml
 | `SILKGATE_LOG_DETAIL` | 请求日志详细程度，对应 `logging.detail`，可选 `minimal`、`standard` 或 `forensic`。 |
 | `SILKGATE_AUTO_INJECT_SDK` | 自动向网页 `<head>` 注入 `sdk.js`（`true` 或 `false`），对应 `security.auto_inject_sdk`。 |
 | `SILKGATE_TRUST_CLOUDFLARE_IPS` | 自动信任 Cloudflare 官方回源网段（`true` 或 `false`），对应 `server.trust_cloudflare_ips`。 |
+| `SILKGATE_ALERTS_ENABLED` | 异常告警总开关（`true` 或 `false`），对应 `alerts.enabled`。 |
+| `SILKGATE_ALERT_WEBHOOK_URL` | 群机器人或自建 Webhook 接收地址，对应 `alerts.webhook_url`。 |
+| `SILKGATE_ALERT_SECRET` | 机器人加签密钥或 `HMAC-SHA256` 签名密钥，对应 `alerts.secret`。 |
+| `SILKGATE_ALERT_SMTP_HOST` | SMTP 发信服务器域名或 IP，对应 `alerts.email.smtp_host`。 |
+| `SILKGATE_ALERT_SMTP_USER` | SMTP 登录账号，对应 `alerts.email.username`。 |
+| `SILKGATE_ALERT_SMTP_PASSWORD` | SMTP 密码或客户端授权码，对应 `alerts.email.password`。 |
+| `SILKGATE_ALERT_EMAIL_TO` | 告警收件人邮箱（多个用英文逗号分隔），对应 `alerts.email.to`（与 `smtp_host` 同时设置时自动启用邮件通知）。 |
 
 ### 安装脚本使用的变量
 

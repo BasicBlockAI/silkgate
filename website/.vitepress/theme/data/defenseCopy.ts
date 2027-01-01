@@ -26,11 +26,11 @@ export const COMPARISON: Record<SiteLocale, Comparison> = {
         ["Image CAPTCHA", "4,000–8,000 ms", "The visitor selects matching images.", 100, "err"],
       ] },
       { title: "Session checks per second per core", bars: [
-        ["SilkGate", "~10 million", "Estimated from ~100 ns per cookie check in memory.", 100, "ok"],
+        ["SilkGate", "~5 million", "Estimated from ~200 ns per cookie check in memory.", 100, "ok"],
         ["Remote session store", "~20–50k", "Each lookup includes a network round trip.", 3, "warn"],
       ] },
       { title: "Idle memory use", bars: [
-        ["SilkGate", "< 20 MiB", "< 50 MiB with country and ASN data.", 4, "ok"],
+        ["SilkGate", "< 25 MiB", "< 60 MiB with country and ASN data.", 4, "ok"],
         ["Multi-service WAF", "1,024–4,096 MiB", "Includes the containers and database.", 100, "err"],
       ] },
     ],
@@ -42,7 +42,7 @@ export const COMPARISON: Record<SiteLocale, Comparison> = {
       ["Search and AI crawlers", ["warn", "Crawlers may need exemptions"], ["err", "User-Agent alone can be forged"], ["warn", "Depends on provider rules"], ["ok", "FCrDNS or IP ranges"]],
       ["Browser checks", ["warn", "Fixed puzzle format"], ["warn", "Rules inspect request headers"], ["warn", "Provider supplies the challenge"], ["ok", "Probe opcodes change hourly"]],
       ["Request processing", ["ok", "Quick proof check"], ["warn", "Evaluate matching rules"], ["warn", "Extra network hop"], ["ok", "Local cookie checks, SSE streaming"]],
-      ["Deployment", ["warn", "Local proxy"], ["err", "Several services to maintain"], ["warn", "Traffic passes through the provider"], ["ok", "Single ~10 MiB binary, local TLS"]],
+      ["Deployment", ["warn", "Local proxy"], ["err", "Several services to maintain"], ["warn", "Traffic passes through the provider"], ["ok", "Single ~12 MiB binary, local TLS"]],
     ],
   },
   "zh-CN": {
@@ -57,11 +57,11 @@ export const COMPARISON: Record<SiteLocale, Comparison> = {
         ["图片验证码", "4,000–8,000 ms", "访客按提示选择图片。", 100, "err"],
       ] },
       { title: "单核每秒验证会话的次数", bars: [
-        ["SilkGate", "约 1,000 万次", "按内存中每次验证 Cookie 的耗时（~100 ns）估算。", 100, "ok"],
+        ["SilkGate", "约 500 万次", "按内存中每次验证 Cookie 的耗时（~200 ns）估算。", 100, "ok"],
         ["远程会话存储", "约 2–5 万次", "每次查询都要等待一次网络往返。", 3, "warn"],
       ] },
       { title: "空闲时的内存占用", bars: [
-        ["SilkGate", "< 20 MiB", "加载国家和 ASN 数据后 < 50 MiB。", 4, "ok"],
+        ["SilkGate", "< 25 MiB", "加载国家和 ASN 数据后 < 60 MiB。", 4, "ok"],
         ["多服务 WAF", "1,024–4,096 MiB", "包括各个容器和数据库的内存占用。", 100, "err"],
       ] },
     ],
@@ -73,7 +73,7 @@ export const COMPARISON: Record<SiteLocale, Comparison> = {
       ["搜索引擎和 AI 爬虫", ["warn", "可能要为爬虫配置免验"], ["err", "仅看爬虫名称容易误判"], ["warn", "取决于服务商的规则"], ["ok", "FCrDNS 或 IP 网段"]],
       ["浏览器检测", ["warn", "计算题格式固定"], ["warn", "按规则检查请求头"], ["warn", "由服务商提供验证方式"], ["ok", "探针指令编码每小时更新"]],
       ["请求处理", ["ok", "验证计算结果较快"], ["warn", "逐条匹配规则"], ["warn", "多一次网络转发"], ["ok", "本地验证，支持 SSE 流式转发"]],
-      ["部署方式", ["warn", "本地代理"], ["err", "需维护多个服务"], ["warn", "流量经过服务商"], ["ok", "单文件 ~10 MiB"]],
+      ["部署方式", ["warn", "本地代理"], ["err", "需维护多个服务"], ["warn", "流量经过服务商"], ["ok", "单文件 ~12 MiB"]],
     ],
   },
 };

@@ -5,7 +5,7 @@ import type { LandingLocaleCopy } from "../data/landingCopy";
 defineProps<{ copy: LandingLocaleCopy["engine"] }>();
 
 const checksPerSecond = ref(100_000);
-const nanosecondsPerCheck = 100;
+const nanosecondsPerCheck = 200;
 const cpuMs = computed(() => checksPerSecond.value * nanosecondsPerCheck / 1_000_000);
 const share = computed(() => (cpuMs.value / 1_000) * 100);
 </script>

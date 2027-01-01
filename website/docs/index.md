@@ -922,6 +922,13 @@ Set these on the systemd service or container. Environment variables take preced
 | `SILKGATE_LOG_DETAIL` | Log record detail, `logging.detail`. Choose `minimal`, `standard` or `forensic`. |
 | `SILKGATE_AUTO_INJECT_SDK` | Automatic `<head>` `sdk.js` injection (`true` or `false`), `security.auto_inject_sdk`. |
 | `SILKGATE_TRUST_CLOUDFLARE_IPS` | Trust official Cloudflare edge CIDRs (`true` or `false`), `server.trust_cloudflare_ips`. |
+| `SILKGATE_ALERTS_ENABLED` | Master switch for anomaly alerts (`true` or `false`), `alerts.enabled`. |
+| `SILKGATE_ALERT_WEBHOOK_URL` | Webhook destination URL, `alerts.webhook_url`. |
+| `SILKGATE_ALERT_SECRET` | Webhook bot or `HMAC-SHA256` signing secret, `alerts.secret`. |
+| `SILKGATE_ALERT_SMTP_HOST` | Outbound SMTP server hostname or IP, `alerts.email.smtp_host`. |
+| `SILKGATE_ALERT_SMTP_USER` | SMTP login username, `alerts.email.username`. |
+| `SILKGATE_ALERT_SMTP_PASSWORD` | SMTP password or app authorization code, `alerts.email.password`. |
+| `SILKGATE_ALERT_EMAIL_TO` | Comma-separated alert recipient email addresses, `alerts.email.to` (also enables email alerts when `smtp_host` is set). |
 
 ### Installer variables
 

@@ -645,5 +645,12 @@ silkgate version
 | `SILKGATE_LOG_DETAIL` | 请求日志详细程度（`minimal`、`standard` 或 `forensic`） |
 | `SILKGATE_AUTO_INJECT_SDK` | 自动向网页 `<head>` 注入 `sdk.js`（`true` 或 `false`） |
 | `SILKGATE_TRUST_CLOUDFLARE_IPS` | 自动信任 Cloudflare 官方回源网段（`true` 或 `false`） |
+| `SILKGATE_ALERTS_ENABLED` | 开启后台异常告警检查（`true` 或 `false`） |
+| `SILKGATE_ALERT_WEBHOOK_URL` | 群机器人或自建 Webhook 接收地址 |
+| `SILKGATE_ALERT_SECRET` | 机器人加签密钥或 `HMAC-SHA256` 签名密钥 |
+| `SILKGATE_ALERT_SMTP_HOST` | SMTP 发信服务器域名或 IP |
+| `SILKGATE_ALERT_SMTP_USER` | SMTP 登录账号 |
+| `SILKGATE_ALERT_SMTP_PASSWORD` | SMTP 密码或客户端授权码 |
+| `SILKGATE_ALERT_EMAIL_TO` | 告警收件人邮箱（多个用英文逗号分隔） |
 
 完整的命令行和环境变量说明见[官网安装文档](https://silkgate.io/zh/docs/)。想了解请求在程序内部怎么处理，可以阅读[架构说明](../../architecture.md)。

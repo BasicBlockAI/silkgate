@@ -278,7 +278,7 @@ test("short card copy, three magnitude charts and seven rows of compact verdicts
         assert.ok(locale === "en" ? label.split(/\s+/).length <= 8 : label.length <= 16, label);
       }
     }
-    for (const metric of ["< 15 ms", "200 ms", "429", "403", "2,048", "FCrDNS", "~100 ns", "~10 MiB", "< 20 MiB", "< 50 MiB"]) {
+    for (const metric of ["< 15 ms", "200 ms", "429", "403", "2,048", "FCrDNS", "~200 ns", "~12 MiB", "< 25 MiB", "< 60 MiB"]) {
       assert.ok(JSON.stringify(home.comparison).includes(metric), metric);
     }
   }
@@ -302,8 +302,8 @@ test("both inspectors explain the seals and preserve the customer guarantees", a
     assert.ok(html.includes('aria-label="' + replay.signing + '"'));
     for (const step of replay.path) assert.ok(html.includes(step), step);
     for (const verdict of [replay.duplicate, replay.mismatch, replay.stale]) assert.match(verdict, /403/);
-    for (const term of ["ArcSwap", "SSE", "< 20 MiB", "< 16 KiB", "< 4 KiB", "200 ms", "95%", "WCAG", "AEAD", "AES-256-GCM",
-      "ClientHello", "session_id", "session_rpm", "X-Silkgate-Sig", "2,048", "~150 ns", "Dual-EWMA", "FCrDNS", "CIDR"]) {
+    for (const term of ["ArcSwap", "SSE", "< 25 MiB", "< 16 KiB", "< 4 KiB", "200 ms", "95%", "WCAG", "AEAD", "AES-256-GCM",
+      "ClientHello", "session_id", "session_rpm", "X-Silkgate-Sig", "2,048", "~1.1 µs", "Dual-EWMA", "FCrDNS", "CIDR"]) {
       assert.ok(html.includes(term), locale + " " + term);
     }
   }
@@ -337,8 +337,8 @@ test("pages own their respective visualizations in both languages", async () => 
 
 test("release sizes and stage timings agree across both locales", () => {
   for (const { stats, assets } of Object.values(LANDING_COPY)) {
-    assert.deepEqual(stats.map(({ num }) => num), ["< 15 ms", "~100 ns", "~10 MiB", "< 20 MiB"]);
-    assert.match(stats[3].note, /< 50 MiB/);
+    assert.deepEqual(stats.map(({ num }) => num), ["< 15 ms", "~200 ns", "~12 MiB", "< 25 MiB"]);
+    assert.match(stats[3].note, /< 60 MiB/);
     assert.deepEqual(assets.map(({ size }) => size), ["< 16 KiB", "< 4 KiB", "< 3 KiB", "< 140 KiB"]);
   }
 });
@@ -351,10 +351,10 @@ test("pipeline covers four decisions and keeps stage timings separate from netwo
       assert.equal(flow.stages.length, 3);
       assert.ok(flow.detail && flow.cost && flow.measure);
     }
-    assert.deepEqual(flows.map(({ cost }) => cost), ["< 15 ms", "0", "~100 ns", "~150 ns"]);
+    assert.deepEqual(flows.map(({ cost }) => cost), ["< 15 ms", "0", "~200 ns", "~1.1 µs"]);
     assert.match(flows[1].name, /crawler|爬虫/i);
     assert.match(flows[2].name, /curl/);
-    assert.match(flows[3].stages[1][1], /~100 ns/);
+    assert.match(flows[3].stages[1][1], /~200 ns/);
   }
 });
 
@@ -469,21 +469,21 @@ test("all control combinations conserve traffic and match the policy preview", (
 
 test("forensics explains the signal and actual outcome in a single localized sentence", () => {
   for (const [category, reason, action, english, chinese] of [
-    ["spoofed_seo", "fcrdns_or_cidr_failed", "deny_403", /DNS.*403.*origin/, /反向域名（FCrDNS）与官方网段核验均未通过.*HTTP 403.*未触达源站/],
-    ["ai_training", "bot_category_policy", "deny_403", /training.*403/, /AI 训练语料抓取管控策略.*HTTP 403.*未触达源站/],
-    ["ai_coding", "bot_category_challenge", "challenge_checkbox", /reader.*one click/, /AI 阅读器或编程助手.*一键确认.*暂不回源/],
-    ["api_shield", "missing_dynamic_sig", "sig_403_json", /signature.*403.*origin/, /未携带一次性请求签名.*HTTP 403.*未转发至后端源站/],
-    ["api_shield", "invalid_dynamic_sig_mac", "sig_403_json", /signature.*403/, /动态签名.*目标路径或参数不匹配.*HTTP 403/],
-    ["api_shield", "dynamic_sig_replay_blocked", "sig_403_json", /sequence.*403/, /签名序号已被使用.*防重放.*HTTP 403/],
-    ["api_shield", "session_rate_limited", "rate_limit_429", /quota.*429.*other sessions/, /配额上限.*HTTP 429 限频.*其他人不受影响/],
-    ["api_shield", "session_rpm_exceeded", "observe_rate_429", /quota.*Observe.*through/, /配额上限.*观察模式（Observe）.*照常通行回源/],
-    ["cookie_integrity", "cookie_proto_mismatch", "api_403_json", /TLS.*403/, /TLS 握手特征.*通行凭证绑定信息不符.*HTTP 403/],
-    ["cookie_integrity", "", "failed_challenge", /integrity.*failed.*origin/, /通行凭证.*AEAD 完整性校验.*校验失败.*边缘直接阻断.*零回源消耗/],
-    ["visitor", "datacenter_asn_escalated", "passed_checkbox", /data center.*accepted.*click/, /云数据中心网段.*一次点击确认后即正常通过/],
-    ["visitor", "datacenter_asn_escalated", "abandoned_challenge", /data center.*expired/, /云数据中心网段.*验证超时未完成.*阻断在源站之外/],
-    ["visitor", "datacenter_asn_escalated", "abandoned_checkbox", /data center.*expired/, /云数据中心网段.*验证超时未完成.*阻断在源站之外/],
-    ["visitor", "missing_cookie", "passed_silent", /without a pass.*verified/, /尚未持有通行凭证.*已在边缘完成无感环境核验并放行/],
-    ["visitor", "missing_cookie", "challenge_silent", /checking the browser/, /尚未持有通行凭证.*正在执行浏览器无感环境核验.*通过后自动放行回源/],
+    ["spoofed_seo", "fcrdns_or_cidr_failed", "deny_403", /DNS.*403.*origin/, /未通过反向域名（FCrDNS）或官方网段核验.*HTTP 403.*未发往源站/],
+    ["ai_training", "bot_category_policy", "deny_403", /training.*403/, /AI 训练爬虫规则.*HTTP 403.*未发往源站/],
+    ["ai_coding", "bot_category_challenge", "challenge_checkbox", /reader.*one click/, /AI 阅读器与编程工具规则.*点击一次确认后再转发请求/],
+    ["api_shield", "missing_dynamic_sig", "sig_403_json", /signature.*403.*origin/, /缺少一次性签名.*HTTP 403.*未转发给源站/],
+    ["api_shield", "invalid_dynamic_sig_mac", "sig_403_json", /signature.*403/, /请求签名与目标路径或查询参数不一致.*HTTP 403/],
+    ["api_shield", "dynamic_sig_replay_blocked", "sig_403_json", /sequence.*403/, /重复使用了同一个签名序号.*HTTP 403/],
+    ["api_shield", "session_rate_limited", "rate_limit_429", /quota.*429.*other sessions/, /请求额度.*HTTP 429.*其他会话不受影响/],
+    ["api_shield", "session_rpm_exceeded", "observe_rate_429", /quota.*Observe.*through/, /请求额度.*观察模式（Observe）.*照常发往源站/],
+    ["cookie_integrity", "cookie_proto_mismatch", "api_403_json", /TLS.*403/, /TLS 握手特征与 Cookie 绑定的特征不一致.*HTTP 403/],
+    ["cookie_integrity", "", "failed_challenge", /integrity.*failed.*origin/, /Cookie 未通过完整性校验.*拦在源站外/],
+    ["visitor", "datacenter_asn_escalated", "passed_checkbox", /data center.*accepted.*click/, /云机房网段.*点击确认后已正常放行/],
+    ["visitor", "datacenter_asn_escalated", "abandoned_challenge", /data center.*expired/, /云机房网段.*未在有效期内完成确认.*未发往源站/],
+    ["visitor", "datacenter_asn_escalated", "abandoned_checkbox", /data center.*expired/, /云机房网段.*未在有效期内完成确认.*未发往源站/],
+    ["visitor", "missing_cookie", "passed_silent", /without a pass.*verified/, /尚未携带通行 Cookie.*自动完成浏览器验证并放行/],
+    ["visitor", "missing_cookie", "challenge_silent", /checking the browser/, /尚未携带通行 Cookie.*检查浏览器环境.*通过后再转发请求/],
   ]) {
     for (const [locale, pattern] of [["en", english], ["zh-CN", chinese]]) {
       const text = describeInterceptForensics({ category, reason }, action, locale);

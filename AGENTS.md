@@ -1,6 +1,6 @@
 # SilkGate — AI Agent Collaboration Charter
 
-SilkGate is an ultra-lightweight (`< 10 MiB` static binary), zero-intrusion, post-quantum AI & bot traffic gateway written in pure Rust (`Tokio + Rustls + Hyper 1.x`).
+SilkGate is an ultra-lightweight (`~12 MiB` static binary), zero-intrusion, post-quantum AI & bot traffic gateway written in pure Rust (`Tokio + Rustls + Hyper 1.x`).
 
 ## 1. Proactive Intent-to-Skill Routing
 

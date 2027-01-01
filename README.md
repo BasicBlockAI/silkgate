@@ -11,7 +11,7 @@
 
 <p>
   <strong>Stop vulnerability scanners and scrapers before their requests reach your origin. Rate-limit real browsers by session.</strong><br>
-  <strong>10.5 MiB</strong> static Rust binary · <strong>13.1 MiB</strong> idle RSS · Built-in Web Console · Run standalone or alongside Nginx
+  <strong>12.1 MiB</strong> static Rust binary · <strong>20.9 MiB</strong> idle RSS · Built-in Web Console · Run standalone or alongside Nginx
 </p>
 
 </div>
@@ -77,7 +77,7 @@ The first request is typical of scanners looking for exposed files and directori
   - **Copied cookies and replayed requests:** If someone copies a browser cookie into `curl` or a Python script, SilkGate rejects the request when the TLS profile doesn't match. Sensitive APIs can also require single-use signatures from the `2.8 KiB` gzipped SDK. Load it with one `<script>` tag or enable automatic `<head>` injection; calls across subdomains such as `www` and `api` work without backend code changes.
 - **Manage multiple sites and regional rules:** Route domains to separate backends with `[[sites]]` and scope rules per domain with `[[routes]]`. After downloading the offline GeoIP database in the console, you can require a checkbox or return `403` by country or region.
 - **Keep your CDN, or serve HTTPS directly on `:443`:** SilkGate works behind Cloudflare, Alibaba Cloud CDN, or Tencent EdgeOne. Configure your CDN's origin-facing addresses in the console so visitor IPs resolve accurately; when a CDN handles HTTPS, SilkGate verifies pass cookies using the browser traits available to it. On servers without Nginx, SilkGate can serve TLS 1.3 directly on `:443` and request or renew Let's Encrypt certificates without Certbot.
-- **Traffic trends, optional request logs, and webhook/email alerts, with no external database:** The Web Console retains `24h` and `7d` traffic charts for each site across restarts, and clicking a bar searches saved logs for that window. File logging is off by default; enable rotating `.jsonl` / `.gz` logs in the console when you need searchable history or CSV/JSONL exports, and configure optional webhook alerts (Slack, Discord, Telegram, Feishu/Lark, DingTalk, WeCom, or custom JSON) or direct SMTP email alerts—with built-in signals and custom per-domain/path rules—for origin `5xx` errors, `403` blocks, API abuse, login attempts, or expiring TLS certificates. Built in Rust with Tokio, Rustls, and Hyper 1.x, SilkGate includes an English/Chinese Web Console and needs no Redis or PostgreSQL.
+- **Traffic trends, optional request logs, and webhook or email alerts:** The Web Console keeps `24h` and `7d` traffic charts for each site across restarts, and clicking a bar searches saved logs for that window. File logging is off by default; turn on rotating `.jsonl` / `.gz` logs when you need searchable history or CSV/JSONL exports. You can also send alerts to Slack, Discord, Telegram, Feishu/Lark, DingTalk, WeCom, a custom JSON webhook, or SMTP email when origin `5xx` errors, `403` blocks, API rate-limit rejections, failed console logins, or expiring certificates hit your thresholds, or add per-domain and per-path rules. Built in Rust with Tokio, Rustls, and Hyper 1.x, SilkGate includes an English/Chinese Web Console and needs no Redis or PostgreSQL.
 
 ---
 
@@ -119,25 +119,25 @@ docker logs silkgate   # show the Web Console URL and initial password
 
 ## Benchmarks
 
-The benchmark used 4 workers and 64 HTTP keep-alive connections to the same origin. In full reverse-proxy mode, SilkGate validates pass cookies, checks client TLS profiles, and sanitizes request headers; with the same configuration, Nginx 1.27 handled forwarding through `proxy_pass` alone, and SilkGate achieved `65%` of Nginx's throughput with `0.79 ms` of additional latency at `p50`:
+The benchmark used 4 workers and 64 HTTP keep-alive connections to the same origin. In full reverse-proxy mode, SilkGate validates pass cookies, checks client TLS profiles, and sanitizes request headers; with the same configuration, Nginx 1.27 handled forwarding through `proxy_pass` alone, and SilkGate achieved `72%` of Nginx's throughput with `0.82 ms` of additional latency at `p50`:
 
 ```text
 HTTP path (4 workers, 64 conns)          Throughput (req/s)                       p50       p99
 
-Direct HTTP Origin (no proxy)            ############################  140,900   0.41 ms   0.94 ms
-SilkGate ForwardAuth (/__silkgate/auth)  ##################             89,600   0.69 ms   1.48 ms
-Nginx 1.27 proxy_pass (no bot checks)    ###########                    56,000   0.93 ms   4.18 ms
-SilkGate Reverse Proxy (pass + headers)  #######                        36,500   1.72 ms   2.83 ms
+Direct HTTP Origin (no proxy)            ############################  142,500   0.41 ms   0.90 ms
+SilkGate ForwardAuth (/__silkgate/auth)  ####################           99,700   0.61 ms   1.43 ms
+Nginx 1.27 proxy_pass (no bot checks)    #########                      47,900   1.01 ms   4.14 ms
+SilkGate Reverse Proxy (pass + headers)  #######                        34,400   1.83 ms   2.91 ms
 ```
 
 | Metric | Measured | Notes |
 | :--- | ---: | :--- |
-| **Static Linux binary (`silkgate`)** | **`10.5 MiB`** | Statically linked with `musl`, no dynamic library dependencies |
-| **Resident memory (`VmRSS`)** | **`13.1 MiB` idle** | **`30.8 MiB`** with 64 concurrent connections (`< 50 MiB` with offline Country and ASN `.mmdb` databases loaded) |
-| **Embedded web assets** | **`15.6 KiB` WASM** | `4.0 KiB` verification page · `2.8 KiB` signing SDK · `112.1 KiB` Web Console (page, SDK, and console sizes are gzipped; WASM is uncompressed) |
-| **Pass cookie check (1 core)** | **`137.6 ns`** (`7.27 M/s`) | Includes TLS/HTTP profile checks on session cache hit (`3.09 µs` for full `AES-256-GCM` decrypt on cache miss) |
-| **API signature & replay check (1 core)** | **`1.11 µs`** (`900 K/s`) | Verifies `X-Silkgate-Sig` MAC and checks replays across a `2,048`-request sliding window |
-| **IP range lookup (1 core)** | **`22.5 ns`** (`44.5 M/s`) | Binary search across `8,192` merged IPv4 `/24` ranges |
+| **Static Linux binary (`silkgate`)** | **`12.1 MiB`** | Statically linked with `musl`, no dynamic library dependencies |
+| **Resident memory (`VmRSS`)** | **`20.9 MiB` idle** | **`31.7 MiB`** with 64 concurrent connections (`< 60 MiB` with offline Country and ASN `.mmdb` databases loaded) |
+| **Embedded web assets** | **`15.6 KiB` WASM** | `3.9 KiB` verification page · `2.8 KiB` signing SDK · `129.9 KiB` Web Console (page, SDK, and console sizes are gzipped; WASM is uncompressed) |
+| **Pass cookie check (1 core)** | **`193.0 ns`** (`5.18 M/s`) | Includes TLS/HTTP profile checks on session cache hit (`3.07 µs` for full `AES-256-GCM` decrypt on cache miss) |
+| **API signature & replay check (1 core)** | **`1.13 µs`** (`890 K/s`) | Verifies `X-Silkgate-Sig` MAC and checks replays across a `2,048`-request sliding window |
+| **IP range lookup (1 core)** | **`22.6 ns`** (`44.2 M/s`) | Binary search across `8,192` merged IPv4 `/24` ranges |
 
 The benchmark ran on Linux `x86_64` with an AMD EPYC 7642, Rust `1.99.1`, and `nginx:1.27-alpine` (`worker_processes 4; keepalive 64; access_log off`). Run the following command from the repository root to reproduce ([benchmark source](./crates/silkgate/examples/bench.rs)):
 
@@ -155,7 +155,7 @@ cargo run --release -p silkgate --example bench -- --with-nginx-docker
 | **SHA-256 proof of work** | Hash submitted by the client | Visitors wait for the browser to compute a hash on first visit; cookies not bound to a TLS profile can still be reused in other HTTP clients | Challenge proxy |
 | **Cloud bot protection** | Provider risk models and IP reputation | The provider controls when challenges appear and how rate limits are applied | Update DNS records (such as CNAME) to route traffic through the provider |
 | **Rule-based WAF** | Request patterns and known attack signatures | Primarily detects known exploit payloads; rate limits are typically applied per IP | Gateway service, sometimes with an external cache or database |
-| **SilkGate** | In-browser WASM check (`< 15 ms`), TLS-bound cookies, API request signatures, and crawler verification via DNS and IP ranges | Verification card delayed `200 ms`, prompting with a checkbox only when inconclusive; per-session rate limits and replay blocking | **One `10.5 MiB` binary at your origin (`13.1 MiB` idle RSS)** |
+| **SilkGate** | In-browser WASM check (`< 15 ms`), TLS-bound cookies, API request signatures, and crawler verification via DNS and IP ranges | Verification card delayed `200 ms`, prompting with a checkbox only when inconclusive; per-session rate limits and replay blocking | **One `12.1 MiB` binary at your origin (`20.9 MiB` idle RSS)** |
 
 ---
 

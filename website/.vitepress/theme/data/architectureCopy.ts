@@ -24,7 +24,7 @@ const en = {
         old: ["Process restart", "Can interrupt open connections"],
         silk: ["Rule reload", "SSE streams stay open"],
       },
-      pills: ["ArcSwap", "SSE and WebSocket", "< 20 MiB idle"],
+      pills: ["ArcSwap", "SSE and WebSocket", "< 25 MiB idle"],
     },
     {
       id: "wasm-vm", label: "Browser check", title: "Check for browser automation",
@@ -51,7 +51,7 @@ const en = {
         old: ["Subnet binding", "Changing subnets requires another check"],
         silk: ["TLS binding", "The browser’s handshake profile must match"],
       },
-      pills: ["AES-256-GCM AEAD", "TLS ClientHello", "~100 ns checks"],
+      pills: ["AES-256-GCM AEAD", "TLS ClientHello", "~200 ns checks"],
     },
     {
       id: "api-shield", label: "API requests", title: "Rate limits and replay checks",
@@ -60,7 +60,7 @@ const en = {
         old: ["IP limit", "An office shares one quota"],
         silk: ["Session limit", "Only the session over quota gets 429"],
       },
-      pills: ["session_rpm per session_id", "X-Silkgate-Sig", "~150 ns verification"],
+      pills: ["session_rpm per session_id", "X-Silkgate-Sig", "~1.1 µs verification"],
     },
     {
       id: "crawlers-gearbox", label: "Crawlers and load", title: "Verify search crawlers by source IP",
@@ -76,13 +76,13 @@ const en = {
   stack: [
     ["Rustls", "TLS 1.3 · ClientHello"],
     ["ArcSwap", "Read the current rules"],
-    ["Cookie · ~100 ns", "API signature · ~150 ns"],
+    ["Cookie · ~200 ns", "API signature · ~1.1 µs"],
     ["Hyper 1.x", "SSE and WebSocket"],
   ],
   memory: {
     title: "ArcSwap rule snapshots", swap: "Reload rules", current: "New requests", existing: "Open SSE stream",
     version: "Rules v", streams: ["SSE events", "WebSocket upgrade (101)"], buffer: "The proxy forwards data as it arrives.",
-    size: ["Idle memory < 20 MiB", "With country and ASN data < 50 MiB"], lookup: "Local .mmdb lookups",
+    size: ["Idle memory < 25 MiB", "With country and ASN data < 60 MiB"], lookup: "Local .mmdb lookups",
   },
   pass: {
     title: "Stateless session cookie", binding: "AES-256-GCM · TLS ClientHello", layer: "Step",
@@ -135,7 +135,7 @@ export const ARCHITECTURE_COPY: Record<SiteLocale, ArchitectureCopy> = {
           old: ["重启进程", "已有连接可能中断"],
           silk: ["重载规则", "SSE 连接不中断"],
         },
-        pills: ["ArcSwap 无锁读取", "WebSocket", "空闲 < 20 MiB"],
+        pills: ["ArcSwap 无锁读取", "WebSocket", "空闲 < 25 MiB"],
       },
       {
         id: "wasm-vm", label: "浏览器检测", title: "检测浏览器是否受自动化工具控制",
@@ -162,7 +162,7 @@ export const ARCHITECTURE_COPY: Record<SiteLocale, ArchitectureCopy> = {
           old: ["绑定网段", "切换网段后需要重新验证"],
           silk: ["绑定 TLS 特征", "浏览器的握手特征需匹配"],
         },
-        pills: ["AES-256-GCM", "ClientHello", "~100 ns 验证"],
+        pills: ["AES-256-GCM", "ClientHello", "~200 ns 验证"],
       },
       {
         id: "api-shield", label: "API 请求", title: "按会话限流，拦截重放请求",
@@ -171,7 +171,7 @@ export const ARCHITECTURE_COPY: Record<SiteLocale, ArchitectureCopy> = {
           old: ["按 IP 限流", "整个办公室共用一份额度"],
           silk: ["按会话限流", "只有超限的会话收到 429"],
         },
-        pills: ["session_id", "session_rpm", "验签 ~150 ns"],
+        pills: ["session_id", "session_rpm", "验签 ~1.1 µs"],
       },
       {
         id: "crawlers-gearbox", label: "爬虫与负载", title: "根据来源 IP 核实爬虫身份",
@@ -187,13 +187,13 @@ export const ARCHITECTURE_COPY: Record<SiteLocale, ArchitectureCopy> = {
     stack: [
       ["Rustls", "TLS 1.3 · ClientHello"],
       ["ArcSwap", "读取当前规则"],
-      ["Cookie · ~100 ns", "接口验签 · ~150 ns"],
+      ["Cookie · ~200 ns", "接口验签 · ~1.1 µs"],
       ["Hyper 1.x", "SSE 与 WebSocket"],
     ],
     memory: {
       title: "ArcSwap 规则快照", swap: "重载规则", current: "新请求", existing: "已有 SSE 连接",
       version: "规则 v", streams: ["SSE 事件", "WebSocket 升级（101）"], buffer: "代理收到数据后立即转发。",
-      size: ["空闲时 < 20 MiB", "加载国家和 ASN 数据后 < 50 MiB"], lookup: "本地查询 .mmdb 文件",
+      size: ["空闲时 < 25 MiB", "加载国家和 ASN 数据后 < 60 MiB"], lookup: "本地查询 .mmdb 文件",
     },
     pass: {
       title: "无状态会话 Cookie", binding: "AES-256-GCM · TLS ClientHello", layer: "步骤",

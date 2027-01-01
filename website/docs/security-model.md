@@ -4,7 +4,7 @@ Imagine opening a classmate's blog, reading another post and then asking its cha
 
 ## 1. Has this browser already passed?
 
-After a successful check, the site sends a **pass cookie**, a 60-character value your browser saves and sends back with later requests. SilkGate can check a returning visitor's pass in memory in about 100 nanoseconds (`~100 ns`), or one ten-thousandth of a millisecond. Your app still decides whether the visitor is signed in.
+After a successful check, the site sends a **pass cookie**, a 60-character value your browser saves and sends back with later requests. SilkGate can check a returning visitor's pass in memory in about 200 nanoseconds (`~200 ns`), or one five-thousandth of a millisecond. Your app still decides whether the visitor is signed in.
 
 The pass is tied to how the browser talks to the server. A direct HTTPS connection reveals the options the browser offers when setting up encryption (the **TLS handshake**). With Nginx, SilkGate can use the details Nginx forwards. With a CDN, it can use the browser's HTTP headers instead.
 
