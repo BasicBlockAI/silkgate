@@ -428,6 +428,17 @@ fn conclude_rejected_submission(
         );
     }
     runtime.metrics.inc_challenge_rejected_at(now_unix);
+    runtime.metrics.record_alert_signal(
+        crate::core::alerts_signals::AlertSignalEvent {
+            now_sec: now_unix,
+            kind: crate::core::alerts_signals::AlertSignalSampleKind::Blocked403,
+            site_key: audit_ctx.site_trend_key,
+            host: audit_ctx.host,
+            path: "/__silkgate/verify",
+            source: detail_code,
+        },
+        &config.alerts.compiled_rules,
+    );
     if let Some(site_key) = audit_ctx.site_trend_key {
         runtime
             .metrics

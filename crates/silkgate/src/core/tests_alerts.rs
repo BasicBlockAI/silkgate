@@ -3,9 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::alerts::{
-    AlertEvaluationInput, AlertEvaluator, AlertThresholds, CertHealthObservation, IncidentKey,
-};
+use super::alerts::{AlertEvaluationInput, AlertEvaluator, AlertThresholds, CertHealthObservation};
 use super::alerts_format::{
     AlertEventKind, AlertLifecycle, AlertLocale, AlertNotification, ResolvedWebhookFormat,
     WebhookFormat, canonical_webhook_target, compute_dingtalk_encoded_sign, compute_feishu_sign,
@@ -285,6 +283,7 @@ fn evaluator_handles_sliding_minute_rollover_cooldown_and_resolved_transitions()
         block_spike_per_min: 100,
         cert_expiry_days: 14,
         notify_resolved: true,
+        ..AlertThresholds::default()
     };
 
     // Split burst straddling minute boundary `1800` (`8` errors) and `1860` (`5` errors) evaluated at `1870`:
@@ -319,6 +318,8 @@ fn evaluator_handles_sliding_minute_rollover_cooldown_and_resolved_transitions()
         now_unix: 1_870,
         thresholds,
         trends: &trends_burst,
+        signals: None,
+        custom_rules: &[],
         has_configured_sites: false,
         certs: &[],
     });
@@ -336,6 +337,8 @@ fn evaluator_handles_sliding_minute_rollover_cooldown_and_resolved_transitions()
         now_unix: 1_880,
         thresholds,
         trends: &trends_burst,
+        signals: None,
+        custom_rules: &[],
         has_configured_sites: false,
         certs: &[],
     });
@@ -361,6 +364,8 @@ fn evaluator_handles_sliding_minute_rollover_cooldown_and_resolved_transitions()
             now_unix: tick,
             thresholds,
             trends: &healthy_trends,
+            signals: None,
+            custom_rules: &[],
             has_configured_sites: false,
             certs: &[],
         });
@@ -370,6 +375,8 @@ fn evaluator_handles_sliding_minute_rollover_cooldown_and_resolved_transitions()
         now_unix: 2_070,
         thresholds,
         trends: &healthy_trends,
+        signals: None,
+        custom_rules: &[],
         has_configured_sites: false,
         certs: &[],
     });
@@ -412,6 +419,8 @@ fn evaluator_suppresses_flapping_within_cooldown_without_orphan_resolved_alerts(
         now_unix: 1_800,
         thresholds,
         trends: &spike(1_800),
+        signals: None,
+        custom_rules: &[],
         has_configured_sites: false,
         certs: &[],
     });
@@ -426,6 +435,8 @@ fn evaluator_suppresses_flapping_within_cooldown_without_orphan_resolved_alerts(
                     now_unix: tick,
                     thresholds,
                     trends: &clean(tick),
+                    signals: None,
+                    custom_rules: &[],
                     has_configured_sites: false,
                     certs: &[],
                 })
@@ -437,6 +448,8 @@ fn evaluator_suppresses_flapping_within_cooldown_without_orphan_resolved_alerts(
         now_unix: 2_000,
         thresholds,
         trends: &clean(2_000),
+        signals: None,
+        custom_rules: &[],
         has_configured_sites: false,
         certs: &[],
     });
@@ -453,6 +466,8 @@ fn evaluator_suppresses_flapping_within_cooldown_without_orphan_resolved_alerts(
                 now_unix: 2_100,
                 thresholds,
                 trends: &spike(2_100),
+                signals: None,
+                custom_rules: &[],
                 has_configured_sites: false,
                 certs: &[],
             })
@@ -466,6 +481,8 @@ fn evaluator_suppresses_flapping_within_cooldown_without_orphan_resolved_alerts(
                     now_unix: tick,
                     thresholds,
                     trends: &clean(tick),
+                    signals: None,
+                    custom_rules: &[],
                     has_configured_sites: false,
                     certs: &[],
                 })
@@ -527,15 +544,17 @@ fn evaluator_attributes_multi_site_spikes_without_double_firing_global_and_check
         now_unix: 3_015,
         thresholds,
         trends: &trends,
+        signals: None,
+        custom_rules: &[],
         has_configured_sites: true,
         certs: &certs,
     });
 
-    // Exactly 2 alerts: `BlockSpike` for `auth.example.com` (NO duplicate global alert!)
+    // Exactly 2 alerts: `Blocked403` for `auth.example.com` (90 blocked >= 60, NO duplicate global alert!)
     // + `TlsCert` for `expiring.example.com` (`transient.example.com` ignored at failure #1):
     assert_eq!(actions.len(), 2);
     assert!(actions.iter().any(|a| {
-        a.notification.event == AlertEventKind::BlockSpike
+        a.notification.event == AlertEventKind::Blocked403
             && a.notification.site.as_deref() == Some("auth.example.com")
     }));
     assert!(actions.iter().any(|a| {
@@ -543,139 +562,4 @@ fn evaluator_attributes_multi_site_spikes_without_double_firing_global_and_check
             && a.notification.site.as_deref() == Some("expiring.example.com")
             && a.notification.metrics.cert_days_left == Some(5)
     }));
-}
-
-#[test]
-fn discord_requests_append_wait_true_and_failed_resolved_notices_retry_after_backoff() {
-    let probe = AlertNotification::test_probe(AlertLocale::En, 1_700_000_000);
-    if let Ok(dc_plain) = prepare_webhook_request(
-        "https://discord.com/api/webhooks/12345/token_abc",
-        None,
-        WebhookFormat::Auto,
-        &probe,
-        1_700_000_000_000,
-    ) {
-        assert_eq!(
-            dc_plain.target_url,
-            "https://discord.com/api/webhooks/12345/token_abc?wait=true"
-        );
-    }
-    if let Ok(dc_thread) = prepare_webhook_request(
-        "https://discord.com/api/webhooks/12345/token_abc?thread_id=99",
-        None,
-        WebhookFormat::Auto,
-        &probe,
-        1_700_000_000_000,
-    ) {
-        assert_eq!(
-            dc_thread.target_url,
-            "https://discord.com/api/webhooks/12345/token_abc?thread_id=99&wait=true"
-        );
-    }
-
-    // Verify failed `[Resolved]` delivery backs off 30s and retries until acknowledged:
-    let mut evaluator = AlertEvaluator::new();
-    let thresholds = AlertThresholds::default();
-    let empty_trends = TrendsSnapshot {
-        now_unix: 5_000,
-        minutes_24h: Vec::new(),
-        hours_7d: Vec::new(),
-        sites: BTreeMap::new(),
-    };
-    let expiring = vec![CertHealthObservation {
-        domain: String::from("retry.example.com"),
-        expires_at_unix: Some(5_000 + 3 * 86_400),
-        consecutive_failures: 0,
-        last_error: None,
-    }];
-    let firing = evaluator.evaluate(AlertEvaluationInput {
-        now_unix: 5_000,
-        thresholds,
-        trends: &empty_trends,
-        has_configured_sites: false,
-        certs: &expiring,
-    });
-    assert_eq!(firing.len(), 1);
-    let key = firing.first().map_or_else(
-        || IncidentKey {
-            kind: AlertEventKind::TlsCert,
-            scope: String::new(),
-        },
-        |a| a.key.clone(),
-    );
-    evaluator.mark_delivered(&key, AlertLifecycle::Firing, 5_000);
-
-    let renewed = vec![CertHealthObservation {
-        domain: String::from("retry.example.com"),
-        expires_at_unix: Some(5_000 + 80 * 86_400),
-        consecutive_failures: 0,
-        last_error: None,
-    }];
-    for t in [5_010_u64, 5_020] {
-        assert_eq!(
-            evaluator
-                .evaluate(AlertEvaluationInput {
-                    now_unix: t,
-                    thresholds,
-                    trends: &empty_trends,
-                    has_configured_sites: false,
-                    certs: &renewed,
-                })
-                .len(),
-            0
-        );
-    }
-    let resolved_attempt_1 = evaluator.evaluate(AlertEvaluationInput {
-        now_unix: 5_030,
-        thresholds,
-        trends: &empty_trends,
-        has_configured_sites: false,
-        certs: &renewed,
-    });
-    assert_eq!(resolved_attempt_1.len(), 1);
-    evaluator.mark_delivery_failed(&key, 5_030);
-
-    // Within 30s backoff (`5_045`), retry is suppressed:
-    assert_eq!(
-        evaluator
-            .evaluate(AlertEvaluationInput {
-                now_unix: 5_045,
-                thresholds,
-                trends: &empty_trends,
-                has_configured_sites: false,
-                certs: &renewed,
-            })
-            .len(),
-        0
-    );
-
-    // At `5_060` (`>= 5_030 + 30`), `[Resolved]` retries and succeeds:
-    let resolved_attempt_2 = evaluator.evaluate(AlertEvaluationInput {
-        now_unix: 5_060,
-        thresholds,
-        trends: &empty_trends,
-        has_configured_sites: false,
-        certs: &renewed,
-    });
-    assert_eq!(resolved_attempt_2.len(), 1);
-    assert!(
-        resolved_attempt_2
-            .first()
-            .is_some_and(|a| a.notification.lifecycle == AlertLifecycle::Resolved)
-    );
-    evaluator.mark_delivered(&key, AlertLifecycle::Resolved, 5_060);
-
-    // After acknowledgment, no further `[Resolved]` notifications are emitted:
-    assert_eq!(
-        evaluator
-            .evaluate(AlertEvaluationInput {
-                now_unix: 5_095,
-                thresholds,
-                trends: &empty_trends,
-                has_configured_sites: false,
-                certs: &renewed,
-            })
-            .len(),
-        0
-    );
 }

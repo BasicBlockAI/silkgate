@@ -273,24 +273,45 @@ level = "silent"
 | `exclude_static_assets` | `false`。在 `scope = "all"` 下开启后，可跳过正常返回 `200` 的静态资源（`.js`、`.css`、图片、字体）。 |
 | `exclude_paths` | `[]`。按路径模式跳过不想写入正常放行日志的地址，例如 `["/healthz", "/metrics", "/internal/*"]`。 |
 
-### `[alerts]` · 异常告警通知 {#alerts}
+### `[alerts]` · 异常告警通知（Webhook 与邮件） {#alerts}
 
-默认 `enabled = false` 不发送告警。开启后，SilkGate 每 10 秒在后台检查一次统计计数和证书状态，不在处理访客请求时发网络请求。可在控制台「**防护策略 → 高级设置 → 异常告警通知（Webhook）**」填写地址并点「**发送测试通知**」验证连通性。
+默认 `enabled = false` 不发送告警。开启后，SilkGate 每 10 秒在后台检查一次源站报错、拦截计数、后台登录尝试和证书有效期，不在处理访客请求时发网络请求。可在控制台「**防护策略 → 高级设置 → 异常告警通知（Webhook 与邮件）**」中配置群机器人、一键套用常用邮箱 SMTP 预设、添加按域名或接口路径的自定义规则，并点「**发送测试通知**」或「**发送测试邮件**」验证连通性。
 
-`format = "auto"` 会根据网址自动识别飞书 / Lark、钉钉、企业微信、Slack、Discord 和 Telegram 群机器人并生成对应格式的消息；其他地址按通用 JSON 发送。官方机器人域名强制使用 `https://` 和公网解析地址；自建接收端可使用内网地址，但云主机元数据地址（`169.254.169.254`、`100.100.100.200`、`fd00:ec2::254`）和 HTTP `30x` 重定向始终拒绝连接。
+Webhook 与 SMTP 邮件可以单独启用，也可以同时开启。`format = "auto"` 会根据网址自动识别飞书 / Lark、钉钉、企业微信、Slack、Discord 和 Telegram 群机器人并生成对应格式的消息；其他地址按通用 JSON 发送。官方机器人域名强制使用 `https://` 和公网解析地址，SMTP 禁止在公网明文发送密码，云主机元数据地址（`169.254.169.254`、`100.100.100.200`、`fd00:ec2::254`）始终拒绝连接。
 
 | 字段 | 初始值和用途 |
 | --- | --- |
-| `enabled` | `false`。填好 `webhook_url` 后设为 `true` 启用（容器环境也可设 `SILKGATE_ALERTS_ENABLED=true`）。 |
+| `enabled` | `false`。告警总开关（容器环境也可设 `SILKGATE_ALERTS_ENABLED=true`），需配合有效的 `webhook_url`（且 `webhook_enabled = true`）或 `[alerts.email] enabled = true`。 |
+| `webhook_enabled` | `true`。可在保留已填 `webhook_url` 与 `secret` 的前提下单独暂停或恢复群机器人推送。 |
 | `webhook_url` | 默认不填（或通过 `SILKGATE_ALERT_WEBHOOK_URL` 传入）。通知接收地址；Telegram 请在网址参数里带上 `chat_id`：`https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<CHAT_ID>`（话题群可加 `&message_thread_id=<ID>`）。 |
 | `secret` | 默认不填（或通过 `SILKGATE_ALERT_SECRET` 传入）。`1`–`256` 位不含空格的可打印 ASCII 字符：用于计算飞书加签、钉钉 URL 参数 `&timestamp=&sign=`，或通用 Webhook 的 `X-Silkgate-Timestamp` 与 `X-Silkgate-Signature: sha256=<hex>`（对 `<timestamp>.<body>` 计算 `HMAC-SHA256`）。在控制台查看 `silkgate.toml` 时会自动遮掉。 |
 | `format` | `"auto"`。通过自建中转域名转发机器人请求时，可手动指定 `"generic"`、`"feishu"`、`"dingtalk"`、`"wecom"`、`"slack"`、`"discord"` 或 `"telegram"`。 |
-| `locale` | `"auto"`（跟随 `admin.default_locale`；未指定时飞书、钉钉、企业微信默认发中文，其余默认发英文）。也可固定为 `"en"` 或 `"zh-CN"`。 |
-| `cooldown_secs` | `900` 秒（15 分钟，范围 `60`–`86400`）。同一站点、同一类异常持续期间，两次重复提醒的最短间隔。 |
+| `locale` | `"auto"`（跟随 `admin.default_locale`；未指定时飞书、钉钉、企业微信默认发中文，其余默认发英文）。也可固定为 `"en"` 或 `"zh-CN"`，同时作用于群机器人和邮件标题正文。 |
+| `cooldown_secs` | `900` 秒（15 分钟，范围 `60`–`86400`）。同一站点或规则、同一类异常持续期间，两次重复提醒的最短间隔。 |
 | `origin_5xx_per_min` | `10`（范围 `0`–`100000`）。后端源站每分钟 `5xx` 或回源连接失败达到该次数时告警，设为 `0` 关闭。 |
-| `block_spike_per_min` | `120`（范围 `0`–`1000000`）。每分钟实际拦截与触发验证的请求达到该次数时告警（`observe` 观察模式下的试运行记录不计入），设为 `0` 关闭。 |
+| `blocked_403_per_min` | `60`（范围 `0`–`1000000`）。每分钟实际返回 `HTTP 403` 的硬拦截（IP/地区/爬虫封禁、验证伪造、未验签直调接口）达到该次数时告警；不含正常访客的无感验证与勾选框，文章爆火流量激增时不会误报。设为 `0` 关闭。 |
+| `api_abuse_per_min` | `30`（范围 `0`–`1000000`）。每分钟触发单会话 `HTTP 429` 限流与 `X-Silkgate-Sig` 动态签名拒绝达到该次数时告警，设为 `0` 关闭。 |
+| `admin_login_failed_per_min` | `5`（范围 `0`–`10000`）。每分钟管理后台密码或 Bearer 令牌校验失败达到该次数时告警，设为 `0` 关闭。 |
+| `block_spike_per_min` | `0`（范围 `0`–`1000000`）。合并统计拦截与人机验证总量的旧版阈值，默认 `0` 关闭。 |
 | `cert_expiry_days` | `14`（范围 `0`–`60`）。直连 HTTPS 模式下，内置 Let's Encrypt 或手动配置的 PEM 证书剩余有效期少于等于该天数时提醒；设为 `0` 关闭到期天数提醒，但自动续期连续失败仍会通知。 |
 | `notify_resolved` | `true`。异常连续 3 次检查（约 30 秒）恢复正常后，补发一条 `[已恢复]` 通知。 |
+
+**`[alerts.email]` · 原生 SMTP 邮件通知。** 直接连接邮箱 SMTP 服务器发送纯文本 + HTML 卡片邮件（也支持环境变量 `SILKGATE_ALERT_SMTP_HOST`、`SILKGATE_ALERT_SMTP_USER`、`SILKGATE_ALERT_SMTP_PASSWORD`、`SILKGATE_ALERT_EMAIL_TO`）：
+
+| 字段 | 初始值和用途 |
+| --- | --- |
+| `enabled` | `false`。开启 SMTP 邮件通知（通过环境变量同时提供 `SILKGATE_ALERT_EMAIL_TO` 与 `smtp_host` 时会自动开启）。 |
+| `smtp_host`、`smtp_port` | `smtp_host` 默认不填，`smtp_port = 465`（范围 `1`–`65535`）。SMTP 服务器域名或 IP（控制台内置 QQ 邮箱 `smtp.qq.com`、163 邮箱 `smtp.163.com`、腾讯企业邮 `smtp.exmail.qq.com`、阿里企业邮 `smtp.qiye.aliyun.com`、飞书邮箱 `smtp.feishu.cn`、Gmail `smtp.gmail.com` 一键预设）。 |
+| `tls` | `"implicit_tls"`（`465` 端口全程 SSL/TLS 加密）。也支持 `"starttls"`（`587` 端口升级加密）或 `"none"`（仅限本机回环或内网邮件中继）。 |
+| `username`、`password` | 默认不填。SMTP 登录账号与密码或客户端授权码（`password` 在控制台查看 `silkgate.toml` 时自动遮掉，重载时从内存清零；QQ 邮箱、163 邮箱、飞书邮箱与 Gmail 需填写邮箱后台生成的客户端专用授权码）。 |
+| `from`、`from_name` | 选填。`username` 为邮箱地址时 `from` 默认自动与其保持一致；`from_name` 默认显示为 `"SilkGate"`。 |
+| `to` | `[]`。`1`–`16` 个收件人邮箱地址，例如 `["ops@example.com", "oncall@example.com"]`。 |
+
+**`[[alerts.rules]]` · 按域名或接口路径自定义规则。** 最多可添加 `32` 条规则，为高价值接口（如 `/api/sms/*`、`/login*`）或特定子域名单独设阈值与通知渠道：
+- `name`（规则名称，`1`–`80` 个字符）与 `enabled`（默认 `true`）。
+- `signal`：监控信号，可选 `"api_abuse"`（429 + 动态签名拦截）、`"origin_5xx"`、`"blocked_403"`、`"rate_limit_429"`、`"dynamic_sig_403"` 或 `"challenge_spike"`。
+- `host`（可选具体域名或 `"*.example.com"` 泛域名，不填匹配全部域名）与 `path`（可选路径或以 `*` 结尾的前缀，如 `"/api/sms/*"`，不填匹配全部路径）。
+- `window_secs`（`60` 表示 1 分钟，`300` 表示 5 分钟）、`threshold`（触发次数，`1`–`1000000`）、可选 `cooldown_secs`（`60`–`86400` 秒）以及 `channels`（`"all"`、`"webhook"` 或 `"email"`）。
 
 ### `[[routes]]` · 路由的可选项
 

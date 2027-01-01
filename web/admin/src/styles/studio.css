@@ -320,6 +320,56 @@
 .country-overrides-disclosure > .country-overrides-grid { margin-top: 12px; }
 .sdk-manual-disclosure { padding-top: 10px; }
 .sdk-manual-snippet { margin-top: 10px; gap: 10px; }
+.alert-channel-card {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--bg);
+}
+.alert-channel-fields {
+  margin-top: 14px;
+  padding: 14px 0 2px;
+  border-top: 1px solid var(--border);
+}
+.alert-auth-hint { color: var(--fg-secondary); margin-top: -4px; }
+.alerts-thresholds-header {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--fg-secondary);
+}
+.custom-alert-rules { display: grid; gap: 12px; padding-top: 12px; }
+.custom-alert-rules-head { gap: 10px 16px; flex-wrap: wrap; align-items: center; }
+.custom-alert-rules-head > .setting-caption { flex: 1 1 280px; margin-top: 0; }
+.alert-rule-list { display: grid; gap: 10px; }
+.alert-rule-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  padding: 12px 13px;
+  display: grid;
+  gap: 10px;
+}
+.alert-rule-card[data-disabled="true"] { opacity: .68; }
+.alert-rule-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+.alert-rule-top .compact-switch { min-height: 28px; }
+.alert-rule-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.alert-rule-grid label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+.alert-rule-grid label > span { font-weight: 550; }
 .builder nav button[aria-current="location"] {
   color: var(--accent);
   background: var(--accent-bg);
@@ -394,7 +444,7 @@
   .reference-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container editor (max-width: 660px) {
-  .choices, .setting-field, .simulator, .reference-grid, .site-row-options, .country-overrides-grid { grid-template-columns: minmax(0,1fr); }
+  .choices, .setting-field, .simulator, .reference-grid, .site-row-options, .country-overrides-grid, .alert-rule-grid { grid-template-columns: minmax(0,1fr); }
   .site-row-main, .site-default-row, .sites-overview.compact-single .site-default-row { grid-template-columns: minmax(0,1fr); }
   .site-row-main > svg, .site-default-row > svg { display: none; }
   .dispositions .seg-group { width: 100%; }

@@ -293,6 +293,7 @@ impl SilkGateConfig {
                 rule.host = Some(canonical);
             }
         }
+        self.alerts.rebuild_compiled_rules();
     }
 
     /// Reads, parses, and validates a `silkgate.toml` file from disk.
@@ -393,28 +394,7 @@ impl SilkGateConfig {
                 self.server.trust_cloudflare_ips = false;
             }
         }
-        if let Ok(alerts_enabled_override) = std::env::var("SILKGATE_ALERTS_ENABLED") {
-            let normalized = alerts_enabled_override.trim();
-            if normalized.eq_ignore_ascii_case("true") || normalized == "1" {
-                self.alerts.enabled = true;
-            } else if normalized.eq_ignore_ascii_case("false") || normalized == "0" {
-                self.alerts.enabled = false;
-            }
-        }
-        if let Ok(alert_url_override) = std::env::var("SILKGATE_ALERT_WEBHOOK_URL") {
-            let guarded = Zeroizing::new(alert_url_override);
-            let trimmed = guarded.trim();
-            if !trimmed.is_empty() {
-                self.alerts.webhook_url = Some(trimmed.to_owned());
-            }
-        }
-        if let Ok(alert_secret_override) = std::env::var("SILKGATE_ALERT_SECRET") {
-            let guarded = Zeroizing::new(alert_secret_override);
-            let trimmed = guarded.trim();
-            if !trimmed.is_empty() {
-                self.alerts.secret = Some(trimmed.to_owned());
-            }
-        }
+        self.alerts.apply_env_overrides();
     }
 
     /// Resolves the first matching [`ResolvedRoutePolicy`] for `request_path` without a `Host` filter.
@@ -547,6 +527,7 @@ impl SilkGateConfig {
             || has_non_empty(self.security.bypass_token.as_deref())
             || has_non_empty(self.alerts.webhook_url.as_deref())
             || has_non_empty(self.alerts.secret.as_deref())
+            || has_non_empty(self.alerts.email.password.as_deref())
     }
 
     /// Resolves the `0600` bounded cold-path cumulative telemetry snapshot file location,

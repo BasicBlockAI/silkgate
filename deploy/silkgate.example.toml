@@ -151,9 +151,11 @@ propagate_request_id = false  # Forward trusted incoming (or newly minted) `X-Re
 # exclude_paths = ["/healthz", "/metrics", "/internal/*"] # Optional path patterns omitted from normal pass logs
 
 [alerts]
-# Optional webhook alerts for origin 5xx errors, traffic/block surges, and expiring TLS certificates
-# (off by default; runs on a 10-second background check with zero overhead on visitor requests):
+# Optional webhook & native SMTP email alerts for origin 5xx errors, HTTP 403 blocks, API rate-limit / signature
+# rejections, failed Web Console logins, and expiring TLS certificates (off by default; runs on a 10-second
+# background check with zero overhead on visitor requests):
 enabled = false
+webhook_enabled = true        # Set false to pause webhook delivery while keeping webhook_url or using email only
 # Supports Feishu/Lark, DingTalk, WeCom, Slack, Discord, Telegram (`.../bot<TOKEN>/sendMessage?chat_id=<ID>`),
 # or any custom HTTP(S) JSON endpoint:
 # webhook_url = "https://open.feishu.cn/open-apis/bot/v2/hook/replace-with-token"
@@ -161,11 +163,38 @@ enabled = false
 # secret = "replace_with_bot_or_hmac_secret"
 format = "auto"               # "auto" | "generic" | "feishu" | "dingtalk" | "wecom" | "slack" | "discord" | "telegram"
 locale = "auto"               # "auto" | "en" | "zh-CN"
-cooldown_secs = 900           # 60..=86400 seconds between repeat alerts for the same (event, site)
+cooldown_secs = 900           # 60..=86400 seconds between repeat alerts for the same (event, site/rule)
 origin_5xx_per_min = 10       # Upstream 5xx / connect errors per minute (0 disables)
-block_spike_per_min = 120     # Blocked + challenged requests per minute (0 disables)
+blocked_403_per_min = 60      # Enforced HTTP 403 hard blocks per minute; excludes normal browser challenges (0 disables)
+api_abuse_per_min = 30        # Enforced HTTP 429 session rate-limits + rejected X-Silkgate-Sig requests per minute (0 disables)
+admin_login_failed_per_min = 5 # Failed Web Console password or Bearer attempts per minute (0 disables)
+block_spike_per_min = 0       # Optional legacy combined blocked + challenged floor per minute (0 = off by default)
 cert_expiry_days = 14         # Warn when a manual PEM or ACME certificate has <= N days left, or on ACME failure (0 disables expiry check)
 notify_resolved = true        # Send a recovery notice once the condition clears
+
+[alerts.email]
+# Optional direct SMTP email channel (can be used alone or alongside webhook_url):
+enabled = false
+# smtp_host = "smtp.qq.com"   # e.g. "smtp.qq.com", "smtp.163.com", "smtp.exmail.qq.com", "smtp.qiye.aliyun.com", "smtp.feishu.cn", "smtp.gmail.com"
+smtp_port = 465               # 465 for "implicit_tls", 587 for "starttls", or 25 for local/intranet "none" relays
+tls = "implicit_tls"          # "implicit_tls" | "starttls" | "none" (unencrypted refuses passwords over public IPs)
+# username = "alerts@example.com"
+# password = "replace_with_smtp_password_or_app_authorization_code"
+# from = "alerts@example.com" # Optional; defaults to `username` when `username` is an email address
+# from_name = "SilkGate"      # Optional display name shown in mail clients
+# to = ["ops@example.com", "oncall@example.com"]
+
+# Optional custom per-domain / per-path alert rules (up to 32 entries):
+# [[alerts.rules]]
+# name = "SMS API anti-scraping"
+# enabled = true
+# signal = "api_abuse"        # "origin_5xx" | "blocked_403" | "api_abuse" | "rate_limit_429" | "dynamic_sig_403" | "challenge_spike"
+# host = "api.example.com"    # Optional exact domain or "*.example.com" wildcard (omit for all domains)
+# path = "/api/sms/*"         # Optional path prefix or exact path (omit for all paths)
+# window_secs = 300           # 60 (1 minute) or 300 (5 minutes)
+# threshold = 10              # Trigger count within window_secs (1..=1000000)
+# cooldown_secs = 600         # Optional per-rule cooldown override (defaults to alerts.cooldown_secs)
+# channels = "all"            # "all" | "webhook" | "email"
 
 # Non-browser machine endpoints MUST be placed as `level = "exempt"` above `/api/*` and `/*`
 # (webhooks, native mobile/desktop apps, and partner APIs cannot execute a browser WASM check):

@@ -1,6 +1,8 @@
 //! Configuration parsing, `MASTER_SECRET` persistence, and lock-free `ArcSwap` hot-reload store.
 
 pub mod alerts;
+pub mod alerts_email;
+pub mod alerts_rules;
 pub(crate) mod atomic_fs;
 pub mod bot_feeds;
 pub mod challenge;
@@ -17,9 +19,11 @@ pub mod sites;
 pub mod store;
 mod store_geoip;
 mod toml_patch;
+mod toml_patch_alerts;
 pub(crate) mod validate;
 
-pub use alerts::{AlertsConfig, AlertsPolicyPatch};
+pub use alerts::{AlertsConfig, AlertsPolicyPatch, CustomAlertRuleConfig};
+pub use alerts_email::{EmailAlertConfig, EmailAlertPolicyPatch};
 pub use bot_feeds::{BUILTIN_OFFICIAL_BOT_FEEDS, RemoteBotFeedConfig};
 pub use challenge::ChallengePageConfig;
 pub use gearbox::GearboxConfig;

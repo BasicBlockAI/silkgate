@@ -8,14 +8,17 @@ import type {
   BotPolicyAction,
   BotPolicyConflict,
   BotsConfig,
+  CustomAlertRuleConfig,
   GearboxConfig,
   LoggingPolicyPatch,
   NonTargetCountryAction,
   RouteRule,
+  SmtpTlsMode,
   WebhookFormat,
 } from "../api/client";
-import { DEFAULT_ALERTS, DEFAULT_LOGGING } from "../api/client";
+import { DEFAULT_ALERTS, DEFAULT_EMAIL_ALERTS, DEFAULT_LOGGING } from "../api/client";
 import type { AdminLocaleMessages } from "../i18n/types";
+import { normalizeCustomAlertRule } from "./alerts-helpers";
 import { canonicalizeCountryList } from "./country-helpers";
 import { randomAlphanumeric } from "./random";
 import { isEligibleAcmePublicDomain, splitIpCsvInput } from "./field-validators";
@@ -26,6 +29,7 @@ import {
 } from "./vhost-helpers";
 
 export { parseAsnCsvInput, splitIpCsvInput } from "./field-validators";
+export * from "./alerts-helpers";
 export * from "./vhost-helpers";
 
 export function generateBypassToken(randomBytes?: Uint8Array): string {
@@ -47,9 +51,16 @@ export function isValidLogMaxFiles(count: number): boolean {
 export function isValidAlertThresholds(draft: {
   readonly alertsCooldownSecs: number;
   readonly alertsOrigin5xxPerMin: number;
+  readonly alertsBlocked403PerMin?: number;
+  readonly alertsApiAbusePerMin?: number;
+  readonly alertsAdminLoginFailedPerMin?: number;
   readonly alertsBlockSpikePerMin: number;
   readonly alertsCertExpiryDays: number;
 }): boolean {
+  const blocked403 = draft.alertsBlocked403PerMin ?? DEFAULT_ALERTS.blocked_403_per_min;
+  const apiAbuse = draft.alertsApiAbusePerMin ?? DEFAULT_ALERTS.api_abuse_per_min;
+  const adminFailed =
+    draft.alertsAdminLoginFailedPerMin ?? DEFAULT_ALERTS.admin_login_failed_per_min;
   return (
     Number.isInteger(draft.alertsCooldownSecs) &&
     draft.alertsCooldownSecs >= 60 &&
@@ -57,6 +68,15 @@ export function isValidAlertThresholds(draft: {
     Number.isInteger(draft.alertsOrigin5xxPerMin) &&
     draft.alertsOrigin5xxPerMin >= 0 &&
     draft.alertsOrigin5xxPerMin <= 100_000 &&
+    Number.isInteger(blocked403) &&
+    blocked403 >= 0 &&
+    blocked403 <= 1_000_000 &&
+    Number.isInteger(apiAbuse) &&
+    apiAbuse >= 0 &&
+    apiAbuse <= 1_000_000 &&
+    Number.isInteger(adminFailed) &&
+    adminFailed >= 0 &&
+    adminFailed <= 10_000 &&
     Number.isInteger(draft.alertsBlockSpikePerMin) &&
     draft.alertsBlockSpikePerMin >= 0 &&
     draft.alertsBlockSpikePerMin <= 1_000_000 &&
@@ -141,6 +161,7 @@ export interface AdvancedPolicyDraft {
   readonly logging: Required<LoggingPolicyPatch>;
   readonly loggingExcludePathsInput: string;
   readonly alertsEnabled: boolean;
+  readonly alertsWebhookEnabled: boolean;
   readonly alertsWebhookUrl: string;
   readonly alertsSecretMode: "unchanged" | "set" | "clear";
   readonly alertsSecretInput: string;
@@ -148,9 +169,23 @@ export interface AdvancedPolicyDraft {
   readonly alertsLocale: AlertLocaleChoice;
   readonly alertsCooldownSecs: number;
   readonly alertsOrigin5xxPerMin: number;
+  readonly alertsBlocked403PerMin: number;
+  readonly alertsApiAbusePerMin: number;
+  readonly alertsAdminLoginFailedPerMin: number;
   readonly alertsBlockSpikePerMin: number;
   readonly alertsCertExpiryDays: number;
   readonly alertsNotifyResolved: boolean;
+  readonly alertsEmailEnabled: boolean;
+  readonly alertsSmtpHost: string;
+  readonly alertsSmtpPort: number;
+  readonly alertsSmtpTls: SmtpTlsMode;
+  readonly alertsSmtpUsername: string;
+  readonly alertsSmtpPasswordMode: "unchanged" | "set" | "clear";
+  readonly alertsSmtpPasswordInput: string;
+  readonly alertsEmailFrom: string;
+  readonly alertsEmailFromName: string;
+  readonly alertsEmailToInput: string;
+  readonly alertsRules: readonly CustomAlertRuleConfig[];
   readonly exposeIdentityHeaders: boolean;
   readonly trustedProxiesInput: string;
   readonly trustCloudflareIps: boolean;
@@ -193,6 +228,7 @@ export function createAdvancedPolicyDraft(config: AdminConfigResponse): Advanced
     logging: normalizedLogging,
     loggingExcludePathsInput: normalizedLogging.exclude_paths.join("\n"),
     alertsEnabled: alerts?.enabled ?? DEFAULT_ALERTS.enabled,
+    alertsWebhookEnabled: alerts?.webhook_enabled ?? DEFAULT_ALERTS.webhook_enabled,
     alertsWebhookUrl: alerts?.webhook_url ?? DEFAULT_ALERTS.webhook_url,
     alertsSecretMode: "unchanged",
     alertsSecretInput: "",
@@ -200,9 +236,24 @@ export function createAdvancedPolicyDraft(config: AdminConfigResponse): Advanced
     alertsLocale: alerts?.locale ?? DEFAULT_ALERTS.locale,
     alertsCooldownSecs: alerts?.cooldown_secs ?? DEFAULT_ALERTS.cooldown_secs,
     alertsOrigin5xxPerMin: alerts?.origin_5xx_per_min ?? DEFAULT_ALERTS.origin_5xx_per_min,
+    alertsBlocked403PerMin: alerts?.blocked_403_per_min ?? DEFAULT_ALERTS.blocked_403_per_min,
+    alertsApiAbusePerMin: alerts?.api_abuse_per_min ?? DEFAULT_ALERTS.api_abuse_per_min,
+    alertsAdminLoginFailedPerMin:
+      alerts?.admin_login_failed_per_min ?? DEFAULT_ALERTS.admin_login_failed_per_min,
     alertsBlockSpikePerMin: alerts?.block_spike_per_min ?? DEFAULT_ALERTS.block_spike_per_min,
     alertsCertExpiryDays: alerts?.cert_expiry_days ?? DEFAULT_ALERTS.cert_expiry_days,
     alertsNotifyResolved: alerts?.notify_resolved ?? DEFAULT_ALERTS.notify_resolved,
+    alertsEmailEnabled: alerts?.email?.enabled ?? DEFAULT_EMAIL_ALERTS.enabled,
+    alertsSmtpHost: alerts?.email?.smtp_host ?? DEFAULT_EMAIL_ALERTS.smtp_host,
+    alertsSmtpPort: alerts?.email?.smtp_port ?? DEFAULT_EMAIL_ALERTS.smtp_port,
+    alertsSmtpTls: alerts?.email?.tls ?? DEFAULT_EMAIL_ALERTS.tls,
+    alertsSmtpUsername: alerts?.email?.username ?? DEFAULT_EMAIL_ALERTS.username,
+    alertsSmtpPasswordMode: "unchanged",
+    alertsSmtpPasswordInput: "",
+    alertsEmailFrom: alerts?.email?.from ?? DEFAULT_EMAIL_ALERTS.from,
+    alertsEmailFromName: alerts?.email?.from_name ?? DEFAULT_EMAIL_ALERTS.from_name,
+    alertsEmailToInput: (alerts?.email?.to ?? DEFAULT_EMAIL_ALERTS.to).join(", "),
+    alertsRules: (alerts?.rules ?? []).map(normalizeCustomAlertRule),
     exposeIdentityHeaders: config.expose_identity_headers,
     trustedProxiesInput: trustedProxies.join(", "),
     trustCloudflareIps: Boolean(config.diagnostics?.trust_cloudflare_ips),
@@ -1003,6 +1054,11 @@ export interface AdvancedCustomizationSummaryInput {
   readonly alertsWebhookUrl?: string;
   readonly alertsSecretConfigured?: boolean;
   readonly alertsSecretMode?: AdvancedPolicyDraft["alertsSecretMode"];
+  readonly alertsEmailEnabled?: boolean;
+  readonly alertsSmtpHost?: string;
+  readonly alertsSmtpPasswordConfigured?: boolean;
+  readonly alertsSmtpPasswordMode?: AdvancedPolicyDraft["alertsSmtpPasswordMode"];
+  readonly alertsRules?: readonly CustomAlertRuleConfig[];
   readonly trustedProxiesInput?: string;
   readonly trustCloudflareIps?: boolean;
   readonly realIpHeader?: string;
@@ -1040,11 +1096,18 @@ export function countAdvancedCustomizations(input: AdvancedCustomizationSummaryI
   if (keepingToken || input.bypassTokenMode === "set") count += 1;
   if (input.logging?.event_log && input.logging.event_log !== "off") count += 1;
   const keepingAlertSecret = input.alertsSecretConfigured && input.alertsSecretMode !== "clear";
+  const keepingSmtpPassword =
+    input.alertsSmtpPasswordConfigured && input.alertsSmtpPasswordMode !== "clear";
   if (
     input.alertsEnabled ||
     Boolean(input.alertsWebhookUrl?.trim()) ||
     keepingAlertSecret ||
-    input.alertsSecretMode === "set"
+    input.alertsSecretMode === "set" ||
+    input.alertsEmailEnabled ||
+    Boolean(input.alertsSmtpHost?.trim()) ||
+    keepingSmtpPassword ||
+    input.alertsSmtpPasswordMode === "set" ||
+    (input.alertsRules?.length ?? 0) > 0
   ) {
     count += 1;
   }

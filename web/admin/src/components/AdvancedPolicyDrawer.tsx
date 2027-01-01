@@ -47,10 +47,14 @@ export function AdvancedPolicyDrawer(props: AdvancedProps) {
   const { gearbox } = draft;
   const bypassTokenConfigured = Boolean(config.security.bypass_token_configured);
   const alertsSecretConfigured = Boolean(config.alerts?.secret_configured);
+  const alertsSmtpPasswordConfigured = Boolean(
+    config.alerts?.email?.password_configured,
+  );
   const custom = countAdvancedCustomizations({
     ...draft,
     bypassTokenConfigured,
     alertsSecretConfigured,
+    alertsSmtpPasswordConfigured,
   });
 
   function errorFor(field: keyof AdvancedInputErrors) {
@@ -189,6 +193,7 @@ export function AdvancedPolicyDrawer(props: AdvancedProps) {
         dirty={props.dirty}
         messages={messages}
         config={config}
+        sites={props.sites ?? config.sites ?? []}
         draft={draft}
         errors={props.errors}
         expired={props.expired}

@@ -3,11 +3,18 @@ import type {
   AdminConfigResponse,
   AlertsPolicyPatch,
   BotsConfig,
+  EmailAlertPolicyPatch,
   ProtectionMode,
   RouteRule,
   SiteRule,
   TlsPolicyPatch,
 } from "../api/client";
+import {
+  MAX_CUSTOM_ALERT_RULES,
+  hasCustomAlertRuleIssue,
+  normalizeCustomAlertRule,
+  validateCustomAlertRule,
+} from "./alerts-helpers";
 import { canonicalizeCountryList } from "./country-helpers";
 import {
   type AdvancedPolicyDraft,
@@ -25,10 +32,15 @@ import {
   splitIpCsvInput,
 } from "./policy-helpers";
 import {
+  isLocalOrPrivateSmtpHost,
   isValidAlertSecret,
+  isValidSmtpPassword,
   splitAcmeDomainsInput,
   splitDomainCsvInput,
+  splitEmailCsvInput,
   validateAcmeDomainsInput,
+  validateAlertEmailRecipientsInput,
+  validateAlertSenderEmailInput,
   validateAlertWebhookUrlInput,
   validateContactEmailInput,
   validateCookieDomainInput,
@@ -37,6 +49,7 @@ import {
   validateIpCidrListInput,
   validateLegalUrlInput,
   validateRealIpHeaderInput,
+  validateSmtpHostInput,
 } from "./field-validators";
 
 export interface PolicyDraft {
@@ -83,16 +96,84 @@ export function advancedInputErrors(
     !(hasCert && hasKey)
       ? ("acmeDomainsRequired" as const)
       : null;
+  const webhookRequired =
+    draft.alertsEnabled && !draft.alertsEmailEnabled;
   const alertUrlNeedsCheck =
-    draft.alertsEnabled ||
+    webhookRequired ||
+    Boolean(draft.alertsWebhookUrl.trim()) ||
     draft.alertsWebhookUrl !== saved.alertsWebhookUrl ||
     draft.alertsFormat !== saved.alertsFormat;
-  const alertWebhookUrlError = alertUrlNeedsCheck
-    ? validateAlertWebhookUrlInput(draft.alertsWebhookUrl, draft.alertsFormat, draft.alertsEnabled)
-    : null;
+  const webhookChannelError =
+    webhookRequired && !draft.alertsWebhookEnabled
+      ? ("alertChannelRequired" as const)
+      : null;
+  const alertWebhookUrlError =
+    webhookChannelError ??
+    (alertUrlNeedsCheck
+      ? validateAlertWebhookUrlInput(
+          draft.alertsWebhookUrl,
+          draft.alertsFormat,
+          webhookRequired,
+        )
+      : null);
   const alertSecretError =
     draft.alertsSecretMode === "set" && !isValidAlertSecret(draft.alertsSecretInput.trim())
       ? ("alertSecret" as const)
+      : null;
+
+  const smtpHostNeedsCheck =
+    draft.alertsEmailEnabled || draft.alertsSmtpHost !== saved.alertsSmtpHost;
+  const alertSmtpHostError = smtpHostNeedsCheck
+    ? validateSmtpHostInput(draft.alertsSmtpHost, draft.alertsEmailEnabled)
+    : null;
+  const alertSmtpPortError =
+    !Number.isInteger(draft.alertsSmtpPort) ||
+    draft.alertsSmtpPort < 1 ||
+    draft.alertsSmtpPort > 65535
+      ? ("alertSmtpPort" as const)
+      : null;
+  const hasEffectiveSmtpPassword =
+    draft.alertsSmtpPasswordMode === "set" ||
+    (draft.alertsSmtpPasswordMode === "unchanged" &&
+      Boolean(config.alerts?.email?.password_configured));
+  const alertSmtpPasswordError =
+    draft.alertsSmtpPasswordMode === "set" &&
+    !isValidSmtpPassword(draft.alertsSmtpPasswordInput)
+      ? ("alertSmtpPassword" as const)
+      : draft.alertsSmtpTls === "none" &&
+          hasEffectiveSmtpPassword &&
+          Boolean(draft.alertsSmtpHost.trim()) &&
+          !isLocalOrPrivateSmtpHost(draft.alertsSmtpHost)
+        ? ("alertSmtpPlainAuth" as const)
+        : null;
+  const alertEmailFromError =
+    draft.alertsEmailEnabled || draft.alertsEmailFrom !== saved.alertsEmailFrom
+      ? validateAlertSenderEmailInput(
+          draft.alertsEmailFrom,
+          draft.alertsSmtpUsername,
+          draft.alertsEmailEnabled,
+        )
+      : null;
+  const alertEmailToError =
+    draft.alertsEmailEnabled || draft.alertsEmailToInput !== saved.alertsEmailToInput
+      ? validateAlertEmailRecipientsInput(draft.alertsEmailToInput, draft.alertsEmailEnabled)
+      : null;
+
+  const hasActiveWebhook =
+    draft.alertsWebhookEnabled && Boolean(draft.alertsWebhookUrl.trim());
+  const hasActiveEmail = draft.alertsEmailEnabled;
+  const alertCustomRulesError =
+    draft.alertsRules.length > MAX_CUSTOM_ALERT_RULES ||
+    draft.alertsRules.some((rule) =>
+      hasCustomAlertRuleIssue(
+        validateCustomAlertRule(rule, {
+          alertsEnabled: draft.alertsEnabled,
+          hasActiveWebhook,
+          hasActiveEmail,
+        }),
+      ),
+    )
+      ? ("alertCustomRule" as const)
       : null;
   return {
     trustedProxies:
@@ -115,6 +196,12 @@ export function advancedInputErrors(
     tlsFilePair: hasCert !== hasKey ? ("tlsFilePair" as const) : null,
     alertWebhookUrl: alertWebhookUrlError,
     alertSecret: alertSecretError,
+    alertSmtpHost: alertSmtpHostError,
+    alertSmtpPort: alertSmtpPortError,
+    alertSmtpPassword: alertSmtpPasswordError,
+    alertEmailFrom: alertEmailFromError,
+    alertEmailTo: alertEmailToError,
+    alertCustomRules: alertCustomRulesError,
     cookieDomain: draft.cookieDomain !== saved.cookieDomain ? validateCookieDomainInput(draft.cookieDomain) : null,
     apiSigDomains:
       draft.apiSigDomainsInput !== saved.apiSigDomainsInput
@@ -167,9 +254,56 @@ function toPatch(
     alertSecret = "";
   }
 
+  let smtpPassword: string | undefined;
+  if (advanced.alertsSmtpPasswordMode === "set") {
+    smtpPassword = advanced.alertsSmtpPasswordInput.trim();
+    if (!isValidSmtpPassword(smtpPassword)) return null;
+  } else if (
+    advanced.alertsSmtpPasswordMode === "clear" &&
+    config.alerts?.email?.password_configured
+  ) {
+    smtpPassword = "";
+  }
+
+  const emailTo = splitEmailCsvInput(advanced.alertsEmailToInput);
+  const savedEmailTo = splitEmailCsvInput(savedAdvanced.alertsEmailToInput);
+  const emailPatch: EmailAlertPolicyPatch = {
+    ...(advanced.alertsEmailEnabled !== savedAdvanced.alertsEmailEnabled && {
+      enabled: advanced.alertsEmailEnabled,
+    }),
+    ...(advanced.alertsSmtpHost.trim() !== savedAdvanced.alertsSmtpHost.trim() && {
+      smtp_host: advanced.alertsSmtpHost.trim(),
+    }),
+    ...(advanced.alertsSmtpPort !== savedAdvanced.alertsSmtpPort && {
+      smtp_port: advanced.alertsSmtpPort,
+    }),
+    ...(advanced.alertsSmtpTls !== savedAdvanced.alertsSmtpTls && {
+      tls: advanced.alertsSmtpTls,
+    }),
+    ...(advanced.alertsSmtpUsername.trim() !== savedAdvanced.alertsSmtpUsername.trim() && {
+      username: advanced.alertsSmtpUsername.trim(),
+    }),
+    ...(smtpPassword !== undefined && { password: smtpPassword }),
+    ...(advanced.alertsEmailFrom.trim() !== savedAdvanced.alertsEmailFrom.trim() && {
+      from: advanced.alertsEmailFrom.trim(),
+    }),
+    ...(advanced.alertsEmailFromName.trim() !== savedAdvanced.alertsEmailFromName.trim() && {
+      from_name: advanced.alertsEmailFromName.trim(),
+    }),
+    ...(JSON.stringify(emailTo) !== JSON.stringify(savedEmailTo) && {
+      to: emailTo,
+    }),
+  };
+
+  const normalizedRules = advanced.alertsRules.map(normalizeCustomAlertRule);
+  const savedNormalizedRules = savedAdvanced.alertsRules.map(normalizeCustomAlertRule);
+
   const alertsPatch: AlertsPolicyPatch = {
     ...(advanced.alertsEnabled !== savedAdvanced.alertsEnabled && {
       enabled: advanced.alertsEnabled,
+    }),
+    ...(advanced.alertsWebhookEnabled !== savedAdvanced.alertsWebhookEnabled && {
+      webhook_enabled: advanced.alertsWebhookEnabled,
     }),
     ...(advanced.alertsWebhookUrl.trim() !== savedAdvanced.alertsWebhookUrl.trim() && {
       webhook_url: advanced.alertsWebhookUrl.trim(),
@@ -187,6 +321,15 @@ function toPatch(
     ...(advanced.alertsOrigin5xxPerMin !== savedAdvanced.alertsOrigin5xxPerMin && {
       origin_5xx_per_min: advanced.alertsOrigin5xxPerMin,
     }),
+    ...(advanced.alertsBlocked403PerMin !== savedAdvanced.alertsBlocked403PerMin && {
+      blocked_403_per_min: advanced.alertsBlocked403PerMin,
+    }),
+    ...(advanced.alertsApiAbusePerMin !== savedAdvanced.alertsApiAbusePerMin && {
+      api_abuse_per_min: advanced.alertsApiAbusePerMin,
+    }),
+    ...(advanced.alertsAdminLoginFailedPerMin !== savedAdvanced.alertsAdminLoginFailedPerMin && {
+      admin_login_failed_per_min: advanced.alertsAdminLoginFailedPerMin,
+    }),
     ...(advanced.alertsBlockSpikePerMin !== savedAdvanced.alertsBlockSpikePerMin && {
       block_spike_per_min: advanced.alertsBlockSpikePerMin,
     }),
@@ -195,6 +338,10 @@ function toPatch(
     }),
     ...(advanced.alertsNotifyResolved !== savedAdvanced.alertsNotifyResolved && {
       notify_resolved: advanced.alertsNotifyResolved,
+    }),
+    ...(Object.keys(emailPatch).length > 0 && { email: emailPatch }),
+    ...(JSON.stringify(normalizedRules) !== JSON.stringify(savedNormalizedRules) && {
+      rules: normalizedRules,
     }),
   };
 

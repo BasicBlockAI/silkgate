@@ -9,6 +9,8 @@ import type {
   AuditLogQueryParams,
   AuditLogQueryResponse,
   CountryRuleMode,
+  EmailTestRequest,
+  EmailTestResponse,
   InterceptRecord,
   IpRuleMode,
   MetricsSnapshot,
@@ -220,6 +222,11 @@ export const adminApi = {
     }),
   testAlert: (token: string, payload: AlertTestRequest = {}) =>
     apiFetch<AlertTestResponse>("api/alerts/test", token, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  testEmail: (token: string, payload: EmailTestRequest = {}) =>
+    apiFetch<EmailTestResponse>("api/alerts/email/test", token, {
       method: "POST",
       body: JSON.stringify(payload),
     }),

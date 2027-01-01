@@ -363,5 +363,107 @@ describe("Visual policy changes", () => {
       }),
       baseCustomCount + 1,
     );
+
+    // Email-only alert configuration succeeds without a webhook_url, while public plaintext auth & IMDS fail:
+    assert.equal(
+      editAdvanced(config, {
+        alertsEnabled: true,
+        alertsEmailEnabled: true,
+        alertsSmtpHost: "169.254.169.254",
+        alertsEmailToInput: "ops@example.com",
+      }),
+      null,
+    );
+    assert.equal(
+      editAdvanced(config, {
+        alertsEnabled: true,
+        alertsEmailEnabled: true,
+        alertsSmtpHost: "smtp.qq.com",
+        alertsSmtpPort: 25,
+        alertsSmtpTls: "none",
+        alertsSmtpUsername: "alerts@example.com",
+        alertsSmtpPasswordMode: "set",
+        alertsSmtpPasswordInput: "qq_app_code_123456",
+        alertsEmailToInput: "ops@example.com",
+      }),
+      null,
+    );
+    assert.deepEqual(
+      editAdvanced(config, {
+        alertsEnabled: true,
+        alertsEmailEnabled: true,
+        alertsSmtpHost: " smtp.qq.com ",
+        alertsSmtpUsername: " alerts@example.com ",
+        alertsSmtpPasswordMode: "set",
+        alertsSmtpPasswordInput: " qq_app_code_123456 ",
+        alertsEmailToInput: " ops@Example.com, oncall@example.com ",
+        alertsBlocked403PerMin: 90,
+        alertsApiAbusePerMin: 45,
+        alertsAdminLoginFailedPerMin: 4,
+        alertsRules: [
+          {
+            name: " SMS API abuse ",
+            enabled: true,
+            signal: "api_abuse",
+            host: "API.Example.com.",
+            path: "/api/sms/*",
+            window_secs: 300,
+            threshold: 10,
+            channels: "email",
+          },
+        ],
+      }),
+      {
+        alerts: {
+          enabled: true,
+          blocked_403_per_min: 90,
+          api_abuse_per_min: 45,
+          admin_login_failed_per_min: 4,
+          email: {
+            enabled: true,
+            smtp_host: "smtp.qq.com",
+            username: "alerts@example.com",
+            password: "qq_app_code_123456",
+            to: ["ops@example.com", "oncall@example.com"],
+          },
+          rules: [
+            {
+              name: "SMS API abuse",
+              enabled: true,
+              signal: "api_abuse",
+              host: "api.example.com",
+              path: "/api/sms/*",
+              window_secs: 300,
+              threshold: 10,
+              channels: "email",
+            },
+          ],
+        },
+      },
+    );
+
+    // Custom rule targeting `webhook` when only `email` is enabled is rejected:
+    assert.equal(
+      editAdvanced(config, {
+        alertsEnabled: true,
+        alertsEmailEnabled: true,
+        alertsSmtpHost: "smtp.qq.com",
+        alertsSmtpUsername: "alerts@example.com",
+        alertsSmtpPasswordMode: "set",
+        alertsSmtpPasswordInput: "qq_app_code_123456",
+        alertsEmailToInput: "ops@example.com",
+        alertsRules: [
+          {
+            name: "Webhook-only rule without webhook URL",
+            enabled: true,
+            signal: "origin_5xx",
+            window_secs: 60,
+            threshold: 5,
+            channels: "webhook",
+          },
+        ],
+      }),
+      null,
+    );
   });
 });

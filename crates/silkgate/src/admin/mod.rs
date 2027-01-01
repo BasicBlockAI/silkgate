@@ -1,6 +1,7 @@
 //! Embedded zero-DB Web Admin control-plane mounted exclusively under the gateway's secret random
 //! sub-path (`/<18-char-slug>/`), `sgadmin` salted-hash credentials, and i18n metadata.
 
+mod alerts_api;
 pub mod api;
 mod audit_log_api;
 mod audit_log_export;

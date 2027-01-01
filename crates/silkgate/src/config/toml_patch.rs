@@ -2,13 +2,13 @@
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
-use super::alerts::AlertsPolicyPatch;
 use super::geoip::GeoIpPolicyPatch;
 use super::logging::LoggingPolicyPatch;
 use super::schema::{BotsConfig, RouteRule, parse_flexible_ip_net};
 use super::server::TlsPolicyPatch;
 use super::sites::SiteConfig;
 use super::store::AdminConfigPatch;
+use super::toml_patch_alerts::apply_alerts_patch;
 use crate::core::cookie::canonicalize_cookie_domain;
 use crate::core::route_policy::canonicalize_host_pattern;
 
@@ -23,7 +23,7 @@ pub(super) fn set_table_item(table: &mut Table, key: &str, mut new_item: Item) {
     }
 }
 
-fn set_or_remove_optional_str(table: &mut Table, key: &str, raw_value: Option<&str>) {
+pub(super) fn set_or_remove_optional_str(table: &mut Table, key: &str, raw_value: Option<&str>) {
     match raw_value
         .map(str::trim)
         .filter(|candidate| !candidate.is_empty())
@@ -35,7 +35,11 @@ fn set_or_remove_optional_str(table: &mut Table, key: &str, raw_value: Option<&s
     }
 }
 
-fn with_section_table(document: &mut DocumentMut, section: &str, update: impl FnOnce(&mut Table)) {
+pub(super) fn with_section_table(
+    document: &mut DocumentMut,
+    section: &str,
+    update: impl FnOnce(&mut Table),
+) {
     let converted = match document.get(section) {
         Some(Item::Table(_)) => None,
         Some(Item::Value(toml_edit::Value::InlineTable(inline))) => {
@@ -260,58 +264,6 @@ fn apply_tls_patch(document: &mut DocumentMut, tls: &TlsPolicyPatch) {
         && tbl.is_empty()
     {
         document.remove("tls");
-    }
-}
-
-fn apply_alerts_patch(document: &mut DocumentMut, alerts: &AlertsPolicyPatch) {
-    with_section_table(document, "alerts", |alerts_table| {
-        if let Some(enabled) = alerts.enabled {
-            set_table_item(alerts_table, "enabled", value(enabled));
-        }
-        if let Some(raw_url) = &alerts.webhook_url {
-            set_or_remove_optional_str(alerts_table, "webhook_url", Some(raw_url));
-        }
-        if let Some(raw_secret) = &alerts.secret {
-            set_or_remove_optional_str(alerts_table, "secret", Some(raw_secret));
-        }
-        if let Some(format) = alerts.format {
-            set_table_item(alerts_table, "format", value(format.as_str()));
-        }
-        if let Some(locale) = alerts.locale {
-            set_table_item(alerts_table, "locale", value(locale.as_str()));
-        }
-        if let Some(cooldown) = alerts.cooldown_secs {
-            set_table_item(alerts_table, "cooldown_secs", value(i64::from(cooldown)));
-        }
-        if let Some(origin_5xx) = alerts.origin_5xx_per_min {
-            set_table_item(
-                alerts_table,
-                "origin_5xx_per_min",
-                value(i64::from(origin_5xx)),
-            );
-        }
-        if let Some(block_spike) = alerts.block_spike_per_min {
-            set_table_item(
-                alerts_table,
-                "block_spike_per_min",
-                value(i64::from(block_spike)),
-            );
-        }
-        if let Some(cert_days) = alerts.cert_expiry_days {
-            set_table_item(
-                alerts_table,
-                "cert_expiry_days",
-                value(i64::from(cert_days)),
-            );
-        }
-        if let Some(notify_resolved) = alerts.notify_resolved {
-            set_table_item(alerts_table, "notify_resolved", value(notify_resolved));
-        }
-    });
-    if let Some(Item::Table(tbl)) = document.get("alerts")
-        && tbl.is_empty()
-    {
-        document.remove("alerts");
     }
 }
 

@@ -442,6 +442,7 @@ impl GatewayMetrics {
             trends: TrendsSnapshot::default(),
         });
         self.diagnostics.reset();
+        self.alert_signals.reset();
         self.persist_generation.fetch_add(1, Ordering::Relaxed);
         self.snapshot()
     }

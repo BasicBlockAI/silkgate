@@ -281,31 +281,88 @@ export type WebhookFormat =
   | "telegram";
 export type ResolvedWebhookFormat = Exclude<WebhookFormat, "auto">;
 export type AlertLocaleChoice = "auto" | "en" | "zh-CN";
+export type SmtpTlsMode = "implicit_tls" | "starttls" | "none";
+export type CustomAlertSignal =
+  | "origin_5xx"
+  | "blocked_403"
+  | "api_abuse"
+  | "rate_limit_429"
+  | "dynamic_sig_403"
+  | "challenge_spike";
+export type AlertChannelTarget = "all" | "webhook" | "email";
+
+export interface CustomAlertRuleConfig {
+  readonly name: string;
+  readonly enabled?: boolean;
+  readonly signal: CustomAlertSignal;
+  readonly host?: string | null;
+  readonly path?: string | null;
+  readonly window_secs: number;
+  readonly threshold: number;
+  readonly cooldown_secs?: number | null;
+  readonly channels?: AlertChannelTarget;
+}
+
+export interface EmailAlertsView {
+  readonly enabled: boolean;
+  readonly smtp_host?: string | null;
+  readonly smtp_port: number;
+  readonly tls: SmtpTlsMode;
+  readonly username?: string | null;
+  readonly password_configured?: boolean;
+  readonly from?: string | null;
+  readonly from_name?: string | null;
+  readonly to: readonly string[];
+}
+
+export interface EmailAlertPolicyPatch {
+  readonly enabled?: boolean;
+  readonly smtp_host?: string;
+  readonly smtp_port?: number;
+  readonly tls?: SmtpTlsMode;
+  readonly username?: string;
+  readonly password?: string;
+  readonly from?: string;
+  readonly from_name?: string;
+  readonly to?: readonly string[];
+}
 
 export interface AlertsPolicyPatch {
   readonly enabled?: boolean;
+  readonly webhook_enabled?: boolean;
   readonly webhook_url?: string;
   readonly secret?: string;
   readonly format?: WebhookFormat;
   readonly locale?: AlertLocaleChoice;
   readonly cooldown_secs?: number;
   readonly origin_5xx_per_min?: number;
+  readonly blocked_403_per_min?: number;
+  readonly api_abuse_per_min?: number;
+  readonly admin_login_failed_per_min?: number;
   readonly block_spike_per_min?: number;
   readonly cert_expiry_days?: number;
   readonly notify_resolved?: boolean;
+  readonly email?: EmailAlertPolicyPatch;
+  readonly rules?: readonly CustomAlertRuleConfig[];
 }
 
 export interface AlertsView {
   readonly enabled: boolean;
+  readonly webhook_enabled?: boolean;
   readonly webhook_url?: string | null;
   readonly secret_configured?: boolean;
   readonly format: WebhookFormat;
   readonly locale: AlertLocaleChoice;
   readonly cooldown_secs: number;
   readonly origin_5xx_per_min: number;
-  readonly block_spike_per_min: number;
+  readonly blocked_403_per_min?: number;
+  readonly api_abuse_per_min?: number;
+  readonly admin_login_failed_per_min?: number;
+  readonly block_spike_per_min?: number;
   readonly cert_expiry_days: number;
   readonly notify_resolved: boolean;
+  readonly email?: EmailAlertsView;
+  readonly rules?: readonly CustomAlertRuleConfig[];
 }
 
 export interface AlertsStatusView {
@@ -313,9 +370,12 @@ export interface AlertsStatusView {
   readonly active_incidents: number;
   readonly total_sent: number;
   readonly total_failed: number;
+  readonly email_sent?: number;
+  readonly email_failed?: number;
   readonly last_sent_unix: number;
   readonly last_event?: string | null;
   readonly last_error?: string | null;
+  readonly last_email_error?: string | null;
 }
 
 export interface AlertTestRequest {
@@ -332,17 +392,50 @@ export interface AlertTestResponse {
   readonly sent_at_unix: number;
 }
 
-export const DEFAULT_ALERTS: Required<Omit<AlertsView, "webhook_url">> & {
-  readonly webhook_url: string;
-} = {
+export interface EmailTestRequest {
+  readonly smtp_host?: string;
+  readonly smtp_port?: number;
+  readonly tls?: SmtpTlsMode;
+  readonly username?: string;
+  readonly password?: string;
+  readonly use_saved_password?: boolean;
+  readonly from?: string;
+  readonly from_name?: string;
+  readonly to?: readonly string[];
+  readonly locale?: AlertLocaleChoice;
+}
+
+export interface EmailTestResponse {
+  readonly delivered: boolean;
+  readonly recipients: number;
+  readonly sent_at_unix: number;
+}
+
+export const DEFAULT_EMAIL_ALERTS = {
   enabled: false,
+  smtp_host: "",
+  smtp_port: 465,
+  tls: "implicit_tls" as SmtpTlsMode,
+  username: "",
+  password_configured: false,
+  from: "",
+  from_name: "",
+  to: [] as readonly string[],
+};
+
+export const DEFAULT_ALERTS = {
+  enabled: false,
+  webhook_enabled: true,
   webhook_url: "",
   secret_configured: false,
-  format: "auto",
-  locale: "auto",
+  format: "auto" as WebhookFormat,
+  locale: "auto" as AlertLocaleChoice,
   cooldown_secs: 900,
   origin_5xx_per_min: 10,
-  block_spike_per_min: 120,
+  blocked_403_per_min: 60,
+  api_abuse_per_min: 30,
+  admin_login_failed_per_min: 5,
+  block_spike_per_min: 0,
   cert_expiry_days: 14,
   notify_resolved: true,
 };

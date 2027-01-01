@@ -133,9 +133,9 @@ By default `event_log = "off"` writes no request log files. When you switch to `
 
 SilkGate does not abort the download. It skips the unreadable archive data, exports up to 5,000 readable matching records from the active log and backups, scanning at most 64 MiB of decompressed data, and shows a warning notice in the console (with `X-Silkgate-Incomplete: true` on the HTTP response).
 
-### Can SilkGate notify Slack, Telegram, Feishu, DingTalk or WeCom when my origin returns 5xx or a certificate is expiring?
+### Can SilkGate notify Slack, Telegram, Feishu, DingTalk, WeCom or email when my origin returns 5xx, an API is being scraped, or a certificate is expiring?
 
-Yes. Open **Policy Studio → Advanced settings → Anomaly webhook alerts**, paste your bot or custom JSON webhook URL (plus the bot signing secret if enabled on Feishu/DingTalk or generic `HMAC-SHA256` receivers), and click **Send test alert**. With `format = "auto"`, SilkGate detects the platform from the URL, checks metrics and certificates every 10 seconds in the background, suppresses repeat alerts during `cooldown_secs` (15 minutes by default), and sends a `[Resolved]` message once the issue clears. See [`[alerts]` in the configuration reference](/docs/configuration#alerts).
+Yes. Open **Policy Studio → Advanced settings → Anomaly alerts (webhook & email)** to enable webhook bots (Feishu/Lark, DingTalk, WeCom, Slack, Discord, Telegram or signed JSON) and/or direct SMTP email (with 1-click presets for Gmail, QQ Mail, 163 Mail, Tencent Exmail, Alibaba Mail and Feishu Mail; use an app authorization code for providers that require one). Built-in signals track origin `5xx` errors, enforced `HTTP 403` blocks (excluding normal browser challenges), `429` + signature API rejections, failed console logins, and certificate expiry, and you can add custom 1-minute or 5-minute rules per domain or path (such as `/api/sms/*`). Click **Send test alert** or **Send test email** to verify delivery. See [`[alerts]` in the configuration reference](/docs/configuration#alerts).
 
 ## 12. Upgrading to a new version {#upgrade}
 

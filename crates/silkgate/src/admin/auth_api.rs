@@ -148,6 +148,10 @@ pub(super) fn evaluate_request_authorization(
             };
         }
         state.credentials.record_auth_failure(ctx.client_ip);
+        state.metrics.record_admin_auth_failure(
+            crate::proxy::admin_mount::unix_now_secs(),
+            &ctx.client_ip.to_string(),
+        );
         if let Some(retry_after_secs) = state.credentials.check_auth_lockout(ctx.client_ip) {
             return AdminAuthVerdict::RateLimited { retry_after_secs };
         }
@@ -195,6 +199,10 @@ pub(super) fn handle_get_session(
                 .is_some_and(|expected| verify_bearer_header(headers, expected.as_str()));
             if !is_valid_metrics_token {
                 state.credentials.record_auth_failure(ctx.client_ip);
+                state.metrics.record_admin_auth_failure(
+                    crate::proxy::admin_mount::unix_now_secs(),
+                    &ctx.client_ip.to_string(),
+                );
                 if let Some(retry_after_secs) = state.credentials.check_auth_lockout(ctx.client_ip)
                 {
                     return admin_rate_limited_response(retry_after_secs);
@@ -298,11 +306,21 @@ pub(super) async fn handle_post_login(
             );
             res
         }
-        AdminLoginOutcome::InvalidCredentials => admin_json(
-            StatusCode::UNAUTHORIZED,
-            r#"{"error":"invalid_credentials"}"#,
-        ),
+        AdminLoginOutcome::InvalidCredentials => {
+            state.metrics.record_admin_auth_failure(
+                crate::proxy::admin_mount::unix_now_secs(),
+                &ctx.client_ip.to_string(),
+            );
+            admin_json(
+                StatusCode::UNAUTHORIZED,
+                r#"{"error":"invalid_credentials"}"#,
+            )
+        }
         AdminLoginOutcome::RateLimited { retry_after_secs } => {
+            state.metrics.record_admin_auth_failure(
+                crate::proxy::admin_mount::unix_now_secs(),
+                &ctx.client_ip.to_string(),
+            );
             admin_rate_limited_response(retry_after_secs)
         }
     }

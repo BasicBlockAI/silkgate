@@ -339,7 +339,7 @@ test("release sizes and stage timings agree across both locales", () => {
   for (const { stats, assets } of Object.values(LANDING_COPY)) {
     assert.deepEqual(stats.map(({ num }) => num), ["< 15 ms", "~100 ns", "~10 MiB", "< 20 MiB"]);
     assert.match(stats[3].note, /< 50 MiB/);
-    assert.deepEqual(assets.map(({ size }) => size), ["< 16 KiB", "< 4 KiB", "< 3 KiB", "< 120 KiB"]);
+    assert.deepEqual(assets.map(({ size }) => size), ["< 16 KiB", "< 4 KiB", "< 3 KiB", "< 140 KiB"]);
   }
 });
 

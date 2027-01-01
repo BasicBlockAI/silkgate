@@ -273,24 +273,45 @@ Each console search displays up to 150 records and each export downloads up to 5
 | `exclude_static_assets` | `false`. Turn on with `scope = "all"` to skip normal `200` passes on static files (`.js`, `.css`, images, fonts). |
 | `exclude_paths` | `[]`. Optional path patterns (such as `["/healthz", "/metrics", "/internal/*"]`) omitted from normal pass logs. |
 
-### `[alerts]` · Webhook notifications {#alerts}
+### `[alerts]` · Webhook & email notifications {#alerts}
 
-`enabled = false` turns off webhook notifications. When turned on, SilkGate checks traffic counters and certificate status in the background every 10 seconds without adding work to visitor requests. You can configure it and send a test message under **Policy Studio → Advanced settings → Anomaly webhook alerts**.
+`enabled = false` turns off anomaly notifications. When turned on, SilkGate checks traffic counters, API blocks, failed console logins, and certificate status in the background every 10 seconds without adding work to visitor requests. You can configure webhook bots, SMTP email (with 1-click provider presets), custom per-domain/path rules, and live test messages under **Policy Studio → Advanced settings → Anomaly alerts (webhook & email)**.
 
-With `format = "auto"`, SilkGate recognizes Feishu/Lark, DingTalk, WeCom, Slack, Discord and Telegram URLs automatically and sends a formatted message for each platform, or falls back to a standard JSON payload for custom endpoints. Official bot domains require `https://` and a public IP; internal webhook receivers can use private addresses, while cloud metadata addresses (`169.254.169.254`, `100.100.100.200`, `fd00:ec2::254`) and HTTP redirects are always rejected.
+Webhook and SMTP email can be used independently or together. With `format = "auto"`, SilkGate recognizes Feishu/Lark, DingTalk, WeCom, Slack, Discord and Telegram URLs automatically, or falls back to a standard JSON payload for custom endpoints. Official bot domains require `https://` and a public IP, and SMTP refuses plaintext password authentication over public networks; cloud metadata addresses (`169.254.169.254`, `100.100.100.200`, `fd00:ec2::254`) are always blocked.
 
 | Key | Default and purpose |
 | --- | --- |
-| `enabled` | `false`. Set to `true` after configuring `webhook_url` (or `SILKGATE_ALERTS_ENABLED=true` in containers). |
+| `enabled` | `false`. Master switch for background alert checks (`SILKGATE_ALERTS_ENABLED=true` in containers). Requires an active `webhook_url` (with `webhook_enabled = true`) and/or `[alerts.email] enabled = true`. |
+| `webhook_enabled` | `true`. Pause or resume webhook delivery without removing `webhook_url` or `secret`. |
 | `webhook_url` | Unset (or `SILKGATE_ALERT_WEBHOOK_URL`). Destination URL. For Telegram, include `chat_id` in the query string: `https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<CHAT_ID>` (optional `&message_thread_id=<ID>`). |
 | `secret` | Unset (or `SILKGATE_ALERT_SECRET`). `1`–`256` printable ASCII characters without spaces. Computes Feishu's body signature, DingTalk's query `&timestamp=&sign=`, or `X-Silkgate-Timestamp` + `X-Silkgate-Signature: sha256=<hex>` (`HMAC-SHA256` over `<timestamp>.<body>`) for generic webhooks. Masked when viewing `silkgate.toml` in the console. |
 | `format` | `"auto"`. Override with `"generic"`, `"feishu"`, `"dingtalk"`, `"wecom"`, `"slack"`, `"discord"` or `"telegram"` when routing through a custom relay domain. |
-| `locale` | `"auto"` (uses `admin.default_locale`, or Chinese for Feishu/DingTalk/WeCom and English otherwise). Override with `"en"` or `"zh-CN"`. |
-| `cooldown_secs` | `900` (15 minutes, range `60`–`86400`). Minimum interval before repeating an active alert for the same event and domain. |
+| `locale` | `"auto"` (uses `admin.default_locale`, or Chinese for Feishu/DingTalk/WeCom and English otherwise). Override with `"en"` or `"zh-CN"` for both webhook and email messages. |
+| `cooldown_secs` | `900` (15 minutes, range `60`–`86400`). Minimum interval before repeating an active alert for the same event and domain or rule. |
 | `origin_5xx_per_min` | `10` (range `0`–`100000`). Alert when upstream `5xx` or origin connection failures reach this count per minute. Set `0` to disable. |
-| `block_spike_per_min` | `120` (range `0`–`1000000`). Alert when enforced challenges and blocked requests reach this count per minute (`observe` dry-run hits are not counted). Set `0` to disable. |
+| `blocked_403_per_min` | `60` (range `0`–`1000000`). Alert when enforced `HTTP 403` hard blocks (IP/country/crawler blocks, failed proofs, unverified API calls) reach this count per minute. Excludes normal `silent` and `checkbox` browser checks so traffic spikes on popular pages do not trigger false alarms. Set `0` to disable. |
+| `api_abuse_per_min` | `30` (range `0`–`1000000`). Alert when enforced `HTTP 429` session rate-limit hits and rejected `X-Silkgate-Sig` requests reach this count per minute. Set `0` to disable. |
+| `admin_login_failed_per_min` | `5` (range `0`–`10000`). Alert when failed Web Console password or Bearer token attempts reach this count per minute. Set `0` to disable. |
+| `block_spike_per_min` | `0` (range `0`–`1000000`). Optional legacy floor combining blocked and challenged requests (`0` = disabled by default). |
 | `cert_expiry_days` | `14` (range `0`–`60`). Warn when a standalone TLS certificate (Let's Encrypt ACME or manual PEM) has this many days or fewer remaining. Repeated ACME renewal errors still trigger an alert even when this is `0`. |
 | `notify_resolved` | `true`. Send a `[Resolved]` message once an active alert clears across 3 consecutive checks (~30 seconds). |
+
+**`[alerts.email]` · Direct SMTP email channel.** Sends multipart plain-text and HTML alert cards directly over SMTP (`SILKGATE_ALERT_SMTP_HOST`, `SILKGATE_ALERT_SMTP_USER`, `SILKGATE_ALERT_SMTP_PASSWORD`, `SILKGATE_ALERT_EMAIL_TO` also supported):
+
+| Key | Default and purpose |
+| --- | --- |
+| `enabled` | `false`. Enable outbound SMTP email alerts (automatically enabled when `SILKGATE_ALERT_EMAIL_TO` and `smtp_host` are set). |
+| `smtp_host`, `smtp_port` | `smtp_host` unset, `smtp_port = 465` (`1`–`65535`). Hostname or IP of the SMTP server (for example `smtp.gmail.com`, `smtp.qq.com`, `smtp.163.com`, `smtp.exmail.qq.com`, `smtp.qiye.aliyun.com`, `smtp.feishu.cn`). |
+| `tls` | `"implicit_tls"` (port `465` SSL/TLS). Also accepts `"starttls"` (port `587` mandatory TLS upgrade) or `"none"` (restricted to loopback and private network mail relays). |
+| `username`, `password` | Unset. Optional `AUTH PLAIN` / `AUTH LOGIN` credentials (`password` is masked in `silkgate.toml` views and wiped from memory on reload; QQ Mail, 163 Mail, Feishu Mail and Gmail require an app authorization code). |
+| `from`, `from_name` | Optional. `from` defaults automatically to `username` whenever `username` is an email address; `from_name` defaults to `"SilkGate"`. |
+| `to` | `[]`. `1`–`16` recipient email addresses (for example `["ops@example.com", "oncall@example.com"]`). |
+
+**`[[alerts.rules]]` · Custom per-domain & path rules.** Up to `32` optional entries for high-value endpoints (such as `/api/sms/*` or `/login*`) or individual domains:
+- `name` (`1`–`80` chars) and `enabled` (`true` by default).
+- `signal`: `"api_abuse"`, `"origin_5xx"`, `"blocked_403"`, `"rate_limit_429"`, `"dynamic_sig_403"`, or `"challenge_spike"`.
+- `host` (optional exact domain or `"*.example.com"` wildcard) and `path` (optional path or prefix ending with `*`, such as `"/api/sms/*"`; omit to match all).
+- `window_secs` (`60` for 1 minute or `300` for 5 minutes), `threshold` (`1`–`1000000`), optional `cooldown_secs` (`60`–`86400`), and `channels` (`"all"`, `"webhook"`, or `"email"`).
 
 ### `[[routes]]` · Optional controls
 

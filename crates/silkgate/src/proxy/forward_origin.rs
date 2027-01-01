@@ -339,12 +339,14 @@ pub(crate) async fn forward_verified_request(
     runtime.metrics.record_route_latency(&route_key, elapsed_us);
     let is_error = response.status().is_server_error();
     if is_error {
-        runtime.metrics.inc_upstream_error_at(trace.started_unix);
-        if let Some(site_key) = site_trend_key {
-            runtime
-                .metrics
-                .record_site_upstream_error_at(trace.started_unix, site_key);
-        }
+        record_origin_5xx_metrics(
+            runtime,
+            config,
+            trace.started_unix,
+            site_trend_key,
+            normalized_host.as_deref(),
+            &request_path,
+        );
     }
     if config.gearbox.enabled && !is_streaming_origin_response(&response) {
         runtime
@@ -397,6 +399,33 @@ pub(crate) async fn forward_verified_request(
             unverified_static_guess: forward.unverified_static_guess,
         },
     )
+}
+
+fn record_origin_5xx_metrics(
+    runtime: &ProxyRuntime,
+    config: &SilkGateConfig,
+    started_unix: u64,
+    site_trend_key: Option<&str>,
+    normalized_host: Option<&str>,
+    request_path: &str,
+) {
+    runtime.metrics.inc_upstream_error_at(started_unix);
+    if let Some(site_key) = site_trend_key {
+        runtime
+            .metrics
+            .record_site_upstream_error_at(started_unix, site_key);
+    }
+    runtime.metrics.record_alert_signal(
+        crate::core::alerts_signals::AlertSignalEvent {
+            now_sec: started_unix,
+            kind: crate::core::alerts_signals::AlertSignalSampleKind::Origin5xx,
+            site_key: site_trend_key,
+            host: normalized_host.unwrap_or(""),
+            path: request_path,
+            source: None,
+        },
+        &config.alerts.compiled_rules,
+    );
 }
 
 #[expect(

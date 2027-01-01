@@ -59,9 +59,11 @@ impl RunningGateway {
                     .metrics
                     .gearbox
                     .sync_config(fresh.gearbox.enabled, fresh.gearbox.sensitivity);
+                let site_keys = fresh.configured_site_trend_keys();
+                self.runtime.metrics.reconcile_site_trends(&site_keys);
                 self.runtime
                     .metrics
-                    .reconcile_site_trends(&fresh.configured_site_trend_keys());
+                    .reconcile_alert_signals(&site_keys, &fresh.alerts.compiled_rules);
                 self.runtime.admin_creds.reload_from_disk();
                 self.runtime.event_log.reopen();
             },
@@ -197,7 +199,9 @@ pub(super) async fn start_gateway_listeners(
     let metrics = Arc::new(GatewayMetrics::new());
     let telemetry_store =
         TelemetrySnapshotStore::open_and_restore(initial_config.admin_telemetry_file(), &metrics);
-    metrics.reconcile_site_trends(&initial_config.configured_site_trend_keys());
+    let initial_site_keys = initial_config.configured_site_trend_keys();
+    metrics.reconcile_site_trends(&initial_site_keys);
+    metrics.reconcile_alert_signals(&initial_site_keys, &initial_config.alerts.compiled_rules);
     let (runtime, admin_bootstrap) = match build_proxy_runtime(
         &store,
         &initial_config,

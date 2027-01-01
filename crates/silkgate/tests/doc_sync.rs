@@ -6,9 +6,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use silkgate::config::{
-    BotPolicyAction, RemoteBotFeedConfig, RouteGateLevel, RouteRule, SilkGateConfig, SiteConfig,
+    BotPolicyAction, CustomAlertRuleConfig, RemoteBotFeedConfig, RouteGateLevel, RouteRule,
+    SilkGateConfig, SiteConfig,
 };
 use silkgate::core::agent_readiness::{OriginDiscoveryInput, analyze_origin_discovery};
+use silkgate::core::alerts_signals::{AlertChannelTarget, CustomAlertSignal};
 use silkgate::core::bot_feeds::RemoteFeedTarget;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -55,6 +57,23 @@ fn collect_all_schema_keys() -> TestResult<BTreeSet<String>> {
     sample.logging.exclude_paths = vec![String::from("/healthz")];
     sample.alerts.webhook_url = Some(String::from("https://hooks.example.com/silkgate"));
     sample.alerts.secret = Some(String::from("whsec_123456789012345678901234"));
+    sample.alerts.email.smtp_host = Some(String::from("smtp.example.com"));
+    sample.alerts.email.username = Some(String::from("alerts@example.com"));
+    sample.alerts.email.password = Some(String::from("smtp_app_secret_123456"));
+    sample.alerts.email.from = Some(String::from("alerts@example.com"));
+    sample.alerts.email.from_name = Some(String::from("SilkGate"));
+    sample.alerts.email.to = vec![String::from("ops@example.com")];
+    sample.alerts.rules = vec![CustomAlertRuleConfig {
+        name: String::from("SMS API abuse"),
+        enabled: true,
+        signal: CustomAlertSignal::ApiAbuse,
+        host: Some(String::from("api.example.com")),
+        path: Some(String::from("/api/sms/*")),
+        window_secs: 300,
+        threshold: 20,
+        cooldown_secs: Some(600),
+        channels: AlertChannelTarget::All,
+    }];
     sample.sites = vec![SiteConfig {
         host: String::from("chat.example.com"),
         target: String::from("http://127.0.0.1:8000"),

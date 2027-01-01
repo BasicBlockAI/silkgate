@@ -69,6 +69,7 @@ impl ConfigStore {
         redact_section_secret(&mut document, "admin", "metrics_token");
         redact_section_secret(&mut document, "security", "bypass_token");
         redact_section_secret(&mut document, "alerts", "secret");
+        redact_nested_section_secret(&mut document, "alerts", "email", "password");
         Ok(document.to_string())
     }
 
@@ -202,6 +203,13 @@ fn prepare_candidate_from_raw_toml(
         "secret",
         current.alerts.secret.as_deref(),
     );
+    restore_nested_section_secret(
+        &mut document,
+        "alerts",
+        "email",
+        "password",
+        current.alerts.email.password.as_deref(),
+    );
 
     let rendered = Zeroizing::new(document.to_string());
     let mut candidate: SilkGateConfig = toml::from_str(&rendered)?;
@@ -270,6 +278,104 @@ fn restore_section_secret(
                 inline.insert(key, toml_edit::Value::from(existing_token));
             } else {
                 let _ = inline.remove(key);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_inline_table_secret(inline: &mut toml_edit::InlineTable, secret_key: &str) {
+    if inline
+        .get(secret_key)
+        .and_then(toml_edit::Value::as_str)
+        .is_some_and(|token| !token.trim().is_empty())
+    {
+        inline.insert(secret_key, toml_edit::Value::from(REDACTED_TOML_SECRET));
+    }
+}
+
+fn restore_inline_table_secret(
+    inline: &mut toml_edit::InlineTable,
+    key: &str,
+    existing: Option<&str>,
+) {
+    let is_redacted = inline
+        .get(key)
+        .and_then(toml_edit::Value::as_str)
+        .is_some_and(|token| token.trim() == REDACTED_TOML_SECRET);
+    if !is_redacted {
+        return;
+    }
+    if let Some(existing_token) = existing {
+        inline.insert(key, toml_edit::Value::from(existing_token));
+    } else {
+        let _ = inline.remove(key);
+    }
+}
+
+fn redact_nested_section_secret(
+    document: &mut DocumentMut,
+    parent: &str,
+    child: &str,
+    secret_key: &str,
+) {
+    match document.get_mut(parent) {
+        Some(Item::Table(parent_tbl)) => match parent_tbl.get_mut(child) {
+            Some(Item::Table(child_tbl))
+                if child_tbl
+                    .get(secret_key)
+                    .and_then(Item::as_str)
+                    .is_some_and(|token| !token.trim().is_empty()) =>
+            {
+                set_table_item(child_tbl, secret_key, value(REDACTED_TOML_SECRET));
+            }
+            Some(Item::Value(toml_edit::Value::InlineTable(child_inline))) => {
+                redact_inline_table_secret(child_inline, secret_key);
+            }
+            _ => {}
+        },
+        Some(Item::Value(toml_edit::Value::InlineTable(parent_inline))) => {
+            if let Some(toml_edit::Value::InlineTable(child_inline)) = parent_inline.get_mut(child)
+            {
+                redact_inline_table_secret(child_inline, secret_key);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn restore_nested_section_secret(
+    document: &mut DocumentMut,
+    parent: &str,
+    child: &str,
+    key: &str,
+    existing: Option<&str>,
+) {
+    match document.get_mut(parent) {
+        Some(Item::Table(parent_tbl)) => match parent_tbl.get_mut(child) {
+            Some(Item::Table(child_tbl)) => {
+                let is_redacted = child_tbl
+                    .get(key)
+                    .and_then(Item::as_str)
+                    .is_some_and(|token| token.trim() == REDACTED_TOML_SECRET);
+                if !is_redacted {
+                    return;
+                }
+                if let Some(existing_token) = existing {
+                    set_table_item(child_tbl, key, value(existing_token));
+                } else {
+                    child_tbl.remove(key);
+                }
+            }
+            Some(Item::Value(toml_edit::Value::InlineTable(child_inline))) => {
+                restore_inline_table_secret(child_inline, key, existing);
+            }
+            _ => {}
+        },
+        Some(Item::Value(toml_edit::Value::InlineTable(parent_inline))) => {
+            if let Some(toml_edit::Value::InlineTable(child_inline)) = parent_inline.get_mut(child)
+            {
+                restore_inline_table_secret(child_inline, key, existing);
             }
         }
         _ => {}
@@ -601,25 +707,52 @@ target = \"unix:///tmp/app.sock\"
 server = { bind = \"127.0.0.1:8080\", target = \"http://127.0.0.1:3000\", trusted_proxies = [\"10.0.0.0/8\"] }
 admin = { enabled = true, auth_token = \"sg_inline_admin_secret_token_2026\" }
 security = { protection_mode = \"enforce\", cookie_ttl_secs = 7200, bypass_token = \"sg_inline_bypass_secret_token_2026\" }
+alerts = { enabled = true, email = { enabled = true, smtp_host = \"smtp.qq.com\", username = \"alerts@example.com\", password = \"sg_inline_smtp_password_2027\", to = [\"ops@example.com\"] } }
 ";
         fs::write(&cfg_path, inline_doc)?;
         let store = ConfigStore::from_file(cfg_path)?;
 
-        // L1: Export redacts inline `admin.auth_token` and `security.bypass_token`:
+        // L1: Export redacts inline `admin.auth_token`, `security.bypass_token`, and nested `alerts.email.password`:
         let exported = store.export_redacted_toml()?;
         assert!(!exported.contains("sg_inline_admin_secret_token_2026"));
         assert!(!exported.contains("sg_inline_bypass_secret_token_2026"));
+        assert!(!exported.contains("sg_inline_smtp_password_2027"));
         assert!(exported.contains(REDACTED_TOML_SECRET));
 
-        // M2: Visual `apply_admin_patch` preserves sibling settings inside inline tables:
+        // Round-trip raw TOML apply restores nested inline `alerts.email.password`:
+        let round_tripped = store.apply_raw_toml(&exported)?;
+        assert_eq!(
+            round_tripped.alerts.email.password.as_deref(),
+            Some("sg_inline_smtp_password_2027")
+        );
+
+        // M2: Visual `apply_admin_patch` preserves sibling settings inside inline tables (including inline `[alerts.email]`):
+        let mut email_patch = crate::config::EmailAlertPolicyPatch::default();
+        email_patch.from_name = Some(String::from("SilkGate Ops"));
+        let mut alerts_patch = crate::config::AlertsPolicyPatch::default();
+        alerts_patch.email = Some(email_patch);
         store.apply_admin_patch(&AdminConfigPatch {
             protection_mode: Some(ProtectionMode::Observe),
+            alerts: Some(alerts_patch),
             ..AdminConfigPatch::default()
         })?;
         let reloaded = store.load();
         assert_eq!(reloaded.security.protection_mode, ProtectionMode::Observe);
         assert_eq!(reloaded.security.cookie_ttl_secs, 7200);
         assert_eq!(reloaded.server.trusted_proxies, vec!["10.0.0.0/8".parse()?]);
+        assert!(reloaded.alerts.email.enabled);
+        assert_eq!(
+            reloaded.alerts.email.smtp_host.as_deref(),
+            Some("smtp.qq.com")
+        );
+        assert_eq!(
+            reloaded.alerts.email.password.as_deref(),
+            Some("sg_inline_smtp_password_2027")
+        );
+        assert_eq!(
+            reloaded.alerts.email.from_name.as_deref(),
+            Some("SilkGate Ops")
+        );
         assert_eq!(
             reloaded.admin.auth_token.as_deref(),
             Some("sg_inline_admin_secret_token_2026")

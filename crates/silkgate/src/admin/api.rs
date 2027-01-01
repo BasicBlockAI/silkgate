@@ -25,7 +25,7 @@ use crate::config::{
 };
 use crate::core::metrics::GatewayMetrics;
 use crate::proxy::acme_manager::AcmeManager;
-use crate::proxy::alerts::{AlertDispatcher, AlertTestError, AlertTestRequest};
+use crate::proxy::alerts::AlertDispatcher;
 use crate::proxy::bot_feeds::BotFeedManager;
 use crate::proxy::event_log::{EventLogSink, new_shared_event_log_sink};
 use crate::proxy::geoip::GeoIpResolver;
@@ -36,7 +36,7 @@ use crate::proxy::sni_tls::ListenerTlsReloadHandle;
 pub(super) const MAX_ADMIN_PATCH_BYTES: usize = 64 * 1024;
 
 /// Maximum JSON request body accepted by compact 1-click rule endpoints (`4 KB`).
-const MAX_QUICK_RULE_BYTES: usize = 4 * 1024;
+pub(super) const MAX_QUICK_RULE_BYTES: usize = 4 * 1024;
 
 /// Control-plane HTTP response body type.
 pub type AdminBody = BoxBody<Bytes, hyper::Error>;
@@ -402,7 +402,12 @@ async fn dispatch_authorized_admin_route(
         (&Method::POST, "/api/alerts/test") => {
             let config_snapshot = Arc::clone(&config);
             drop(config);
-            handle_post_test_alert(state, &config_snapshot, request).await
+            super::alerts_api::handle_post_test_alert(state, &config_snapshot, request).await
+        }
+        (&Method::POST, "/api/alerts/email/test") => {
+            let config_snapshot = Arc::clone(&config);
+            drop(config);
+            super::alerts_api::handle_post_test_email(state, &config_snapshot, request).await
         }
         (&Method::POST, "/api/bots/discover-origin") => {
             let config_snapshot = Arc::clone(&config);
@@ -442,7 +447,7 @@ fn config_mutation_response(
     }
 }
 
-async fn read_bounded_json<T: DeserializeOwned>(
+pub(super) async fn read_bounded_json<T: DeserializeOwned>(
     request: Request<Incoming>,
     max_bytes: usize,
     malformed_error_code: &'static str,
@@ -487,9 +492,11 @@ fn handle_post_reload_config(state: &AdminState) -> Response<AdminBody> {
                 .metrics
                 .gearbox
                 .sync_config(fresh.gearbox.enabled, fresh.gearbox.sensitivity);
+            let site_keys = fresh.configured_site_trend_keys();
+            state.metrics.reconcile_site_trends(&site_keys);
             state
                 .metrics
-                .reconcile_site_trends(&fresh.configured_site_trend_keys());
+                .reconcile_alert_signals(&site_keys, &fresh.alerts.compiled_rules);
             state.event_log.reopen();
         },
     ) {
@@ -522,9 +529,11 @@ async fn handle_put_config(state: &AdminState, request: Request<Incoming>) -> Re
                 .metrics
                 .gearbox
                 .sync_config(updated.gearbox.enabled, updated.gearbox.sensitivity);
+            let site_keys = updated.configured_site_trend_keys();
+            state.metrics.reconcile_site_trends(&site_keys);
             state
                 .metrics
-                .reconcile_site_trends(&updated.configured_site_trend_keys());
+                .reconcile_alert_signals(&site_keys, &updated.alerts.compiled_rules);
             if has_feeds_patch {
                 state.bot_feeds.reconcile_configured_specs_with_cdn(
                     &updated.bots,
@@ -635,32 +644,6 @@ async fn handle_post_geoip_update(
             config_view_response(&fresh, state)
         }
         Err(err) => admin_error_json(StatusCode::BAD_GATEWAY, &err),
-    }
-}
-
-async fn handle_post_test_alert(
-    state: &AdminState,
-    config: &SilkGateConfig,
-    request: Request<Incoming>,
-) -> Response<AdminBody> {
-    let payload: AlertTestRequest =
-        match read_bounded_json(request, MAX_QUICK_RULE_BYTES, "malformed_alert_test_json").await {
-            Ok(parsed) => parsed,
-            Err(error_response) => return error_response,
-        };
-    match state.alerts.send_test_alert(config, payload).await {
-        Ok(report) => {
-            let body = serde_json::to_string(&report).unwrap_or_else(|_| String::from("{}"));
-            admin_json(StatusCode::OK, &body)
-        }
-        Err(AlertTestError::InProgress) => {
-            admin_error_json(StatusCode::CONFLICT, "alert_test_in_progress")
-        }
-        Err(AlertTestError::RateLimited) => {
-            admin_error_json(StatusCode::TOO_MANY_REQUESTS, "alert_test_rate_limited")
-        }
-        Err(AlertTestError::InvalidInput(msg)) => admin_error_json(StatusCode::BAD_REQUEST, &msg),
-        Err(AlertTestError::DeliveryFailed(msg)) => admin_error_json(StatusCode::BAD_GATEWAY, &msg),
     }
 }
 

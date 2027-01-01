@@ -1,35 +1,48 @@
-//! Pure deterministic anomaly evaluator, sliding 1-minute bucket estimator, anti-flapping
-//! cooldown state machine, and recovery (`resolved`) tracker (`0` network or OS imports).
+//! Pure deterministic anomaly evaluator, per-channel cooldown & partial-failure retry tracker,
+//! per-rule cooldown retention, and recovery (`resolved`) state machine (`0` network or OS imports).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::alerts_checks::{
+    EvaluatedCheck, collect_cert_checks, collect_custom_rule_checks,
+    collect_traffic_and_security_checks,
+};
 use super::alerts_format::{
     AlertEventKind, AlertLifecycle, AlertLocale, AlertMetricsPayload, AlertNotification,
 };
-use super::metrics_trends::{MINUTE_BUCKET_SECS, TrendBucketPoint, TrendsSnapshot};
+use super::alerts_signals::{AlertSignalsSnapshot, ChannelMask, CompiledCustomAlertRule};
+use super::metrics_trends::TrendsSnapshot;
 
-/// Hard upper bound on concurrently tracked `(event, site)` incident slots (`O(1)` memory).
-pub const MAX_TRACKED_ALERT_INCIDENTS: usize = 64;
+/// Hard upper bound on concurrently tracked `(event, scope)` incident slots (`O(1)` memory).
+pub const MAX_TRACKED_ALERT_INCIDENTS: usize = 96;
 
 /// Consecutive healthy monitor ticks required before emitting a `[Resolved]` notification (`~30s`).
 const RECOVERY_CONSECUTIVE_CLEAN_TICKS: u8 = 3;
 
-/// Minimum backoff in seconds before retrying a failed outbound webhook delivery.
+/// Minimum backoff in seconds before retrying a failed outbound webhook or SMTP delivery.
 const DELIVERY_FAILURE_BACKOFF_SECS: u64 = 30;
 
 /// Minimum consecutive ACME issuance/renewal failures before paging the operator.
-const MIN_ACME_FAILURES_TO_ALERT: u32 = 2;
+pub(super) const MIN_ACME_FAILURES_TO_ALERT: u32 = 2;
 
 /// Pure threshold and notification policy evaluated on every cold-path monitor tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AlertThresholds {
     /// Target language for human-readable notification titles and summaries.
     pub locale: AlertLocale,
-    /// Minimum seconds between duplicate `firing` notifications for the same `(event, site)`.
+    /// Active gateway notification channels (`WEBHOOK`, `EMAIL`, or `ALL`).
+    pub active_channels: ChannelMask,
+    /// Minimum seconds between duplicate `firing` notifications for built-in events.
     pub cooldown_secs: u32,
     /// Trailing 1-minute upstream `5xx` / connect error threshold (`0` disables).
     pub origin_5xx_per_min: u32,
-    /// Trailing 1-minute blocked + challenged traffic floor (`0` disables).
+    /// Trailing 1-minute enforced `HTTP 403` hard-block threshold (`0` disables).
+    pub blocked_403_per_min: u32,
+    /// Trailing 1-minute `HTTP 429` + `X-Silkgate-Sig` API Shield rejection threshold (`0` disables).
+    pub api_abuse_per_min: u32,
+    /// Trailing 1-minute failed Web Console login / Bearer threshold (`0` disables).
+    pub admin_login_failed_per_min: u32,
+    /// Legacy combined blocked + challenged traffic floor (`0` disables).
     pub block_spike_per_min: u32,
     /// Certificate remaining-validity warning horizon in days (`0` disables).
     pub cert_expiry_days: u32,
@@ -41,9 +54,13 @@ impl Default for AlertThresholds {
     fn default() -> Self {
         Self {
             locale: AlertLocale::En,
+            active_channels: ChannelMask::WEBHOOK,
             cooldown_secs: 900,
             origin_5xx_per_min: 10,
-            block_spike_per_min: 120,
+            blocked_403_per_min: 60,
+            api_abuse_per_min: 30,
+            admin_login_failed_per_min: 5,
+            block_spike_per_min: 0,
             cert_expiry_days: 14,
             notify_resolved: true,
         }
@@ -63,20 +80,24 @@ pub struct CertHealthObservation {
     pub last_error: Option<String>,
 }
 
-/// Composite key identifying an independent incident stream `(event_kind, scope_domain)`.
+/// Composite key identifying an independent incident stream `(event_kind, scope_domain_or_rule)`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IncidentKey {
     /// Anomaly category.
     pub kind: AlertEventKind,
-    /// Normalized virtual-host / certificate domain, or `""` for gateway-wide global scope.
+    /// Normalized virtual-host / certificate domain, `"rule:<hash>"`, or `""` for gateway global.
     pub scope: String,
 }
 
-/// Outbound notification queued by [`AlertEvaluator::evaluate`] awaiting HTTP delivery confirmation.
+/// Outbound notification queued by [`AlertEvaluator::evaluate`] awaiting channel delivery confirmation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingAlertAction {
-    /// Incident slot key to pass back into [`AlertEvaluator::mark_delivered`] or [`AlertEvaluator::mark_delivery_failed`].
+    /// Incident slot key passed back to [`AlertEvaluator::mark_channel_delivered`] or [`AlertEvaluator::mark_channel_delivery_failed`].
     pub key: IncidentKey,
+    /// Specific channel(s) due to receive this notification on the current tick.
+    pub channels: ChannelMask,
+    /// Target channel mask configured for this incident stream.
+    pub target_channels: ChannelMask,
     /// Formatted notification payload.
     pub notification: AlertNotification,
 }
@@ -86,14 +107,40 @@ pub struct PendingAlertAction {
 pub struct AlertEvaluationInput<'a> {
     /// Current Unix timestamp in seconds.
     pub now_unix: u64,
-    /// Active `[alerts]` thresholds and locale.
+    /// Active `[alerts]` built-in thresholds, channels, and locale.
     pub thresholds: AlertThresholds,
     /// Current `24h` (`1m`) global and per-site traffic trend rings.
     pub trends: &'a TrendsSnapshot,
+    /// Optional fine-grained `10s × 30` signal snapshot for `403`, `429`/`sig`, admin auth, and custom rules.
+    pub signals: Option<&'a AlertSignalsSnapshot>,
+    /// Compiled custom `[[alerts.rules]]` entries.
+    pub custom_rules: &'a [CompiledCustomAlertRule],
     /// Whether multi-domain `[[sites]]` virtual hosts are configured.
     pub has_configured_sites: bool,
     /// Current ACME and manual TLS certificate health snapshots.
     pub certs: &'a [CertHealthObservation],
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ChannelDeliveryState {
+    last_firing_unix: u64,
+    retry_after_unix: u64,
+}
+
+impl ChannelDeliveryState {
+    const fn is_firing_due(self, now_unix: u64, cooldown_secs: u64) -> bool {
+        let cooldown_ready = self.last_firing_unix == 0
+            || now_unix >= self.last_firing_unix.saturating_add(cooldown_secs);
+        cooldown_ready && now_unix >= self.retry_after_unix
+    }
+
+    const fn is_resolved_ready(self, now_unix: u64) -> bool {
+        now_unix >= self.retry_after_unix
+    }
+
+    const fn is_in_cooldown(self, now_unix: u64, cooldown_secs: u64) -> bool {
+        self.last_firing_unix > 0 && now_unix < self.last_firing_unix.saturating_add(cooldown_secs)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -101,43 +148,64 @@ struct IncidentState {
     active: bool,
     started_unix: u64,
     last_seen_active_unix: u64,
-    last_firing_notified_unix: u64,
-    next_retry_after_failure_unix: u64,
-    pending_resolved_notice: bool,
+    cooldown_secs: u64,
+    webhook: ChannelDeliveryState,
+    email: ChannelDeliveryState,
+    pending_resolved_channels: ChannelMask,
     clean_ticks: u8,
     peak_per_min: u64,
+    rule_name: Option<String>,
+    path_filter: Option<String>,
+    window_secs: u32,
 }
 
-/// Bounded deterministic anomaly state machine managing firing, cooldown suppression, and recovery.
-#[derive(Debug, Default)]
-pub struct AlertEvaluator {
-    incidents: BTreeMap<IncidentKey, IncidentState>,
-}
+impl IncidentState {
+    const fn due_firing_channels(&self, targets: ChannelMask, now_unix: u64) -> ChannelMask {
+        let cd = if self.cooldown_secs >= 60 {
+            self.cooldown_secs
+        } else {
+            60
+        };
+        let mut due = ChannelMask::NONE;
+        if targets.contains(ChannelMask::WEBHOOK) && self.webhook.is_firing_due(now_unix, cd) {
+            due = due.union(ChannelMask::WEBHOOK);
+        }
+        if targets.contains(ChannelMask::EMAIL) && self.email.is_firing_due(now_unix, cd) {
+            due = due.union(ChannelMask::EMAIL);
+        }
+        due
+    }
 
-#[derive(Debug, Default, Clone)]
-struct SlidingMinuteSample {
-    passed: u64,
-    challenged: u64,
-    blocked: u64,
-    upstream_errors: u64,
-    top_target: Option<String>,
-    top_source: Option<String>,
-}
+    const fn due_resolved_channels(
+        &self,
+        active_channels: ChannelMask,
+        now_unix: u64,
+    ) -> ChannelMask {
+        let candidates = self.pending_resolved_channels.intersection(active_channels);
+        let mut due = ChannelMask::NONE;
+        if candidates.contains(ChannelMask::WEBHOOK) && self.webhook.is_resolved_ready(now_unix) {
+            due = due.union(ChannelMask::WEBHOOK);
+        }
+        if candidates.contains(ChannelMask::EMAIL) && self.email.is_resolved_ready(now_unix) {
+            due = due.union(ChannelMask::EMAIL);
+        }
+        due
+    }
 
-impl SlidingMinuteSample {
-    const fn mitigated_total(&self) -> u64 {
-        self.blocked.saturating_add(self.challenged)
+    const fn has_active_cooldown(&self, now_unix: u64, fallback_cd: u64) -> bool {
+        let cd = if self.cooldown_secs > fallback_cd {
+            self.cooldown_secs
+        } else {
+            fallback_cd
+        };
+        self.webhook.is_in_cooldown(now_unix, cd) || self.email.is_in_cooldown(now_unix, cd)
     }
 }
 
-#[derive(Debug)]
-struct EvaluatedCheck {
-    key: IncidentKey,
-    site: Option<String>,
-    breached: bool,
-    cleared: bool,
-    observed_primary: u64,
-    metrics: AlertMetricsPayload,
+/// Bounded deterministic anomaly state machine managing firing, per-channel retry, cooldown, and recovery.
+#[derive(Debug, Default)]
+pub struct AlertEvaluator {
+    incidents: BTreeMap<IncidentKey, IncidentState>,
 }
 
 impl AlertEvaluator {
@@ -158,15 +226,20 @@ impl AlertEvaluator {
         self.incidents.clear();
     }
 
-    /// Evaluates current telemetry and certificate health, returning notifications ready to send.
+    /// Evaluates current telemetry, security signals, custom rules, and certificate health.
     #[must_use]
     pub fn evaluate(&mut self, input: AlertEvaluationInput<'_>) -> Vec<PendingAlertAction> {
         let now_unix = input.now_unix.max(1);
-        let cooldown = u64::from(input.thresholds.cooldown_secs.max(60));
-        self.prune_expired_inactive(now_unix, cooldown);
+        let base_cooldown = u64::from(input.thresholds.cooldown_secs.max(60));
+        self.prune_expired_inactive(now_unix, base_cooldown);
+
+        if input.thresholds.active_channels.is_empty() {
+            return Vec::new();
+        }
 
         let mut checks = Vec::new();
-        collect_traffic_checks(&input, now_unix, &mut checks);
+        collect_traffic_and_security_checks(&input, now_unix, &mut checks);
+        collect_custom_rule_checks(&input, &mut checks);
         collect_cert_checks(&input, now_unix, &mut checks);
 
         let mut observed_keys = BTreeSet::new();
@@ -174,14 +247,11 @@ impl AlertEvaluator {
 
         for check in checks {
             observed_keys.insert(check.key.clone());
-            if let Some(action) = self.advance_incident(check, now_unix, cooldown, input.thresholds)
-            {
+            if let Some(action) = self.advance_incident(check, now_unix, input.thresholds) {
                 actions.push(action);
             }
         }
 
-        // Advance any existing active incidents whose scope had zero traffic/cert rows in this tick
-        // (for example, an `origin_5xx` incident whose site went completely quiet or had 0 errors).
         let stale_keys: Vec<IncidentKey> = self
             .incidents
             .keys()
@@ -192,9 +262,12 @@ impl AlertEvaluator {
         for key in stale_keys {
             let enabled = match key.kind {
                 AlertEventKind::Origin5xx => input.thresholds.origin_5xx_per_min > 0,
+                AlertEventKind::Blocked403 => input.thresholds.blocked_403_per_min > 0,
+                AlertEventKind::ApiAbuse => input.thresholds.api_abuse_per_min > 0,
                 AlertEventKind::BlockSpike => input.thresholds.block_spike_per_min > 0,
+                AlertEventKind::AdminAuthFailed => input.thresholds.admin_login_failed_per_min > 0,
                 AlertEventKind::TlsCert => true,
-                AlertEventKind::Test => false,
+                AlertEventKind::CustomRule | AlertEventKind::Test => false,
             };
             if !enabled {
                 self.incidents.remove(&key);
@@ -207,11 +280,11 @@ impl AlertEvaluator {
                 breached: false,
                 cleared: true,
                 observed_primary: 0,
+                cooldown_secs: base_cooldown,
+                target_channels: input.thresholds.active_channels,
                 metrics: AlertMetricsPayload::default(),
             };
-            if let Some(action) =
-                self.advance_incident(quiet_check, now_unix, cooldown, input.thresholds)
-            {
+            if let Some(action) = self.advance_incident(quiet_check, now_unix, input.thresholds) {
                 actions.push(action);
             }
         }
@@ -219,28 +292,78 @@ impl AlertEvaluator {
         actions
     }
 
-    /// Confirms that a queued notification was delivered to the webhook endpoint (`HTTP 2xx` + valid JSON).
+    /// Confirms delivery across all configured channels for `key` (convenience wrapper).
     pub fn mark_delivered(&mut self, key: &IncidentKey, lifecycle: AlertLifecycle, now_unix: u64) {
+        self.mark_channel_delivered(
+            key,
+            lifecycle,
+            ChannelMask::ALL,
+            ChannelMask::WEBHOOK,
+            now_unix,
+        );
+    }
+
+    /// Confirms delivery for a specific `delivered_channel` (`WEBHOOK` or `EMAIL`) without
+    /// suppressing retries or skewing cooldowns on a sibling channel.
+    pub fn mark_channel_delivered(
+        &mut self,
+        key: &IncidentKey,
+        lifecycle: AlertLifecycle,
+        delivered_channel: ChannelMask,
+        target_channels: ChannelMask,
+        now_unix: u64,
+    ) {
         let Some(state) = self.incidents.get_mut(key) else {
             return;
         };
-        state.next_retry_after_failure_unix = 0;
         match lifecycle {
             AlertLifecycle::Firing => {
-                state.last_firing_notified_unix = now_unix;
-                state.pending_resolved_notice = true;
+                let effective = delivered_channel.intersection(target_channels);
+                if effective.contains(ChannelMask::WEBHOOK) {
+                    state.webhook.last_firing_unix = now_unix;
+                    state.webhook.retry_after_unix = 0;
+                }
+                if effective.contains(ChannelMask::EMAIL) {
+                    state.email.last_firing_unix = now_unix;
+                    state.email.retry_after_unix = 0;
+                }
+                state.pending_resolved_channels = state.pending_resolved_channels.union(effective);
             }
             AlertLifecycle::Resolved => {
-                state.pending_resolved_notice = false;
+                if delivered_channel.contains(ChannelMask::WEBHOOK) {
+                    state.webhook.retry_after_unix = 0;
+                }
+                if delivered_channel.contains(ChannelMask::EMAIL) {
+                    state.email.retry_after_unix = 0;
+                }
+                state.pending_resolved_channels =
+                    state.pending_resolved_channels.without(delivered_channel);
             }
         }
     }
 
-    /// Records a failed webhook delivery so the evaluator backs off for `30s` instead of hammering every tick.
+    /// Records a failed outbound delivery across all channels on `key` (`30s` backoff).
     pub fn mark_delivery_failed(&mut self, key: &IncidentKey, now_unix: u64) {
-        if let Some(state) = self.incidents.get_mut(key) {
-            state.next_retry_after_failure_unix =
-                now_unix.saturating_add(DELIVERY_FAILURE_BACKOFF_SECS);
+        self.mark_channel_delivery_failed(key, ChannelMask::ALL, now_unix);
+    }
+
+    /// Records a failed outbound delivery on a specific `failed_channel` (`30s` backoff) without
+    /// delaying other channels.
+    pub fn mark_channel_delivery_failed(
+        &mut self,
+        key: &IncidentKey,
+        failed_channel: ChannelMask,
+        now_unix: u64,
+    ) {
+        let Some(state) = self.incidents.get_mut(key) else {
+            return;
+        };
+        let retry_at = now_unix.saturating_add(DELIVERY_FAILURE_BACKOFF_SECS);
+        if failed_channel.contains(ChannelMask::WEBHOOK) {
+            state.webhook.retry_after_unix = retry_at;
+        }
+        if failed_channel.contains(ChannelMask::EMAIL) {
+            state.email.retry_after_unix = retry_at;
         }
     }
 
@@ -248,14 +371,13 @@ impl AlertEvaluator {
         &mut self,
         mut check: EvaluatedCheck,
         now_unix: u64,
-        cooldown_secs: u64,
         thresholds: AlertThresholds,
     ) -> Option<PendingAlertAction> {
         if check.breached {
             if !self.incidents.contains_key(&check.key)
                 && self.incidents.len() >= MAX_TRACKED_ALERT_INCIDENTS
             {
-                self.evict_one_inactive();
+                self.evict_one_inactive(now_unix, u64::from(thresholds.cooldown_secs.max(60)));
                 if self.incidents.len() >= MAX_TRACKED_ALERT_INCIDENTS {
                     return None;
                 }
@@ -267,16 +389,20 @@ impl AlertEvaluator {
                     active: true,
                     started_unix: now_unix,
                     last_seen_active_unix: now_unix,
-                    last_firing_notified_unix: 0,
-                    next_retry_after_failure_unix: 0,
-                    pending_resolved_notice: false,
+                    cooldown_secs: check.cooldown_secs.max(60),
+                    webhook: ChannelDeliveryState::default(),
+                    email: ChannelDeliveryState::default(),
+                    pending_resolved_channels: ChannelMask::NONE,
                     clean_ticks: 0,
                     peak_per_min: check.observed_primary,
+                    rule_name: check.metrics.rule_name.clone(),
+                    path_filter: check.metrics.path_filter.clone(),
+                    window_secs: check.metrics.window_secs,
                 });
 
             if !state.active {
                 state.active = true;
-                if !state.pending_resolved_notice {
+                if state.pending_resolved_channels.is_empty() {
                     state.started_unix = now_unix;
                     state.peak_per_min = check.observed_primary;
                 } else if check.observed_primary > state.peak_per_min {
@@ -286,22 +412,22 @@ impl AlertEvaluator {
                 state.peak_per_min = check.observed_primary;
             }
             state.last_seen_active_unix = now_unix;
+            state.cooldown_secs = check.cooldown_secs.max(60);
             state.clean_ticks = 0;
+            state.rule_name.clone_from(&check.metrics.rule_name);
+            state.path_filter.clone_from(&check.metrics.path_filter);
+            state.window_secs = check.metrics.window_secs;
 
             check.metrics.peak_per_min = state.peak_per_min;
             check.metrics.duration_secs = now_unix.saturating_sub(state.started_unix);
 
-            let cooldown_ready = state.last_firing_notified_unix == 0
-                || now_unix
-                    >= state
-                        .last_firing_notified_unix
-                        .saturating_add(cooldown_secs);
-            let retry_ready = now_unix >= state.next_retry_after_failure_unix;
-
-            if cooldown_ready && retry_ready {
+            let due_channels = state.due_firing_channels(check.target_channels, now_unix);
+            if !due_channels.is_empty() {
                 let kind = check.key.kind;
                 return Some(PendingAlertAction {
                     key: check.key,
+                    channels: due_channels,
+                    target_channels: check.target_channels,
                     notification: AlertNotification {
                         event: kind,
                         lifecycle: AlertLifecycle::Firing,
@@ -317,32 +443,7 @@ impl AlertEvaluator {
 
         let state = self.incidents.get_mut(&check.key)?;
         if !state.active {
-            if !state.pending_resolved_notice {
-                return None;
-            }
-            if !thresholds.notify_resolved {
-                state.pending_resolved_notice = false;
-                return None;
-            }
-            if now_unix < state.next_retry_after_failure_unix {
-                return None;
-            }
-            check.metrics.peak_per_min = state.peak_per_min;
-            check.metrics.duration_secs = state
-                .last_seen_active_unix
-                .saturating_sub(state.started_unix);
-            let kind = check.key.kind;
-            return Some(PendingAlertAction {
-                key: check.key,
-                notification: AlertNotification {
-                    event: kind,
-                    lifecycle: AlertLifecycle::Resolved,
-                    locale: thresholds.locale,
-                    timestamp_unix: now_unix,
-                    site: check.site,
-                    metrics: check.metrics,
-                },
-            });
+            return build_pending_resolved_action(state, check, now_unix, thresholds, false);
         }
         if !check.cleared {
             state.clean_ticks = 0;
@@ -355,241 +456,93 @@ impl AlertEvaluator {
         }
 
         state.active = false;
-        if !thresholds.notify_resolved || !state.pending_resolved_notice {
-            state.pending_resolved_notice = false;
-            return None;
-        }
-
-        if now_unix < state.next_retry_after_failure_unix {
-            return None;
-        }
-
-        check.metrics.peak_per_min = state.peak_per_min;
-        check.metrics.duration_secs = now_unix.saturating_sub(state.started_unix);
-        let kind = check.key.kind;
-        Some(PendingAlertAction {
-            key: check.key,
-            notification: AlertNotification {
-                event: kind,
-                lifecycle: AlertLifecycle::Resolved,
-                locale: thresholds.locale,
-                timestamp_unix: now_unix,
-                site: check.site,
-                metrics: check.metrics,
-            },
-        })
+        build_pending_resolved_action(state, check, now_unix, thresholds, true)
     }
 
-    fn prune_expired_inactive(&mut self, now_unix: u64, cooldown_secs: u64) {
-        let retention = cooldown_secs.saturating_mul(2).max(1_800);
+    fn prune_expired_inactive(&mut self, now_unix: u64, base_cooldown_secs: u64) {
         self.incidents.retain(|_, state| {
-            let within_retention = now_unix < state.last_seen_active_unix.saturating_add(retention);
+            let effective_cd = state.cooldown_secs.max(base_cooldown_secs);
+            let retention = effective_cd.saturating_mul(2).max(1_800);
+            let within_retention = now_unix < state.last_seen_active_unix.saturating_add(retention)
+                || state.has_active_cooldown(now_unix, base_cooldown_secs);
             if !state.active && !within_retention {
-                state.pending_resolved_notice = false;
+                state.pending_resolved_channels = ChannelMask::NONE;
             }
-            state.active || state.pending_resolved_notice || within_retention
+            state.active || !state.pending_resolved_channels.is_empty() || within_retention
         });
     }
 
-    fn evict_one_inactive(&mut self) {
-        let candidate = self
+    fn evict_one_inactive(&mut self, now_unix: u64, base_cooldown_secs: u64) {
+        let expired_candidate = self
             .incidents
             .iter()
-            .filter(|(_, state)| !state.active && !state.pending_resolved_notice)
+            .filter(|(_, state)| {
+                !state.active
+                    && state.pending_resolved_channels.is_empty()
+                    && !state.has_active_cooldown(now_unix, base_cooldown_secs)
+            })
             .min_by_key(|(_, state)| state.last_seen_active_unix)
             .map(|(k, _)| k.clone());
+        let candidate = expired_candidate.or_else(|| {
+            self.incidents
+                .iter()
+                .filter(|(_, state)| !state.active && state.pending_resolved_channels.is_empty())
+                .min_by_key(|(_, state)| state.last_seen_active_unix)
+                .map(|(k, _)| k.clone())
+        });
         if let Some(key) = candidate {
             self.incidents.remove(&key);
         }
     }
 }
 
-fn collect_traffic_checks(
-    input: &AlertEvaluationInput<'_>,
+fn build_pending_resolved_action(
+    state: &mut IncidentState,
+    mut check: EvaluatedCheck,
     now_unix: u64,
-    out: &mut Vec<EvaluatedCheck>,
-) {
-    let global_sample = estimate_sliding_minute(&input.trends.minutes_24h, now_unix);
-
-    if input.has_configured_sites && !input.trends.sites.is_empty() {
-        let mut sites_passed = 0_u64;
-        let mut sites_challenged = 0_u64;
-        let mut sites_blocked = 0_u64;
-        let mut sites_errors = 0_u64;
-
-        for (site_host, series) in &input.trends.sites {
-            let sample = estimate_sliding_minute(&series.minutes_24h, now_unix);
-            sites_passed = sites_passed.saturating_add(sample.passed);
-            sites_challenged = sites_challenged.saturating_add(sample.challenged);
-            sites_blocked = sites_blocked.saturating_add(sample.blocked);
-            sites_errors = sites_errors.saturating_add(sample.upstream_errors);
-
-            push_scope_traffic_checks(
-                input.thresholds,
-                site_host,
-                Some(site_host.clone()),
-                &sample,
-                out,
-            );
-        }
-
-        let unattributed = SlidingMinuteSample {
-            passed: global_sample.passed.saturating_sub(sites_passed),
-            challenged: global_sample.challenged.saturating_sub(sites_challenged),
-            blocked: global_sample.blocked.saturating_sub(sites_blocked),
-            upstream_errors: global_sample.upstream_errors.saturating_sub(sites_errors),
-            top_target: global_sample.top_target,
-            top_source: global_sample.top_source,
-        };
-        push_scope_traffic_checks(input.thresholds, "", None, &unattributed, out);
-    } else {
-        push_scope_traffic_checks(input.thresholds, "", None, &global_sample, out);
-    }
-}
-
-fn push_scope_traffic_checks(
     thresholds: AlertThresholds,
-    scope_key: &str,
-    site_label: Option<String>,
-    sample: &SlidingMinuteSample,
-    out: &mut Vec<EvaluatedCheck>,
-) {
-    if thresholds.origin_5xx_per_min > 0 {
-        let limit = u64::from(thresholds.origin_5xx_per_min);
-        out.push(EvaluatedCheck {
-            key: IncidentKey {
-                kind: AlertEventKind::Origin5xx,
-                scope: scope_key.to_owned(),
-            },
-            site: site_label.clone(),
-            breached: sample.upstream_errors >= limit,
-            cleared: sample.upstream_errors == 0,
-            observed_primary: sample.upstream_errors,
-            metrics: AlertMetricsPayload {
-                origin_5xx_per_min: sample.upstream_errors,
-                passed_per_min: sample.passed,
-                blocked_per_min: sample.blocked,
-                challenged_per_min: sample.challenged,
-                threshold: limit,
-                ..AlertMetricsPayload::default()
-            },
-        });
+    just_transitioned: bool,
+) -> Option<PendingAlertAction> {
+    let available = state
+        .pending_resolved_channels
+        .intersection(thresholds.active_channels);
+    if !thresholds.notify_resolved || available.is_empty() {
+        state.pending_resolved_channels = ChannelMask::NONE;
+        return None;
     }
-
-    if thresholds.block_spike_per_min > 0 {
-        let limit = u64::from(thresholds.block_spike_per_min);
-        let mitigated = sample.mitigated_total();
-        let clear_ceiling = (limit / 2).max(1);
-        out.push(EvaluatedCheck {
-            key: IncidentKey {
-                kind: AlertEventKind::BlockSpike,
-                scope: scope_key.to_owned(),
-            },
-            site: site_label,
-            breached: mitigated >= limit,
-            cleared: mitigated < clear_ceiling,
-            observed_primary: mitigated,
-            metrics: AlertMetricsPayload {
-                origin_5xx_per_min: sample.upstream_errors,
-                passed_per_min: sample.passed,
-                blocked_per_min: sample.blocked,
-                challenged_per_min: sample.challenged,
-                threshold: limit,
-                top_target: sample.top_target.clone(),
-                top_source: sample.top_source.clone(),
-                ..AlertMetricsPayload::default()
-            },
-        });
+    let due_resolved = state.due_resolved_channels(thresholds.active_channels, now_unix);
+    if due_resolved.is_empty() {
+        return None;
     }
-}
-
-fn collect_cert_checks(
-    input: &AlertEvaluationInput<'_>,
-    now_unix: u64,
-    out: &mut Vec<EvaluatedCheck>,
-) {
-    let warn_days = u64::from(input.thresholds.cert_expiry_days);
-    for cert in input.certs {
-        let days_left = cert
-            .expires_at_unix
-            .map(|exp| exp.saturating_sub(now_unix) / 86_400);
-        let acme_broken = cert.consecutive_failures >= MIN_ACME_FAILURES_TO_ALERT;
-        let expiring_soon = warn_days > 0 && days_left.is_some_and(|d| d < warn_days);
-        let breached = acme_broken || expiring_soon;
-        let cleared = cert.consecutive_failures == 0
-            && (warn_days == 0 || days_left.is_none_or(|d| d >= warn_days));
-
-        let detail = if acme_broken {
-            cert.last_error.clone().or_else(|| {
-                Some(format!(
-                    "ACME renewal failed {} consecutive times",
-                    cert.consecutive_failures
-                ))
-            })
-        } else {
-            None
-        };
-
-        out.push(EvaluatedCheck {
-            key: IncidentKey {
-                kind: AlertEventKind::TlsCert,
-                scope: cert.domain.clone(),
-            },
-            site: Some(cert.domain.clone()),
-            breached,
-            cleared,
-            observed_primary: u64::from(cert.consecutive_failures),
-            metrics: AlertMetricsPayload {
-                threshold: warn_days,
-                cert_days_left: days_left,
-                detail,
-                ..AlertMetricsPayload::default()
-            },
-        });
-    }
-}
-
-/// Computes a smooth 60-second sliding rate across the previous and current 1-minute ring buckets
-/// so bursts straddling a `:59 -> :00` boundary are never split below threshold or missed.
-fn estimate_sliding_minute(points: &[TrendBucketPoint], now_unix: u64) -> SlidingMinuteSample {
-    if now_unix == 0 || points.is_empty() {
-        return SlidingMinuteSample::default();
-    }
-    let aligned_now = (now_unix / MINUTE_BUCKET_SECS).saturating_mul(MINUTE_BUCKET_SECS);
-    let aligned_prev = aligned_now.saturating_sub(MINUTE_BUCKET_SECS);
-    let elapsed_in_curr = (now_unix % MINUTE_BUCKET_SECS).min(MINUTE_BUCKET_SECS);
-    let prev_remaining_secs = MINUTE_BUCKET_SECS.saturating_sub(elapsed_in_curr);
-
-    let curr = points.iter().rev().find(|pt| pt.ts == aligned_now);
-    let prev = points.iter().rev().find(|pt| pt.ts == aligned_prev);
-
-    let blend = |prev_val: u64, curr_val: u64| -> u64 {
-        let weighted_prev = prev_val
-            .saturating_mul(prev_remaining_secs)
-            .saturating_add(MINUTE_BUCKET_SECS - 1)
-            / MINUTE_BUCKET_SECS;
-        curr_val.saturating_add(weighted_prev).max(curr_val)
+    check.metrics.peak_per_min = state.peak_per_min;
+    check.metrics.duration_secs = if just_transitioned {
+        now_unix.saturating_sub(state.started_unix)
+    } else {
+        state
+            .last_seen_active_unix
+            .saturating_sub(state.started_unix)
     };
-
-    let (c_pass, c_chal, c_blk, c_err) = curr.map_or((0, 0, 0, 0), |pt| {
-        (pt.passed, pt.challenged, pt.blocked, pt.upstream_errors)
-    });
-    let (p_pass, p_chal, p_blk, p_err) = prev.map_or((0, 0, 0, 0), |pt| {
-        (pt.passed, pt.challenged, pt.blocked, pt.upstream_errors)
-    });
-
-    let (top_target, top_source) = match (curr, prev) {
-        (Some(c), _) if c.top_target.is_some() => (c.top_target.clone(), c.top_source.clone()),
-        (_, Some(p)) => (p.top_target.clone(), p.top_source.clone()),
-        _ => (None, None),
-    };
-
-    SlidingMinuteSample {
-        passed: blend(p_pass, c_pass),
-        challenged: blend(p_chal, c_chal),
-        blocked: blend(p_blk, c_blk),
-        upstream_errors: blend(p_err, c_err),
-        top_target,
-        top_source,
+    if check.metrics.rule_name.is_none() {
+        check.metrics.rule_name.clone_from(&state.rule_name);
     }
+    if check.metrics.path_filter.is_none() {
+        check.metrics.path_filter.clone_from(&state.path_filter);
+    }
+    if state.window_secs > 0 {
+        check.metrics.window_secs = state.window_secs;
+    }
+    let kind = check.key.kind;
+    Some(PendingAlertAction {
+        key: check.key,
+        channels: due_resolved,
+        target_channels: available,
+        notification: AlertNotification {
+            event: kind,
+            lifecycle: AlertLifecycle::Resolved,
+            locale: thresholds.locale,
+            timestamp_unix: now_unix,
+            site: check.site,
+            metrics: check.metrics,
+        },
+    })
 }

@@ -147,6 +147,11 @@ impl ProxyRuntime {
         event: InterceptEvent<'_>,
         ctx: InterceptHttpContext<'_>,
     ) -> u64 {
+        self.metrics.record_alert_intercept_event(
+            &event,
+            ctx.site_trend_key,
+            &config.alerts.compiled_rules,
+        );
         let record_id = self
             .metrics
             .record_intercept_for_site(event, ctx.site_trend_key);

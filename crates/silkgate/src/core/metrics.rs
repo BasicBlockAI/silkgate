@@ -7,6 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dashmap::DashMap;
 use silkgate_proto::{BotAction, GateLevel};
 
+use super::alerts_signals::{
+    AlertSignalCollector, AlertSignalEvent, AlertSignalsSnapshot, CompiledCustomAlertRule,
+    classify_intercept_action_for_alert,
+};
 use super::asn::{AsnTelemetryItem, AsnTrafficOutcome, IpNetworkIdentity};
 use super::bots::CrawlerKind;
 use super::country::{CountryCode, CountryTelemetryItem};
@@ -68,6 +72,7 @@ pub struct GatewayMetrics {
     pub(super) asns: DashMap<u32, AsnAtomicStats>,
     pub(super) countries: DashMap<CountryCode, CountryAtomicStats>,
     pub(super) trends: TrafficTrendsCollector,
+    pub(super) alert_signals: AlertSignalCollector,
     /// Embedded lock-free Origin-Aware Auto-Gearbox controller.
     pub gearbox: AutoGearbox,
     /// Passive lock-free reverse-proxy & CDN topology self-diagnostics.
@@ -116,6 +121,7 @@ impl GatewayMetrics {
             asns: DashMap::with_shard_amount(32),
             countries: DashMap::with_shard_amount(32),
             trends: TrafficTrendsCollector::new(),
+            alert_signals: AlertSignalCollector::new(),
             gearbox: AutoGearbox::new(),
             diagnostics: ProxyTopologyDiagnostics::new(),
             next_intercept_id: AtomicU64::new(1),
@@ -342,6 +348,71 @@ impl GatewayMetrics {
     #[must_use]
     pub fn trends_snapshot(&self, now_sec: u64) -> TrendsSnapshot {
         self.trends.snapshot_at(now_sec)
+    }
+
+    /// Records a fine-grained anomaly signal (`5xx`, `403`, `429`, `sig_403`, `challenge`) into
+    /// `10s × 30` sliding alert rings for global, per-site, and custom `[[alerts.rules]]` matchers.
+    pub fn record_alert_signal(
+        &self,
+        event: AlertSignalEvent<'_>,
+        custom_rules: &[CompiledCustomAlertRule],
+    ) {
+        self.alert_signals.record_event(event, custom_rules);
+    }
+
+    /// Records an enforced intercept into fine-grained alert rings when its action is non-`observe_*`.
+    pub fn record_alert_intercept_event(
+        &self,
+        event: &InterceptEvent<'_>,
+        site_key: Option<&str>,
+        custom_rules: &[CompiledCustomAlertRule],
+    ) {
+        let Some(kind) = classify_intercept_action_for_alert(event.action) else {
+            return;
+        };
+        let source_summary = match event.network {
+            Some(net) if !net.country_code.is_empty() => match net.asn {
+                Some(asn) => format!("{} · {} AS{asn}", event.category, net.country_code),
+                None => format!("{} · {}", event.category, net.country_code),
+            },
+            _ => event.category.to_owned(),
+        };
+        self.alert_signals.record_event(
+            AlertSignalEvent {
+                now_sec: event.timestamp_unix.max(1),
+                kind,
+                site_key,
+                host: event.host,
+                path: event.path,
+                source: Some(&source_summary),
+            },
+            custom_rules,
+        );
+    }
+
+    /// Records a failed Web Console login or invalid admin Bearer attempt (`1m` brute-force alert signal).
+    pub fn record_admin_auth_failure(&self, now_sec: u64, client_ip_label: &str) {
+        self.alert_signals
+            .record_admin_login_failure(now_sec, client_ip_label);
+    }
+
+    /// Exports global, per-site (`1m`), and custom-rule (`1m`/`5m`) fine-grained alert signal counts.
+    #[must_use]
+    pub fn alert_signals_snapshot(
+        &self,
+        now_sec: u64,
+        custom_rules: &[CompiledCustomAlertRule],
+    ) -> AlertSignalsSnapshot {
+        self.alert_signals.snapshot_at(now_sec, custom_rules)
+    }
+
+    /// Prunes removed sites and deleted custom alert rules from `alert_signals`.
+    pub fn reconcile_alert_signals(
+        &self,
+        active_site_keys: &[String],
+        custom_rules: &[CompiledCustomAlertRule],
+    ) {
+        self.alert_signals.reconcile(active_site_keys, custom_rules);
     }
 
     #[cfg(test)]

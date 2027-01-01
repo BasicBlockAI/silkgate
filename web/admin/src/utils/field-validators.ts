@@ -349,3 +349,155 @@ export function validateAlertWebhookUrlInput(
   }
   return null;
 }
+
+export function isValidSmtpPassword(value: string): boolean {
+  const trimmed = value.trim();
+  return /^[\x20-\x7e]{1,256}$/.test(trimmed) && trimmed !== "***REDACTED***";
+}
+
+export function isLocalOrPrivateSmtpHost(rawHost: string): boolean {
+  const clean = rawHost.trim().replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+  if (!clean) return false;
+  if (clean === "localhost" || clean.endsWith(".local") || clean.endsWith(".internal")) {
+    return true;
+  }
+  const octets = ipv4Octets(clean);
+  if (octets) {
+    const [a, b] = octets;
+    return (
+      a === 127 ||
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  const v6 = ipv6Value(clean);
+  if (v6 !== null) {
+    return v6 === 1n || (v6 >> 121n) === 0x7en; // ::1 or fc00::/7
+  }
+  return false;
+}
+
+export function validateSmtpHostInput(
+  rawHost: string,
+  required = false,
+): "alertSmtpHostRequired" | "alertSmtpHost" | null {
+  const trimmed = rawHost.trim();
+  if (!trimmed) {
+    return required ? "alertSmtpHostRequired" : null;
+  }
+  if (
+    trimmed.length > 253 ||
+    trimmed.includes("://") ||
+    /[\s/\\?#\x00-\x1f\x7f]/.test(trimmed)
+  ) {
+    return "alertSmtpHost";
+  }
+  const unbracketed =
+    trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  if (!trimmed.startsWith("[") && unbracketed.includes(":")) {
+    const isBareV6 = (unbracketed.match(/:/g) ?? []).length >= 2 && ipv6Value(unbracketed) !== null;
+    if (!isBareV6) {
+      return "alertSmtpHost";
+    }
+  }
+  if (isForbiddenWebhookHost(unbracketed)) {
+    return "alertSmtpHost";
+  }
+  if (ipv4Octets(unbracketed) !== null || ipv6Value(unbracketed) !== null) {
+    return null;
+  }
+  const cleanDomain = unbracketed.replace(/\.+$/, "").toLowerCase();
+  if (cleanDomain === "localhost") {
+    return null;
+  }
+  return isDomain(cleanDomain) ? null : "alertSmtpHost";
+}
+
+export function isValidAlertEmailAddress(rawAddr: string): boolean {
+  const trimmed = rawAddr.trim();
+  if (
+    trimmed.length < 3 ||
+    trimmed.length > 254 ||
+    /[\s<>;"\x00-\x1f\x7f]/.test(trimmed)
+  ) {
+    return false;
+  }
+  const atIdx = trimmed.indexOf("@");
+  if (atIdx <= 0 || trimmed.indexOf("@", atIdx + 1) !== -1) {
+    return false;
+  }
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1).toLowerCase();
+  if (
+    local.length > 64 ||
+    local.startsWith(".") ||
+    local.endsWith(".") ||
+    local.includes("..") ||
+    !/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local)
+  ) {
+    return false;
+  }
+  return domain === "localhost" || isDomain(domain);
+}
+
+export function splitEmailCsvInput(rawText: string): string[] {
+  const out: string[] = [];
+  const seenLower = new Set<string>();
+  for (const part of rawText.split(/[,;\r\n]/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const atIdx = trimmed.indexOf("@");
+    const normalized =
+      atIdx > 0
+        ? `${trimmed.slice(0, atIdx)}@${trimmed.slice(atIdx + 1).toLowerCase()}`
+        : trimmed;
+    const dedupKey = normalized.toLowerCase();
+    if (!seenLower.has(dedupKey)) {
+      seenLower.add(dedupKey);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+export function validateAlertEmailRecipientsInput(
+  rawText: string,
+  required = false,
+): "alertEmailRecipientsRequired" | "alertEmailAddress" | null {
+  const items = splitEmailCsvInput(rawText);
+  if (items.length === 0) {
+    return required ? "alertEmailRecipientsRequired" : null;
+  }
+  if (items.length > 16) {
+    return "alertEmailAddress";
+  }
+  return items.every((item) => isValidAlertEmailAddress(item)) ? null : "alertEmailAddress";
+}
+
+export function validateAlertSenderEmailInput(
+  rawFrom: string,
+  rawUsername: string,
+  required = false,
+): "alertEmailSenderRequired" | "alertEmailAddress" | null {
+  const trimmedFrom = rawFrom.trim();
+  if (trimmedFrom) {
+    return isValidAlertEmailAddress(trimmedFrom) ? null : "alertEmailAddress";
+  }
+  if (!required) {
+    return null;
+  }
+  const trimmedUser = rawUsername.trim();
+  return isValidAlertEmailAddress(trimmedUser) ? null : "alertEmailSenderRequired";
+}
+
+export function isValidCustomAlertRulePath(rawPath?: string | null): boolean {
+  const trimmed = rawPath?.trim() ?? "";
+  if (!trimmed) return true;
+  if (!trimmed.startsWith("/") || trimmed.length > 256 || /[\s?#\x00-\x1f\x7f]/.test(trimmed)) {
+    return false;
+  }
+  const starIdx = trimmed.indexOf("*");
+  return starIdx === -1 || starIdx === trimmed.length - 1;
+}

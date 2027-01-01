@@ -118,9 +118,11 @@ pub(super) async fn handle_put_raw_toml(
                 .metrics
                 .gearbox
                 .sync_config(updated.gearbox.enabled, updated.gearbox.sensitivity);
+            let site_keys = updated.configured_site_trend_keys();
+            state.metrics.reconcile_site_trends(&site_keys);
             state
                 .metrics
-                .reconcile_site_trends(&updated.configured_site_trend_keys());
+                .reconcile_alert_signals(&site_keys, &updated.alerts.compiled_rules);
             state.bot_feeds.reconcile_configured_specs_with_cdn(
                 &updated.bots,
                 updated.server.trust_cloudflare_ips,

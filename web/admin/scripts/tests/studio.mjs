@@ -656,4 +656,95 @@ describe("Advanced setting interactions", () => {
       },
     });
   });
+
+  it("configures SMTP email alerts via provider preset, sends a test email, and adds a custom 5m rule", async (context) => {
+    const update = context.mock.method(adminApi, "updateConfig", async () => studio.config);
+    const testEmail = context.mock.method(adminApi, "testEmail", async () => ({
+      delivered: true,
+      recipients: 2,
+      sent_at_unix: 1_780_000_200,
+    }));
+    const root = mount(context, PolicyEditorPanel, studio);
+
+    const alertsGroup = root.find("#alerts-settings");
+    await act(() => alertsGroup.find("[role=switch]").click());
+
+    // Toggle SMTP Email channel ON and select 1-click QQ Mail preset:
+    const emailCard = alertsGroup.find(".alert-channel-card");
+    await act(() => emailCard.find("[role=switch]").click());
+    await act(() => root.button(messages.policyEditor.alertsEmailPresetQq).click());
+    assert.ok(emailCard.textContent.includes(messages.policyEditor.alertsEmailAuthCodeHint));
+
+    const userField = emailCard.querySelector(
+      `input[placeholder="${messages.policyEditor.alertsSmtpUsernamePlaceholder}"]`,
+    );
+    const pwField = emailCard.find('input[type="password"]');
+    const toField = emailCard.querySelector(
+      `input[placeholder="${messages.policyEditor.alertsEmailToPlaceholder}"]`,
+    );
+    await act(() => userField.input("alerts@example.com"));
+    await act(() => pwField.input("qq_smtp_auth_code"));
+    await act(() => toField.input("ops@example.com, oncall@example.com"));
+
+    // Send live test email before saving:
+    await act(() => root.button(messages.policyEditor.alertsEmailTestButton).click());
+    await flush();
+    assert.equal(testEmail.mock.callCount(), 1);
+    assert.deepEqual(testEmail.mock.calls[0].arguments, [
+      "",
+      {
+        smtp_host: "smtp.qq.com",
+        smtp_port: 465,
+        tls: "implicit_tls",
+        username: "alerts@example.com",
+        password: "qq_smtp_auth_code",
+        to: ["ops@example.com", "oncall@example.com"],
+        locale: "auto",
+      },
+    ]);
+
+    // Add a custom 5-minute SMS API rule routed to Email only:
+    await act(() => root.button(messages.policyEditor.alertsRuleAddButton).click());
+    const ruleCard = alertsGroup.find(".alert-rule-card");
+    const ruleInputs = ruleCard.querySelectorAll("input");
+    const ruleSelects = ruleCard.querySelectorAll("select");
+    await act(() => ruleInputs[0].input("SMS API abuse"));
+    await act(() => ruleInputs[1].input("api.example.com"));
+    await act(() => ruleInputs[2].input("/api/sms/*"));
+    await act(() => {
+      ruleSelects[1].value = "email";
+      ruleSelects[1].emit("change");
+    });
+    await act(() => {
+      ruleSelects[2].value = "300";
+      ruleSelects[2].emit("change");
+    });
+
+    await act(() => root.button(messages.policyEditor.saveHotReload).click());
+    assert.equal(update.mock.callCount(), 1);
+    assert.deepEqual(update.mock.calls[0].arguments[1], {
+      alerts: {
+        enabled: true,
+        email: {
+          enabled: true,
+          smtp_host: "smtp.qq.com",
+          username: "alerts@example.com",
+          password: "qq_smtp_auth_code",
+          to: ["ops@example.com", "oncall@example.com"],
+        },
+        rules: [
+          {
+            name: "SMS API abuse",
+            enabled: true,
+            signal: "api_abuse",
+            host: "api.example.com",
+            path: "/api/sms/*",
+            window_secs: 300,
+            threshold: 20,
+            channels: "email",
+          },
+        ],
+      },
+    });
+  });
 });

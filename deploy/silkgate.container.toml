@@ -12,9 +12,10 @@
 #   - `SILKGATE_LOG_DETAIL`    (optional `"minimal" | "standard" | "forensic"` per-record field detail)
 #   - `SILKGATE_AUTO_INJECT_SDK` (`"true" | "false"` automatic HTML `<head>` `sdk.js` injection)
 #   - `SILKGATE_TRUST_CLOUDFLARE_IPS` (`"true" | "false"` trust official Cloudflare edge CIDRs for visitor IP & scheme)
-#   - `SILKGATE_ALERTS_ENABLED` (`"true" | "false"` background anomaly webhook alerts)
+#   - `SILKGATE_ALERTS_ENABLED` (`"true" | "false"` background anomaly webhook & SMTP email alerts)
 #   - `SILKGATE_ALERT_WEBHOOK_URL` (optional Feishu/DingTalk/WeCom/Slack/Discord/Telegram or generic webhook URL)
 #   - `SILKGATE_ALERT_SECRET`  (optional bot signing secret or `X-Silkgate-Signature` HMAC key)
+#   - `SILKGATE_ALERT_SMTP_HOST` / `SILKGATE_ALERT_SMTP_USER` / `SILKGATE_ALERT_SMTP_PASSWORD` / `SILKGATE_ALERT_EMAIL_TO` (optional SMTP email alerts)
 
 [server]
 bind = "0.0.0.0:8080"

@@ -1,31 +1,22 @@
-//! Cold-path anomaly alert supervisor, IMDS-blocking outbound webhook dispatcher (`0` redirects),
-//! runtime delivery telemetry, and `POST /api/alerts/test` origin-bound secret verification.
+//! Cold-path anomaly alert supervisor, IMDS-blocking outbound webhook & SMTP email dispatcher,
+//! runtime delivery telemetry, and origin-bound test probe verification.
 
 use std::fmt;
-use std::future::Future;
-use std::io;
-use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
-use http::{HeaderName, HeaderValue, Method, Request, Uri, header};
-use http_body_util::{BodyExt, Full, Limited};
-use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::client::legacy::connect::dns::Name;
-use hyper_util::rt::TokioExecutor;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore, watch};
-use tower_service::Service;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::acme_manager::AcmeManager;
 use super::admin_mount::{unix_now_ms, unix_now_secs};
+pub use super::alerts_email::{EmailTestRequest, EmailTestResponse};
+use super::alerts_email::{prepare_background_smtp_params, prepare_test_smtp_params};
+use super::alerts_http::{WebhookHttpClient, build_webhook_http_client, deliver_prepared_webhook};
+use super::smtp::deliver_smtp_email;
 use super::sni_tls::ListenerTlsReloadHandle;
 use crate::config::alerts::{resolve_effective_alert_locale, validate_alert_secret};
 use crate::config::{ConfigStore, SilkGateConfig, UiLocale};
@@ -33,104 +24,19 @@ use crate::core::alerts::{
     AlertEvaluationInput, AlertEvaluator, CertHealthObservation, PendingAlertAction,
 };
 use crate::core::alerts_format::{
-    AlertNotification, PreparedWebhookRequest, WebhookFormat, canonical_webhook_target,
-    is_forbidden_webhook_ip, is_official_public_bot_host, prepare_webhook_request,
-    redact_webhook_url_for_display, verify_webhook_response,
+    AlertNotification, WebhookFormat, canonical_webhook_target, prepare_webhook_request,
+    redact_webhook_url_for_display,
 };
-use crate::core::bot_feeds::is_safe_remote_public_ip;
+use crate::core::alerts_signals::ChannelMask;
 use crate::core::metrics::GatewayMetrics;
 
 /// Default cold-path evaluation interval (`10 seconds`).
 pub const DEFAULT_ALERT_POLL_INTERVAL: Duration = Duration::from_secs(10);
 
-/// Outbound HTTP webhook connect + response timeout (`5 seconds`).
-const WEBHOOK_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Maximum response body read from a webhook endpoint (`16 KiB`).
-const MAX_WEBHOOK_RESPONSE_BYTES: usize = 16 * 1024;
-
-/// Minimum interval between interactive `POST /api/alerts/test` calls (`800 ms`).
+/// Minimum interval between interactive test calls (`800 ms`).
 const MIN_TEST_ALERT_INTERVAL: Duration = Duration::from_millis(800);
 
-/// Socket-level DNS resolver for outbound webhook calls that unconditionally blocks cloud instance
-/// metadata (`169.254.0.0/16`, `100.100.100.200`, `fd00:ec2::254`, `fe80::/10`) and prevents
-/// official public bot domains (`open.feishu.cn`, `api.telegram.org`, etc.) from resolving to private IPs.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct WebhookDnsResolver;
-
-impl Service<Name> for WebhookDnsResolver {
-    type Response = std::vec::IntoIter<SocketAddr>;
-    type Error = io::Error;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
-
-    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn call(&mut self, name: Name) -> Self::Future {
-        let host = name.as_str().to_owned();
-        Box::pin(async move {
-            let resolved: Vec<SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-            if resolved.is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrNotAvailable,
-                    "webhook DNS resolution returned zero addresses",
-                ));
-            }
-            if resolved
-                .iter()
-                .any(|addr| is_forbidden_webhook_ip(addr.ip()))
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "blocked webhook connection to link-local, cloud metadata, or reserved IP",
-                ));
-            }
-            if is_official_public_bot_host(&host)
-                && resolved
-                    .iter()
-                    .any(|addr| !is_safe_remote_public_ip(addr.ip()))
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "blocked official bot webhook domain resolving to non-public IP",
-                ));
-            }
-            Ok(resolved.into_iter())
-        })
-    }
-}
-
-type WebhookHttpClient = Client<HttpsConnector<HttpConnector<WebhookDnsResolver>>, Full<Bytes>>;
-
-fn build_webhook_http_client() -> WebhookHttpClient {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let mut connector = HttpConnector::new_with_resolver(WebhookDnsResolver);
-    connector.enforce_http(false);
-    connector.set_nodelay(true);
-    connector.set_connect_timeout(Some(Duration::from_secs(4)));
-
-    let https = HttpsConnectorBuilder::new()
-        .with_native_roots()
-        .unwrap_or_else(|_| {
-            HttpsConnectorBuilder::new().with_tls_config(
-                rustls::ClientConfig::builder()
-                    .with_root_certificates(rustls::RootCertStore::empty())
-                    .with_no_client_auth(),
-            )
-        })
-        .https_or_http()
-        .enable_http1()
-        .enable_http2()
-        .wrap_connector(connector);
-
-    Client::builder(TokioExecutor::new())
-        .pool_max_idle_per_host(2)
-        .build(https)
-}
-
-/// Live webhook delivery health projected in `GET /api/config`.
+/// Live webhook & SMTP email delivery health projected in `GET /api/config`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlertsStatusView {
     /// Concrete dialect resolved from `alerts.format` and `alerts.webhook_url`.
@@ -141,14 +47,23 @@ pub struct AlertsStatusView {
     pub total_sent: u64,
     /// Cumulative failed webhook delivery attempts since startup.
     pub total_failed: u64,
+    /// Cumulative successfully delivered SMTP email notifications since startup.
+    #[serde(default)]
+    pub email_sent: u64,
+    /// Cumulative failed SMTP email delivery attempts since startup.
+    #[serde(default)]
+    pub email_failed: u64,
     /// Unix timestamp (seconds) of the last successful delivery (`0` if none yet).
     pub last_sent_unix: u64,
-    /// Event identifier (`"origin_5xx"`, `"block_spike"`, `"tls_cert"`, `"test"`) of the last attempt.
+    /// Event identifier of the last delivery attempt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_event: Option<String>,
-    /// Sanitized error message from the most recent delivery failure (`None` when last delivery succeeded).
+    /// Sanitized error message from the most recent webhook failure (`None` when healthy).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Sanitized error message from the most recent SMTP email failure (`None` when healthy).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_email_error: Option<String>,
 }
 
 /// Control-plane payload accepted by `POST /api/alerts/test`.
@@ -211,16 +126,16 @@ pub struct AlertTestResponse {
     pub sent_at_unix: u64,
 }
 
-/// Categorized errors returned by [`AlertDispatcher::send_test_alert`].
+/// Categorized errors returned by [`AlertDispatcher::send_test_alert`] and [`AlertDispatcher::send_test_email`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AlertTestError {
-    /// Another test webhook is currently in flight (`HTTP 409`).
+    /// Another test notification is currently in flight (`HTTP 409`).
     InProgress,
     /// Test endpoint clicked faster than `MIN_TEST_ALERT_INTERVAL` (`HTTP 429`).
     RateLimited,
-    /// Missing/malformed URL, secret validation failure, or cross-origin saved-secret mismatch (`HTTP 400`).
+    /// Missing/malformed input or cross-origin saved-secret mismatch (`HTTP 400`).
     InvalidInput(String),
-    /// Network timeout, TLS error, non-2xx HTTP status, or platform JSON error code (`HTTP 502`).
+    /// Network timeout, TLS error, SMTP rejection, or platform JSON error code (`HTTP 502`).
     DeliveryFailed(String),
 }
 
@@ -228,18 +143,22 @@ pub enum AlertTestError {
 struct DeliveryRuntimeStats {
     total_sent: u64,
     total_failed: u64,
+    email_sent: u64,
+    email_failed: u64,
     last_sent_unix: u64,
     last_event: Option<String>,
     last_error: Option<String>,
+    last_email_error: Option<String>,
 }
 
-/// Shared cold-path anomaly evaluator and non-redirecting webhook HTTP client.
+/// Shared cold-path anomaly evaluator and multi-channel (Webhook + SMTP) dispatcher.
 pub struct AlertDispatcher {
     client: WebhookHttpClient,
     evaluator: Mutex<AlertEvaluator>,
     stats: Mutex<DeliveryRuntimeStats>,
     test_semaphore: Semaphore,
     last_test_at: Mutex<Option<Instant>>,
+    mail_nonce_seq: AtomicU64,
     wake_notify: Notify,
 }
 
@@ -268,6 +187,7 @@ impl AlertDispatcher {
             stats: Mutex::new(DeliveryRuntimeStats::default()),
             test_semaphore: Semaphore::new(1),
             last_test_at: Mutex::new(None),
+            mail_nonce_seq: AtomicU64::new(1),
             wake_notify: Notify::new(),
         }
     }
@@ -282,9 +202,12 @@ impl AlertDispatcher {
             active_incidents,
             total_sent: stats.total_sent,
             total_failed: stats.total_failed,
+            email_sent: stats.email_sent,
+            email_failed: stats.email_failed,
             last_sent_unix: stats.last_sent_unix,
             last_event: stats.last_event,
             last_error: stats.last_error,
+            last_email_error: stats.last_email_error,
         }
     }
 
@@ -295,13 +218,25 @@ impl AlertDispatcher {
 
     /// Wakes the background monitor after a `silkgate.toml` hot-reload or Admin policy update.
     pub fn notify_config_changed(&self, config: &SilkGateConfig) {
-        if !config.alerts.enabled {
+        if !config.alerts.enabled || config.alerts.active_channel_mask().is_empty() {
             self.evaluator.lock().reset();
         }
         self.wake_notify.notify_one();
     }
 
-    /// Sends a live test probe (`POST /api/alerts/test`), enforcing strict saved-secret URL binding.
+    fn enforce_outbound_test_rate_limit(&self) -> Result<(), AlertTestError> {
+        let mut last_guard = self.last_test_at.lock();
+        let now_inst = Instant::now();
+        if let Some(prev) = *last_guard
+            && now_inst.duration_since(prev) < MIN_TEST_ALERT_INTERVAL
+        {
+            return Err(AlertTestError::RateLimited);
+        }
+        *last_guard = Some(now_inst);
+        Ok(())
+    }
+
+    /// Sends a live webhook test probe (`POST /api/alerts/test`), enforcing strict saved-secret URL binding.
     ///
     /// # Errors
     ///
@@ -349,18 +284,9 @@ impl AlertDispatcher {
         )
         .map_err(AlertTestError::InvalidInput)?;
 
-        {
-            let mut last_guard = self.last_test_at.lock();
-            let now_inst = Instant::now();
-            if let Some(prev) = *last_guard
-                && now_inst.duration_since(prev) < MIN_TEST_ALERT_INTERVAL
-            {
-                return Err(AlertTestError::RateLimited);
-            }
-            *last_guard = Some(now_inst);
-        }
+        self.enforce_outbound_test_rate_limit()?;
 
-        match self.deliver_prepared(&prepared).await {
+        match deliver_prepared_webhook(&self.client, &prepared).await {
             Ok(()) => {
                 let completed_unix = unix_now_secs().max(now_secs);
                 let mut guard = self.stats.lock();
@@ -386,7 +312,52 @@ impl AlertDispatcher {
         }
     }
 
-    /// Runs a single cold-path evaluation tick and dispatches any due notifications asynchronously.
+    /// Sends a live SMTP email test probe (`POST /api/alerts/email/test`), enforcing strict saved-password binding.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AlertTestError`] if rate-limited, malformed, or rejected by the SMTP server.
+    pub async fn send_test_email(
+        &self,
+        config: &SilkGateConfig,
+        req: EmailTestRequest,
+    ) -> Result<EmailTestResponse, AlertTestError> {
+        let Ok(_permit) = self.test_semaphore.try_acquire() else {
+            return Err(AlertTestError::InProgress);
+        };
+        let now_secs = unix_now_secs().max(1);
+        let nonce_id = self.mail_nonce_seq.fetch_add(1, Ordering::Relaxed);
+        let (smtp_params, rcpt_count) = prepare_test_smtp_params(config, &req, now_secs, nonce_id)?;
+
+        self.enforce_outbound_test_rate_limit()?;
+
+        match deliver_smtp_email(smtp_params).await {
+            Ok(()) => {
+                let completed_unix = unix_now_secs().max(now_secs);
+                let mut guard = self.stats.lock();
+                guard.email_sent = guard.email_sent.saturating_add(1);
+                guard.last_sent_unix = completed_unix;
+                guard.last_event = Some(String::from("test_email"));
+                guard.last_email_error = None;
+                drop(guard);
+                Ok(EmailTestResponse {
+                    delivered: true,
+                    recipients: rcpt_count,
+                    sent_at_unix: completed_unix,
+                })
+            }
+            Err(err_msg) => {
+                let mut guard = self.stats.lock();
+                guard.email_failed = guard.email_failed.saturating_add(1);
+                guard.last_event = Some(String::from("test_email"));
+                guard.last_email_error = Some(err_msg.clone());
+                drop(guard);
+                Err(AlertTestError::DeliveryFailed(err_msg))
+            }
+        }
+    }
+
+    /// Runs a single cold-path evaluation tick and dispatches any due notifications across Webhook and SMTP.
     pub async fn evaluate_and_dispatch_once(
         &self,
         store: &ConfigStore,
@@ -395,28 +366,20 @@ impl AlertDispatcher {
         tls_listener: &ListenerTlsReloadHandle,
     ) {
         let config = store.load();
-        let Some(raw_url) = config
-            .alerts
-            .normalized_webhook_url()
-            .filter(|_| config.alerts.enabled)
-            .map(str::to_owned)
-        else {
+        if !config.alerts.enabled || config.alerts.active_channel_mask().is_empty() {
             let mut eval = self.evaluator.lock();
             if eval.active_incident_count() > 0 {
                 eval.reset();
             }
             return;
-        };
-        let target_url = Zeroizing::new(raw_url);
-        let secret = config.alerts.effective_secret();
-        let configured_format = config.alerts.format;
-        let thresholds = config.alerts.to_thresholds(config.admin.default_locale);
-        let has_configured_sites = !config.sites.is_empty();
+        }
 
         let now_unix = unix_now_secs().max(1);
+        let thresholds = config.alerts.to_thresholds(config.admin.default_locale);
+        let has_configured_sites = !config.sites.is_empty();
         let trends = metrics.trends_snapshot(now_unix);
+        let signals = metrics.alert_signals_snapshot(now_unix, &config.alerts.compiled_rules);
         let certs = collect_merged_cert_observations(&config, acme, tls_listener);
-        drop(config);
 
         let pending_actions: Vec<PendingAlertAction> = {
             let mut eval = self.evaluator.lock();
@@ -424,124 +387,153 @@ impl AlertDispatcher {
                 now_unix,
                 thresholds,
                 trends: &trends,
+                signals: Some(&signals),
+                custom_rules: &config.alerts.compiled_rules,
                 has_configured_sites,
                 certs: &certs,
             })
         };
 
         for action in pending_actions {
-            let ts_ms = unix_now_ms().max(now_unix.saturating_mul(1_000));
             let event_tag = format!(
                 "{}:{}",
                 action.notification.event.as_str(),
                 action.notification.lifecycle.as_str()
             );
-            let prepared = match prepare_webhook_request(
-                &target_url,
-                secret.as_deref().map(String::as_str),
-                configured_format,
-                &action.notification,
-                ts_ms,
-            ) {
-                Ok(req) => req,
-                Err(err_msg) => {
-                    self.record_background_failure(
-                        &action,
-                        now_unix,
-                        &target_url,
-                        event_tag,
-                        err_msg,
-                    );
-                    continue;
-                }
-            };
-
-            match self.deliver_prepared(&prepared).await {
-                Ok(()) => {
-                    let sent_unix = unix_now_secs().max(now_unix);
-                    self.evaluator.lock().mark_delivered(
-                        &action.key,
-                        action.notification.lifecycle,
-                        sent_unix,
-                    );
-                    let mut stats = self.stats.lock();
-                    stats.total_sent = stats.total_sent.saturating_add(1);
-                    stats.last_sent_unix = sent_unix;
-                    stats.last_event = Some(event_tag);
-                    stats.last_error = None;
-                }
-                Err(err_msg) => {
-                    self.record_background_failure(
-                        &action,
-                        now_unix,
-                        &target_url,
-                        event_tag,
-                        err_msg,
-                    );
-                }
+            if action.channels.contains(ChannelMask::WEBHOOK) {
+                self.dispatch_webhook_action(&config, &action, now_unix, &event_tag)
+                    .await;
+            }
+            if action.channels.contains(ChannelMask::EMAIL) {
+                self.dispatch_email_action(&config, &action, now_unix, &event_tag)
+                    .await;
             }
         }
     }
 
-    fn record_background_failure(
+    async fn dispatch_webhook_action(
+        &self,
+        config: &SilkGateConfig,
+        action: &PendingAlertAction,
+        now_unix: u64,
+        event_tag: &str,
+    ) {
+        let Some(raw_url) = config.alerts.normalized_webhook_url() else {
+            return;
+        };
+        let secret = config.alerts.effective_secret();
+        let ts_ms = unix_now_ms().max(now_unix.saturating_mul(1_000));
+        let prepared = match prepare_webhook_request(
+            raw_url,
+            secret.as_deref().map(String::as_str),
+            config.alerts.format,
+            &action.notification,
+            ts_ms,
+        ) {
+            Ok(req) => req,
+            Err(err_msg) => {
+                self.record_webhook_failure(action, now_unix, raw_url, event_tag, err_msg);
+                return;
+            }
+        };
+
+        match deliver_prepared_webhook(&self.client, &prepared).await {
+            Ok(()) => {
+                let sent_unix = unix_now_secs().max(now_unix);
+                self.evaluator.lock().mark_channel_delivered(
+                    &action.key,
+                    action.notification.lifecycle,
+                    ChannelMask::WEBHOOK,
+                    action.target_channels,
+                    sent_unix,
+                );
+                let mut stats = self.stats.lock();
+                stats.total_sent = stats.total_sent.saturating_add(1);
+                stats.last_sent_unix = sent_unix;
+                stats.last_event = Some(event_tag.to_owned());
+                stats.last_error = None;
+            }
+            Err(err_msg) => {
+                self.record_webhook_failure(action, now_unix, raw_url, event_tag, err_msg);
+            }
+        }
+    }
+
+    async fn dispatch_email_action(
+        &self,
+        config: &SilkGateConfig,
+        action: &PendingAlertAction,
+        now_unix: u64,
+        event_tag: &str,
+    ) {
+        let nonce_id = self.mail_nonce_seq.fetch_add(1, Ordering::Relaxed);
+        let params = match prepare_background_smtp_params(config, &action.notification, nonce_id) {
+            Ok(p) => p,
+            Err(err_msg) => {
+                self.record_email_failure(action, now_unix, event_tag, err_msg);
+                return;
+            }
+        };
+        match deliver_smtp_email(params).await {
+            Ok(()) => {
+                let sent_unix = unix_now_secs().max(now_unix);
+                self.evaluator.lock().mark_channel_delivered(
+                    &action.key,
+                    action.notification.lifecycle,
+                    ChannelMask::EMAIL,
+                    action.target_channels,
+                    sent_unix,
+                );
+                let mut stats = self.stats.lock();
+                stats.email_sent = stats.email_sent.saturating_add(1);
+                stats.last_sent_unix = sent_unix;
+                stats.last_event = Some(event_tag.to_owned());
+                stats.last_email_error = None;
+            }
+            Err(err_msg) => {
+                self.record_email_failure(action, now_unix, event_tag, err_msg);
+            }
+        }
+    }
+
+    fn record_webhook_failure(
         &self,
         action: &PendingAlertAction,
         now_unix: u64,
         raw_url: &str,
-        event_tag: String,
+        event_tag: &str,
         err_msg: String,
     ) {
         let masked = redact_webhook_url_for_display(raw_url);
         eprintln!("alert webhook delivery failed ({event_tag} -> {masked}): {err_msg}");
-        self.evaluator
-            .lock()
-            .mark_delivery_failed(&action.key, now_unix);
+        self.evaluator.lock().mark_channel_delivery_failed(
+            &action.key,
+            ChannelMask::WEBHOOK,
+            now_unix,
+        );
         let mut stats = self.stats.lock();
         stats.total_failed = stats.total_failed.saturating_add(1);
-        stats.last_event = Some(event_tag);
+        stats.last_event = Some(event_tag.to_owned());
         stats.last_error = Some(err_msg);
     }
 
-    async fn deliver_prepared(&self, prepared: &PreparedWebhookRequest) -> Result<(), String> {
-        let uri: Uri = prepared
-            .target_url
-            .parse()
-            .map_err(|_| String::from("malformed target webhook URI"))?;
-
-        let mut builder = Request::builder()
-            .method(Method::POST)
-            .uri(uri)
-            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-            .header(
-                header::USER_AGENT,
-                concat!("SilkGate-Alerts/", env!("CARGO_PKG_VERSION")),
-            );
-
-        for (name_str, val_str) in &prepared.headers {
-            let name = HeaderName::from_bytes(name_str.as_bytes())
-                .map_err(|_| String::from("invalid webhook signature header name"))?;
-            let val = HeaderValue::from_str(val_str)
-                .map_err(|_| String::from("invalid webhook signature header value"))?;
-            builder = builder.header(name, val);
-        }
-
-        let request = builder
-            .body(Full::new(Bytes::copy_from_slice(&prepared.body)))
-            .map_err(|err| format!("failed to construct webhook request: {err}"))?;
-
-        let response = tokio::time::timeout(WEBHOOK_REQUEST_TIMEOUT, self.client.request(request))
-            .await
-            .map_err(|_| String::from("webhook request timed out after 5s"))?
-            .map_err(|err| format!("webhook connection failed: {err}"))?;
-
-        let status_code = response.status().as_u16();
-        let limited = Limited::new(response.into_body(), MAX_WEBHOOK_RESPONSE_BYTES);
-        let collected = tokio::time::timeout(WEBHOOK_REQUEST_TIMEOUT, limited.collect())
-            .await
-            .map_err(|_| String::from("webhook response body timed out"))?
-            .map_err(|_| String::from("webhook response body exceeded 16 KiB limit"))?;
-
-        verify_webhook_response(prepared.resolved_format, status_code, &collected.to_bytes())
+    fn record_email_failure(
+        &self,
+        action: &PendingAlertAction,
+        now_unix: u64,
+        event_tag: &str,
+        err_msg: String,
+    ) {
+        eprintln!("alert SMTP email delivery failed ({event_tag}): {err_msg}");
+        self.evaluator.lock().mark_channel_delivery_failed(
+            &action.key,
+            ChannelMask::EMAIL,
+            now_unix,
+        );
+        let mut stats = self.stats.lock();
+        stats.email_failed = stats.email_failed.saturating_add(1);
+        stats.last_event = Some(event_tag.to_owned());
+        stats.last_email_error = Some(err_msg);
     }
 }
 
@@ -628,20 +620,24 @@ pub fn spawn_alert_monitor_loop_with_interval(
     poll_interval: Duration,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
-    let tick_duration = poll_interval.max(Duration::from_millis(100));
     tokio::spawn(async move {
+        let mut interval = tokio::time::interval(poll_interval);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let _ = interval.tick().await;
+
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => break,
-                () = alerts.wake_notify.notified() => {}
-                () = tokio::time::sleep(tick_duration) => {}
-            }
-            if *shutdown_rx.borrow() {
-                break;
-            }
-            tokio::select! {
-                _ = shutdown_rx.changed() => break,
-                () = alerts.evaluate_and_dispatch_once(&store, &metrics, &acme, &tls_listener) => {}
+                () = alerts.wake_notify.notified() => {
+                    alerts
+                        .evaluate_and_dispatch_once(&store, &metrics, &acme, &tls_listener)
+                        .await;
+                }
+                _ = interval.tick() => {
+                    alerts
+                        .evaluate_and_dispatch_once(&store, &metrics, &acme, &tls_listener)
+                        .await;
+                }
             }
         }
     })

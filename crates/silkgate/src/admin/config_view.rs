@@ -4,10 +4,11 @@ use serde::Serialize;
 
 use super::api::AdminState;
 use crate::config::{
-    AlertsConfig, BotsConfig, ChallengePageConfig, EventLogMode, GearboxConfig, GeoIpConfig,
-    LogDetail, LogScope, LoggingConfig, ProtectionMode, RouteRule, SecurityConfig, SilkGateConfig,
-    SiteConfig, TlsConfig,
+    AlertsConfig, BotsConfig, ChallengePageConfig, CustomAlertRuleConfig, EmailAlertConfig,
+    EventLogMode, GearboxConfig, GeoIpConfig, LogDetail, LogScope, LoggingConfig, ProtectionMode,
+    RouteRule, SecurityConfig, SilkGateConfig, SiteConfig, TlsConfig,
 };
+use crate::core::alerts_email::SmtpTlsMode;
 use crate::core::alerts_format::WebhookFormat;
 use crate::core::metrics::GatewayMetrics;
 use crate::proxy::acme_manager::AcmeStatusView;
@@ -113,8 +114,56 @@ impl From<&SiteConfig> for SiteView {
 }
 
 #[derive(Debug, Serialize)]
+struct EmailAlertsView {
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    smtp_host: Option<String>,
+    smtp_port: u16,
+    tls: SmtpTlsMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
+    password_configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_name: Option<String>,
+    to: Vec<String>,
+}
+
+impl From<&EmailAlertConfig> for EmailAlertsView {
+    fn from(email: &EmailAlertConfig) -> Self {
+        Self {
+            enabled: email.enabled,
+            smtp_host: email.normalized_host().map(str::to_owned),
+            smtp_port: email.smtp_port,
+            tls: email.tls,
+            username: email.normalized_username().map(str::to_owned),
+            password_configured: email.has_password(),
+            from: email
+                .from
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            from_name: email
+                .from_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            to: email.normalized_recipients(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "1:1 JSON projection of independent [alerts] toggle switches and secret state for Web Admin UI"
+)]
 struct AlertsView {
     enabled: bool,
+    webhook_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     webhook_url: Option<String>,
     secret_configured: bool,
@@ -122,24 +171,35 @@ struct AlertsView {
     locale: &'static str,
     cooldown_secs: u32,
     origin_5xx_per_min: u32,
+    blocked_403_per_min: u32,
+    api_abuse_per_min: u32,
+    admin_login_failed_per_min: u32,
     block_spike_per_min: u32,
     cert_expiry_days: u32,
     notify_resolved: bool,
+    email: EmailAlertsView,
+    rules: Vec<CustomAlertRuleConfig>,
 }
 
 impl From<&AlertsConfig> for AlertsView {
     fn from(alerts: &AlertsConfig) -> Self {
         Self {
             enabled: alerts.enabled,
+            webhook_enabled: alerts.webhook_enabled,
             webhook_url: alerts.normalized_webhook_url().map(str::to_owned),
             secret_configured: alerts.has_secret(),
             format: alerts.format,
             locale: alerts.locale.as_str(),
             cooldown_secs: alerts.cooldown_secs,
             origin_5xx_per_min: alerts.origin_5xx_per_min,
+            blocked_403_per_min: alerts.blocked_403_per_min,
+            api_abuse_per_min: alerts.api_abuse_per_min,
+            admin_login_failed_per_min: alerts.admin_login_failed_per_min,
             block_spike_per_min: alerts.block_spike_per_min,
             cert_expiry_days: alerts.cert_expiry_days,
             notify_resolved: alerts.notify_resolved,
+            email: EmailAlertsView::from(&alerts.email),
+            rules: alerts.rules.clone(),
         }
     }
 }
