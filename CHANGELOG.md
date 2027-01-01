@@ -2,6 +2,28 @@
 
 All notable user-observable changes to SilkGate are documented in this file.
 
+## v0.2.3 (2027-01-01)
+
+### Added
+
+- **Multi-Platform Anomaly Webhook Alerts (`[alerts]`)**:
+  - Add an opt-in 10-second cold-path anomaly monitor (`0` visitor request-path network I/O) with automatic format detection (`format = "auto"`) for **Feishu / Lark**, **DingTalk**, **WeCom**, **Slack**, **Discord**, **Telegram** (`chat_id` and optional `message_thread_id`), and `HMAC-SHA256`-signed generic JSON webhooks (`X-Silkgate-Timestamp` + `X-Silkgate-Signature`), complete with Feishu/DingTalk bot signing, per-site/rule cooldown suppression (`cooldown_secs`), `[Resolved]` recovery notifications (`notify_resolved`), and one-click Web Console test delivery (`POST /api/alerts/test`).
+- **Direct SMTP Email Alerts & 1-Click Provider Presets (`[alerts.email]`)**:
+  - Support native `Rustls` Implicit-TLS (`:465`) and mandatory `STARTTLS` (`:587`) SMTP email delivery (`lettre`, multipart plain-text and HTML alert cards with RFC 5322 `Message-ID` headers) independently or alongside webhooks (`webhook_enabled`), with one-click Web Console presets for **Gmail**, **QQ Mail**, **163 Mail**, **Tencent Exmail**, **Alibaba Mail**, and **Feishu Mail**, container environment overrides (`SILKGATE_ALERTS_ENABLED`, `SILKGATE_ALERT_WEBHOOK_URL`, `SILKGATE_ALERT_SECRET`, `SILKGATE_ALERT_SMTP_HOST`, `SILKGATE_ALERT_SMTP_USER`, `SILKGATE_ALERT_SMTP_PASSWORD`, `SILKGATE_ALERT_EMAIL_TO`), and live test delivery (`POST /api/alerts/email/test`).
+- **Refined Built-In Signals & Custom Per-Domain / Path Alert Rules (`[[alerts.rules]]`)**:
+  - Track enforced `HTTP 403` hard blocks (`blocked_403_per_min`), `HTTP 429` + `X-Silkgate-Sig` API rejections (`api_abuse_per_min`), and failed Web Console logins (`admin_login_failed_per_min`) separately from normal `silent` / `checkbox` browser challenges alongside origin `5xx` errors (`origin_5xx_per_min`) and standalone TLS certificate expiry / ACME renewal warnings (`cert_expiry_days`).
+  - Support up to `32` custom `1m` or `5m` rules (`[[alerts.rules]]`) scoped by exact/wildcard domain and path prefix (such as `/api/sms/*`) with per-rule thresholds, cooldowns, and channel routing (`"all" | "webhook" | "email"`).
+
+### Changed
+
+- **Standard Pure-Rust Cold-Path Protocol & CLI Crates**:
+  - Replace hand-rolled cold-path SMTP/MIME, RFC 8555 ACME v2 / JWS, ASN.1 DER X.509 SAN/validity, URL/redirect, calendar date, and CLI argument parsers with `lettre`, `instant-acme`, `x509-parser`, `url`, `time`, and `clap` on top of the existing `Tokio + Rustls + aws-lc-rs` stack (`12.1 MiB` stripped `musl` static binary, `129.9 KiB` gzipped Web Console, and explicit CLI diagnostics on unknown flags).
+
+### Security & Compatibility Notes
+
+- **100% Backward-Compatible Configuration, Pass Cookies, & ACME Account Keys**: Existing `v0.1.0`–`v0.2.2` `silkgate.toml` configurations, `master.key` visitor passes, `telemetry.json` snapshots, `./data/acme/account.key` PKCS#8 keys, and documented CLI invocations upgrade in place without migration (`alerts.enabled` defaults to `false`).
+- **Outbound Webhook & SMTP Hardening**: Pin pre-validated socket addresses on webhook and SMTP connections against DNS-rebinding TOCTOU, block cloud metadata endpoints (`169.254.0.0/16`, `100.100.100.200`, `fd00:ec2::254`), refuse unencrypted SMTP password authentication over public IPs, redact `alerts.secret` and `alerts.email.password` across TOML views and URL parse diagnostics, and zeroize credentials in memory on reload.
+
 ## v0.2.2 (2026-12-31)
 
 ### Added
