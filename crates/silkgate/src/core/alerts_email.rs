@@ -69,7 +69,7 @@ pub fn validate_email_address(raw: &str) -> Result<String, String> {
     let parsed = Address::from_str(trimmed_dot)
         .map_err(|err| format!("invalid email address `{trimmed}`: {err}"))?;
     let domain = parsed.domain().to_ascii_lowercase();
-    if domain.len() < 3 || !domain.contains('.') {
+    if domain != "localhost" && (domain.len() < 3 || !domain.contains('.')) {
         return Err(String::from("email address has an invalid domain"));
     }
     Ok(format!("{}@{domain}", parsed.user()))

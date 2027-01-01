@@ -518,7 +518,7 @@ export const zhCnMessages = {
     alertsEmailTesting: "正在发信…",
     alertsEmailTestSentSaved: "测试邮件已发出（共 {count} 位收件人），请查看收件箱或垃圾邮件文件夹。",
     alertsEmailTestSentUnsaved: "测试邮件已发出（共 {count} 位收件人）——确认收到后请点击底部「保存并立即生效」。",
-    alertsEmailReenterPasswordHint: "SMTP 服务器、加密方式或账号已变更：请重新输入对应密码或授权码后再发测试邮件。",
+    alertsEmailReenterPasswordHint: "SMTP 服务器、账号或加密保护已变更：请重新输入对应密码或授权码后再发测试邮件。",
     alertsEmailStatusSummary: "邮件已发 {sent} 封 · 失败 {failed} 次",
     alertsEmailLastErrorLabel: "最近发信失败：{error}",
     alertsThresholdsHeading: "内置告警信号与阈值（填 0 可单独关闭该项）",

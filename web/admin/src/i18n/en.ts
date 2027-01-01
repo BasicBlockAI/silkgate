@@ -519,7 +519,7 @@ export const enMessages = {
     alertsEmailTestSentUnsaved:
       "Test email delivered ({count} recipient(s)). Click Apply & Hot-Reload below to save these settings.",
     alertsEmailReenterPasswordHint:
-      "SMTP server, encryption, or username changed — re-enter the password above before sending a test email.",
+      "SMTP server, username, or TLS protection changed — re-enter the password above before sending a test email.",
     alertsEmailStatusSummary: "Email sent: {sent} · Failed: {failed}",
     alertsEmailLastErrorLabel: "Last email error: {error}",
     alertsThresholdsHeading: "Built-in trigger thresholds (set 0 to disable an item)",

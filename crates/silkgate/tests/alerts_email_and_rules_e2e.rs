@@ -461,8 +461,8 @@ async fn admin_email_test_redacts_secrets_hardens_permissions_and_blocks_passwor
             Method::POST,
             format!("http://{proxy_addr}{slug}/api/alerts/email/test"),
             Some(serde_json::json!({
-                "smtp_host": "127.0.0.1",
-                "smtp_port": plain_smtp_addr.port().saturating_add(1),
+                "smtp_host": "localhost",
+                "smtp_port": plain_smtp_addr.port(),
                 "tls": "none",
                 "username": "alerts@example.com",
                 "use_saved_password": true,

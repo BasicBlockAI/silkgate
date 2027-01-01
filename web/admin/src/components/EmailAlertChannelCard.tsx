@@ -102,14 +102,14 @@ export function EmailAlertChannelCard({
   }[draft.alertsSmtpPasswordMode];
 
   const savedHost = (savedEmail?.smtp_host ?? "").trim();
-  const savedPort = savedEmail?.smtp_port ?? 465;
   const savedTls = savedEmail?.tls ?? "implicit_tls";
   const savedUser = (savedEmail?.username ?? "").trim();
+  const downgradedToPlaintext =
+    savedTls !== "none" && draft.alertsSmtpTls === "none";
   const sameSavedOrigin =
     trimmedHost.toLowerCase() === savedHost.toLowerCase() &&
-    draft.alertsSmtpPort === savedPort &&
-    draft.alertsSmtpTls === savedTls &&
-    trimmedUser === savedUser;
+    trimmedUser === savedUser &&
+    !downgradedToPlaintext;
 
   const originChangedWhileKeepingPassword =
     passwordConfigured &&

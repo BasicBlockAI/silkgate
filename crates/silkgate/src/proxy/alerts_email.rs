@@ -165,7 +165,6 @@ pub(super) fn prepare_test_smtp_params(
         config,
         req,
         &smtp_host,
-        smtp_port,
         tls,
         username.as_deref(),
         explicit_host.is_none(),
@@ -245,7 +244,6 @@ fn resolve_test_smtp_password(
     config: &SilkGateConfig,
     req: &EmailTestRequest,
     target_host: &str,
-    target_port: u16,
     target_tls: SmtpTlsMode,
     target_username: Option<&str>,
     using_implicit_saved_host: bool,
@@ -266,16 +264,17 @@ fn resolve_test_smtp_password(
         let saved_canon_host = saved
             .normalized_host()
             .and_then(|h| validate_smtp_host(h).ok());
-        let same_target = saved_canon_host.as_deref() == Some(target_host)
-            && saved.smtp_port == target_port
-            && saved.tls == target_tls
-            && saved.normalized_username() == target_username;
-        if same_target {
+        let downgraded_to_plaintext =
+            saved.tls != SmtpTlsMode::None && target_tls == SmtpTlsMode::None;
+        let same_account = saved_canon_host.as_deref() == Some(target_host)
+            && saved.normalized_username() == target_username
+            && !downgraded_to_plaintext;
+        if same_account {
             return Ok(saved.effective_password());
         }
         if req.use_saved_password && saved.has_password() {
             return Err(AlertTestError::InvalidInput(String::from(
-                "re-enter the SMTP password when changing SMTP host, port, TLS mode, or username",
+                "re-enter the SMTP password when changing SMTP host, username, or disabling TLS",
             )));
         }
     }

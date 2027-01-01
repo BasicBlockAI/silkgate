@@ -282,6 +282,22 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn aligned_test_clock(minute_secs: u64, hour_secs: u64) -> (u64, u64) {
+        let mut now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1_780_500_000, |d| d.as_secs());
+        if now % minute_secs >= 55 {
+            std::thread::sleep(Duration::from_secs(minute_secs - (now % minute_secs) + 1));
+            now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(now + 6, |d| d.as_secs());
+        }
+        (
+            (now / minute_secs) * minute_secs,
+            (now / hour_secs) * hour_secs,
+        )
+    }
+
     #[test]
     fn full_32_site_trend_rings_persist_to_disk_and_restore_through_bounded_reader() {
         use crate::core::metrics::TrendTrafficKind;
@@ -298,12 +314,7 @@ mod tests {
         );
         let dir = std::env::temp_dir().join(unique);
         let snap_path = dir.join("telemetry-full.json");
-
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(1_780_500_000, |d| d.as_secs());
-        let aligned_min = (now / MINUTE_BUCKET_SECS) * MINUTE_BUCKET_SECS;
-        let aligned_hr = (now / HOUR_BUCKET_SECS) * HOUR_BUCKET_SECS;
+        let (aligned_min, aligned_hr) = aligned_test_clock(MINUTE_BUCKET_SECS, HOUR_BUCKET_SECS);
 
         let writer_metrics = GatewayMetrics::new();
         writer_metrics.inc_human_passed_at(aligned_min);
