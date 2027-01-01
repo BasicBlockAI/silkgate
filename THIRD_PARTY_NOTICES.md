@@ -39,10 +39,14 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
   - Copyright (c) 2018 Artyom Pavlov
 - **`aes-gcm` 0.10.3** (`Apache-2.0 OR MIT`) — <https://github.com/RustCrypto/AEADs>
   - Copyright (c) 2019 The RustCrypto Project Developers
+- **`anstyle` 1.0.15** (`MIT OR Apache-2.0`) — <https://github.com/rust-cli/anstyle>
+  - Copyright (c) Individual contributors
 - **`arc-swap` 1.9.5** (`MIT OR Apache-2.0`) — <https://github.com/vorner/arc-swap>
   - Copyright (c) 2017 arc-swap developers
 - **`array-const-fn-init` 0.1.1** (`MIT OR Apache-2.0`) — <https://github.com/haraldh/array-const-fn-init>
   - Copyright (c) 2016 - 2018 Red Hat, Inc.
+- **`asn1-rs` 0.7.2** (`MIT OR Apache-2.0`) — <https://github.com/rusticata/asn1-rs>
+  - Copyright (c) 2020-2026 Pierre Chifflier
 - **`atomic-waker` 1.1.2** (`Apache-2.0 OR MIT`) — <https://github.com/smol-rs/atomic-waker>
   - Copyright (c) 2016 Alex Crichton
   - Copyright (c) 2017 The Tokio Authors
@@ -73,6 +77,12 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
   - Copyright (c) 2019-2026 The RustCrypto Project Developers
 - **`cipher` 0.4.4** (`MIT OR Apache-2.0`) — <https://github.com/RustCrypto/traits>
   - Copyright (c) 2016-2020 RustCrypto Developers
+- **`clap` 4.6.10** (`MIT OR Apache-2.0`) — <https://github.com/clap-rs/clap>
+  - Copyright (c) Individual contributors
+- **`clap_builder` 4.6.10** (`MIT OR Apache-2.0`) — <https://github.com/clap-rs/clap>
+  - Copyright (c) Individual contributors
+- **`clap_lex` 1.1.2** (`MIT OR Apache-2.0`) — <https://github.com/clap-rs/clap>
+  - Copyright (c) Individual contributors
 - **`const-oid` 0.10.3** (`Apache-2.0 OR MIT`) — <https://github.com/RustCrypto/formats>
   - Copyright (c) 2020-2026 The RustCrypto Project Developers
 - **`cpufeatures` 0.2.17** (`MIT OR Apache-2.0`) — <https://github.com/RustCrypto/utils>
@@ -102,6 +112,8 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
 - **`data-encoding` 2.11.1** (`MIT`) — <https://github.com/ia0/data-encoding>
   - Copyright (c) 2015-2020 Julien Cretin
   - Copyright (c) 2017-2020 Google Inc.
+- **`der-parser` 10.0.0** (`MIT OR Apache-2.0`) — <https://github.com/rusticata/der-parser>
+  - Copyright (c) 2017-2026 Pierre Chifflier
 - **`deranged` 0.5.9** (`MIT OR Apache-2.0`) — <https://github.com/jhpratt/deranged>
   - Copyright (c) 2024 Jacob Pratt et al.
 - **`digest` 0.10.7** (`MIT OR Apache-2.0`) — <https://github.com/RustCrypto/traits>
@@ -111,6 +123,10 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
   - Copyright (c) 2017 Artyom Pavlov
 - **`either` 1.19.0** (`MIT OR Apache-2.0`) — <https://github.com/rayon-rs/either>
   - Copyright (c) 2015
+- **`email-encoding` 0.4.4** (`MIT`) — <https://github.com/lettre/lettre>
+  - Copyright (c) 2014 Alexis Mousset & Lettre Contributors
+- **`email_address` 0.3.1** (`MIT`) — <https://github.com/johnstonskj/rust-email_address>
+  - Copyright (c) Simon Johnston
 - **`equivalent` 1.0.3** (`Apache-2.0 OR MIT`) — <https://github.com/indexmap-rs/equivalent>
   - Copyright (c) 2016--2023
 - **`errno` 0.3.15** (`MIT OR Apache-2.0`) — <https://github.com/lambda-fairy/rust-errno>
@@ -172,6 +188,8 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
   - Copyright (c) 2018-2021 RustCrypto Developers
 - **`hmac` 0.12.1** (`MIT OR Apache-2.0`) — <https://github.com/RustCrypto/MACs>
   - Copyright (c) 2017 Artyom Pavlov
+- **`hostname` 0.4.2** (`MIT`) — <https://github.com/svartalf/hostname>
+  - Copyright (c) 2016 fengcen, svartalf
 - **`http` 1.6.0** (`MIT OR Apache-2.0`) — <https://github.com/hyperium/http>
   - Copyright 2017 http-rs authors
   - Copyright (c) 2017 http-rs authors
@@ -215,12 +233,16 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
 - **`inout` 0.1.4** (`MIT OR Apache-2.0`) — <https://github.com/RustCrypto/utils>
   - Copyright (c) 2022 The RustCrypto Project Developers
   - Copyright (c) 2022 Artyom Pavlov
+- **`instant-acme` 0.8.6** (`Apache-2.0`) — <https://github.com/djc/instant-acme>
+  - Copyright (c) 2022 Dirkjan Ochtman & instant-acme contributors
 - **`ipnet` 2.12.3** (`MIT OR Apache-2.0`) — <https://github.com/krisprice/ipnet>
   - Copyright 2017 Juniper Networks, Inc.
 - **`ipnetwork` 0.21.1** (`MIT OR Apache-2.0`) — <https://github.com/achanda/ipnetwork>
   - Copyright 2020 Developers of the ipnetwork project
 - **`itoa` 1.0.19** (`MIT OR Apache-2.0`) — <https://github.com/dtolnay/itoa>
   - Copyright (c) David Tolnay <dtolnay@gmail.com>
+- **`lettre` 0.11.27** (`MIT`) — <https://github.com/lettre/lettre>
+  - Copyright (c) 2014 Alexis Mousset & Lettre Contributors
 - **`libc` 0.2.191** (`MIT OR Apache-2.0`) — <https://github.com/rust-lang/libc>
   - Copyright (c) The Rust Project Developers
 - **`libmimalloc-sys` 0.1.49** (`MIT`) — <https://github.com/purpleprotocol/mimalloc_rust/tree/master/libmimalloc-sys>
@@ -255,6 +277,8 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
   - Copyright (c) 2014 The Rust Project Developers
 - **`once_cell` 1.21.4** (`MIT OR Apache-2.0`) — <https://github.com/matklad/once_cell>
   - Copyright (c) Aleksey Kladov <aleksey.kladov@gmail.com>
+- **`oid-registry` 0.8.1** (`MIT OR Apache-2.0`) — <https://github.com/rusticata/oid-registry>
+  - Copyright (c) 2019-2026 Pierre Chifflier
 - **`opaque-debug` 0.3.1** (`MIT OR Apache-2.0`) — <https://github.com/RustCrypto/utils>
   - Copyright (c) 2018-2024 The RustCrypto Project Developers
 - **`openssl-probe` 0.2.2** (`MIT OR Apache-2.0`) — <https://github.com/rustls/openssl-probe>
@@ -281,6 +305,8 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
 - **`prefix-trie` 0.10.2** (`MIT OR Apache-2.0`) — <https://github.com/tiborschneider/prefix-trie>
   - Copyright 2017 Juniper Networks, Inc.
   - Copyright 2022 Tibor Schneider
+- **`quoted_printable` 0.5.2** (`0BSD`) — <https://github.com/staktrace/quoted-printable>
+  - Copyright (c) Kartikaya Gupta
 - **`rand` 0.10.5** (`MIT OR Apache-2.0`) — <https://github.com/rust-random/rand>
   - Copyright 2018 Developers of the Rand project
   - Copyright (c) 2014 The Rust Project Developers
@@ -315,6 +341,8 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
 - **`rustls-pki-types` 1.16.0** (`MIT OR Apache-2.0`) — <https://github.com/rustls/pki-types>
   - Copyright 2023 Dirkjan Ochtman
   - Copyright (c) 2023 Dirkjan Ochtman <dirkjan@ochtman.nl>
+- **`rustls-platform-verifier` 0.7.1** (`MIT OR Apache-2.0`) — <https://github.com/rustls/rustls-platform-verifier>
+  - Copyright (c) 2023 Rustls Contributors
 - **`rustls-webpki` 0.103.17** (`ISC`) — <https://github.com/rustls/webpki>
   - Copyright 2015 Brian Smith.
 - **`same-file` 1.0.6** (`Unlicense/MIT`) — <https://github.com/BurntSushi/same-file>
@@ -349,6 +377,8 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
   - Copyright (c) 2014 Alex Crichton
 - **`stable_deref_trait` 1.2.1** (`MIT OR Apache-2.0`) — <https://github.com/storyyeller/stable_deref_trait>
   - Copyright (c) 2017 Robert Grosse
+- **`strsim` 0.11.1** (`MIT`) — <https://github.com/rapidfuzz/strsim-rs>
+  - Copyright (c) 2015 Danny Guo
 - **`subtle` 2.6.1** (`BSD-3-Clause`) — <https://github.com/dalek-cryptography/subtle>
   - Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
   - Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
@@ -419,6 +449,8 @@ copyright statements, upstream `NOTICE` disclosures, and full license texts.
 - **`winnow` 0.7.15** (`MIT`) — <https://github.com/winnow-rs/winnow>
 - **`writeable` 0.6.4** (`Unicode-3.0`) — <https://github.com/unicode-org/icu4x>
   - Copyright © 2020-2024 Unicode, Inc.
+- **`x509-parser` 0.18.1** (`MIT OR Apache-2.0`) — <https://github.com/rusticata/x509-parser>
+  - Copyright (c) 2017-2026 Pierre Chifflier
 - **`yasna` 0.6.0** (`MIT OR Apache-2.0`) — <https://github.com/qnighy/yasna.rs>
   - Copyright (c) 2016 Masaki Hara
 - **`yoke` 0.8.4** (`Unicode-3.0`) — <https://github.com/unicode-org/icu4x>

@@ -2,7 +2,23 @@
 
 use std::process::ExitCode;
 
+use clap::{ArgGroup, Args};
+
 use crate::proxy::NGINX_TLS_PASSTHROUGH_SNIPPET;
+
+#[derive(Debug, Clone, Copy, Args)]
+#[command(group(ArgGroup::new("target_proxy").required(true)))]
+pub(super) struct InitArgs {
+    /// Emit Nginx `auth_request` and reverse-proxy snippet.
+    #[arg(long = "nginx", group = "target_proxy")]
+    pub(super) nginx: bool,
+    /// Emit Caddy v2 `forward_auth` snippet.
+    #[arg(long = "caddy", group = "target_proxy")]
+    pub(super) caddy: bool,
+    /// Emit Traefik v3 `ForwardAuth` dynamic middleware snippet.
+    #[arg(long = "traefik", group = "target_proxy")]
+    pub(super) traefik: bool,
+}
 
 const NGINX_FORWARDAUTH_AUTH_HEAD: &str = "\
 # --- Option A: Sidecar ForwardAuth (`Nginx auth_request`) ---
@@ -186,12 +202,18 @@ pub(super) fn render_init_snippet(flag: &str) -> Option<String> {
 }
 
 /// Prints a reverse-proxy / `ForwardAuth` configuration snippet for `--nginx`, `--caddy`, or `--traefik`.
-pub(super) fn run_init(rest: &[String]) -> ExitCode {
-    if let Some(snippet) = rest.first().and_then(|flag| render_init_snippet(flag)) {
+pub(super) fn run_init(args: InitArgs) -> ExitCode {
+    let flag = if args.nginx {
+        "--nginx"
+    } else if args.caddy {
+        "--caddy"
+    } else {
+        "--traefik"
+    };
+    if let Some(snippet) = render_init_snippet(flag) {
         println!("{snippet}");
         ExitCode::SUCCESS
     } else {
-        eprintln!("usage: silkgate init <--nginx | --caddy | --traefik>");
         ExitCode::FAILURE
     }
 }

@@ -15,11 +15,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 
 use self::guard_templates::can_fast_bypass_static_assets;
 use self::weave::{WeaveOptions, weave_nginx_tree};
-use super::{admin, extract_flag_value};
+use super::admin;
 use crate::admin::credentials::AdminCredentialManager;
 use crate::config::SilkGateConfig;
 
@@ -51,25 +52,85 @@ struct NginxRuntimeOptions {
     extra_nginx_args: Vec<String>,
 }
 
-/// Dispatches `silkgate nginx <weave | supervise | healthcheck | help>`.
+#[derive(Debug, Args)]
+pub(in crate::cli) struct NginxArgs {
+    #[command(subcommand)]
+    action: NginxAction,
+}
+
+#[cfg(test)]
+#[derive(Debug, Parser)]
+#[command(name = "silkgate-nginx")]
+struct StandaloneNginxCli {
+    #[command(subcommand)]
+    action: NginxAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum NginxAction {
+    /// Parse `nginx.conf` and emit a non-destructive woven Nginx configuration tree.
+    Weave(NginxFlagArgs),
+    /// Supervise both `SilkGate` and `nginx` as a unified container entrypoint.
+    Supervise(NginxFlagArgs),
+    /// Probe both the local `SilkGate` listener and the active `nginx` master process.
+    Healthcheck(NginxFlagArgs),
+}
+
+#[derive(Debug, Clone, Default, Parser)]
+#[command(name = "silkgate-nginx-flags")]
+struct NginxFlagArgs {
+    /// Path to `silkgate.toml`.
+    #[arg(short = 'c', long = "config", value_name = "FILE")]
+    config: Option<PathBuf>,
+    /// Path to the upstream `nginx.conf` file.
+    #[arg(long = "nginx-conf", value_name = "FILE")]
+    nginx_conf: Option<PathBuf>,
+    /// Directory where woven Nginx snippets and `nginx.conf` are written.
+    #[arg(long = "out-dir", value_name = "DIR")]
+    out_dir: Option<PathBuf>,
+    /// Path to the real `nginx` executable.
+    #[arg(long = "nginx-bin", value_name = "PATH")]
+    nginx_bin: Option<PathBuf>,
+    /// Print only the woven `nginx.conf` path to stdout (used by `nginx` CLI shim).
+    #[arg(long = "print-conf")]
+    print_conf: bool,
+    /// Suppress human-readable weave summary lines.
+    #[arg(short = 'q', long = "quiet")]
+    quiet: bool,
+    /// Passthrough arguments forwarded to the supervised `nginx` daemon after `--`.
+    #[arg(last = true)]
+    extra_nginx_args: Vec<String>,
+}
+
+/// Dispatches a parsed `silkgate nginx <weave | supervise | healthcheck>` subcommand.
+pub(in crate::cli) async fn run_nginx_subcommand(args: NginxArgs) -> ExitCode {
+    dispatch_nginx_action(args.action).await
+}
+
+/// Dispatches raw `silkgate nginx ...` argument slices (used by unit tests).
+#[cfg(test)]
 pub(super) async fn run_nginx_cli(rest: &[String]) -> ExitCode {
-    let action = rest.first().map_or("help", String::as_str);
-    let tail = rest.get(1..).unwrap_or(&[]);
-
-    if matches!(action, "help" | "--help" | "-h") {
-        print!("{}", nginx_usage_text());
-        return ExitCode::SUCCESS;
+    match StandaloneNginxCli::try_parse_from(
+        std::iter::once("silkgate-nginx").chain(rest.iter().map(String::as_str)),
+    ) {
+        Ok(parsed) => dispatch_nginx_action(parsed.action).await,
+        Err(err) => super::render_clap_error(&err),
     }
+}
 
-    let options = parse_nginx_runtime_options(tail, action != "supervise");
+async fn dispatch_nginx_action(action: NginxAction) -> ExitCode {
     match action {
-        "weave" => run_weave_cli(&options),
-        "supervise" => supervise::run_supervise(options).await,
-        "healthcheck" => supervise::run_nginx_healthcheck(&options).await,
-        other => {
-            eprintln!("unknown `silkgate nginx` subcommand `{other}`");
-            print!("{}", nginx_usage_text());
-            ExitCode::FAILURE
+        NginxAction::Weave(flags) => {
+            let options = build_nginx_runtime_options(&flags, true);
+            run_weave_cli(&options)
+        }
+        NginxAction::Supervise(flags) => {
+            let options = build_nginx_runtime_options(&flags, false);
+            supervise::run_supervise(options).await
+        }
+        NginxAction::Healthcheck(flags) => {
+            let options = build_nginx_runtime_options(&flags, true);
+            supervise::run_nginx_healthcheck(&options).await
         }
     }
 }
@@ -280,29 +341,36 @@ fn load_persisted_supervisor_paths(runtime_dir: &Path) -> Option<PersistedSuperv
     serde_json::from_str(&raw).ok()
 }
 
-fn parse_nginx_runtime_options(args: &[String], honor_persisted: bool) -> NginxRuntimeOptions {
+fn build_nginx_runtime_options(
+    flags: &NginxFlagArgs,
+    honor_persisted: bool,
+) -> NginxRuntimeOptions {
     let runtime_dir = env_non_empty("SILKGATE_RUNTIME_DIR")
         .map_or_else(|| PathBuf::from(DEFAULT_NGINX_RUNTIME_DIR), PathBuf::from);
     let persisted = honor_persisted
         .then(|| load_persisted_supervisor_paths(&runtime_dir))
         .flatten();
-    resolve_nginx_runtime_options(args, persisted.as_ref(), env_non_empty)
+    resolve_nginx_options_from_flags(flags, persisted.as_ref(), env_non_empty)
 }
 
+#[cfg(test)]
 fn resolve_nginx_runtime_options(
     args: &[String],
     persisted: Option<&PersistedSupervisorPaths>,
     env_lookup: impl Fn(&str) -> Option<String>,
 ) -> NginxRuntimeOptions {
-    let split_pos = args.iter().position(|arg| arg == "--");
-    let (own_args, extra_slice) = match split_pos {
-        Some(idx) => (
-            args.get(..idx).unwrap_or(&[]),
-            args.get(idx.saturating_add(1)..).unwrap_or(&[]),
-        ),
-        None => (args, &[][..]),
-    };
+    let flags = NginxFlagArgs::try_parse_from(
+        std::iter::once("silkgate-nginx-flags").chain(args.iter().map(String::as_str)),
+    )
+    .unwrap_or_default();
+    resolve_nginx_options_from_flags(&flags, persisted, env_lookup)
+}
 
+fn resolve_nginx_options_from_flags(
+    flags: &NginxFlagArgs,
+    persisted: Option<&PersistedSupervisorPaths>,
+    env_lookup: impl Fn(&str) -> Option<String>,
+) -> NginxRuntimeOptions {
     let runtime_dir = env_lookup("SILKGATE_RUNTIME_DIR")
         .map_or_else(|| PathBuf::from(DEFAULT_NGINX_RUNTIME_DIR), PathBuf::from);
     let state_dir = env_lookup("SILKGATE_STATE_DIR")
@@ -310,22 +378,24 @@ fn resolve_nginx_runtime_options(
 
     // Explicit CLI flags win first; active supervisor paths win next over ambient container ENV defaults
     // so `docker exec ... nginx -t / -s reload` never reverts a startup `--config` / `-c` / `--out-dir` override.
-    let config_path = extract_flag_value(own_args, "--config")
-        .or_else(|| extract_flag_value(own_args, "-c"))
-        .map(PathBuf::from)
+    let config_path = flags
+        .config
+        .clone()
         .or_else(|| persisted.map(|p| p.config_path.clone()))
         .or_else(|| env_lookup("SILKGATE_CONFIG").map(PathBuf::from))
         .unwrap_or_else(|| state_dir.join("silkgate.toml"));
 
-    let nginx_conf_path = extract_flag_value(own_args, "--nginx-conf")
-        .or_else(|| extract_flag_value(extra_slice, "-c"))
-        .map(PathBuf::from)
+    let nginx_conf_path = flags
+        .nginx_conf
+        .clone()
+        .or_else(|| find_nginx_dash_c_flag(&flags.extra_nginx_args).map(PathBuf::from))
         .or_else(|| persisted.map(|p| p.nginx_conf_path.clone()))
         .or_else(|| env_lookup("SILKGATE_NGINX_CONF").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(DEFAULT_NGINX_CONF_PATH));
 
-    let output_dir = extract_flag_value(own_args, "--out-dir")
-        .map(PathBuf::from)
+    let output_dir = flags
+        .out_dir
+        .clone()
         .or_else(|| persisted.map(|p| p.output_dir.clone()))
         .or_else(|| env_lookup("SILKGATE_NGINX_OUT_DIR").map(PathBuf::from))
         .unwrap_or_else(|| runtime_dir.join("nginx"));
@@ -334,9 +404,11 @@ fn resolve_nginx_runtime_options(
         .filter(|dir| !dir.as_os_str().is_empty())
         .map_or_else(|| runtime_dir.clone(), Path::to_path_buf);
 
-    let nginx_bin = extract_flag_value(own_args, "--nginx-bin")
-        .or_else(|| env_lookup("SILKGATE_NGINX_BIN"))
-        .map_or_else(resolve_real_nginx_binary, PathBuf::from);
+    let nginx_bin = flags
+        .nginx_bin
+        .clone()
+        .or_else(|| env_lookup("SILKGATE_NGINX_BIN").map(PathBuf::from))
+        .unwrap_or_else(resolve_real_nginx_binary);
 
     let auto_inject = env_lookup("SILKGATE_AUTO_INJECT").is_none_or(|val| {
         !matches!(
@@ -344,8 +416,8 @@ fn resolve_nginx_runtime_options(
             "0" | "false" | "off" | "no"
         )
     });
-    let print_conf = own_args.iter().any(|arg| arg == "--print-conf");
-    let quiet = print_conf || own_args.iter().any(|arg| arg == "--quiet" || arg == "-q");
+    let print_conf = flags.print_conf;
+    let quiet = print_conf || flags.quiet;
 
     NginxRuntimeOptions {
         config_path,
@@ -356,8 +428,21 @@ fn resolve_nginx_runtime_options(
         auto_inject,
         quiet,
         print_conf,
-        extra_nginx_args: extra_slice.to_vec(),
+        extra_nginx_args: flags.extra_nginx_args.clone(),
     }
+}
+
+fn find_nginx_dash_c_flag(extra_args: &[String]) -> Option<String> {
+    let mut iter = extra_args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-c" {
+            return iter.next().cloned();
+        }
+        if let Some(val) = arg.strip_prefix("-c=") {
+            return Some(val.to_owned());
+        }
+    }
+    None
 }
 
 fn resolve_real_nginx_binary() -> PathBuf {
@@ -375,13 +460,4 @@ fn env_non_empty(key: &str) -> Option<String> {
         .ok()
         .map(|val| val.trim().to_owned())
         .filter(|val| !val.is_empty())
-}
-
-pub(super) const fn nginx_usage_text() -> &'static str {
-    "\
-USAGE:
-    silkgate nginx weave [--config <silkgate.toml>] [--nginx-conf </etc/nginx/nginx.conf>] [--out-dir </run/silkgate/nginx>]
-    silkgate nginx supervise [--config <silkgate.toml>] [--nginx-conf </etc/nginx/nginx.conf>] [--nginx-bin </usr/sbin/nginx>] [-- <nginx args>]
-    silkgate nginx healthcheck [--config <silkgate.toml>] [--out-dir </run/silkgate/nginx>]
-"
 }

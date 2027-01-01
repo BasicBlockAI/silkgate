@@ -7,13 +7,10 @@ use std::collections::BTreeMap;
 use super::alerts::{
     AlertEvaluationInput, AlertEvaluator, AlertThresholds, CertHealthObservation, IncidentKey,
 };
-use super::alerts_email::{
-    build_alert_mime_message, encode_rfc2047_utf8, format_rfc5322_date, validate_email_address,
-    validate_smtp_host,
-};
+use super::alerts_email::{build_alert_mime_message, validate_email_address, validate_smtp_host};
 use super::alerts_format::{
     AlertEventKind, AlertLifecycle, AlertLocale, AlertNotification, WebhookFormat,
-    prepare_webhook_request,
+    prepare_webhook_request, validate_webhook_url_and_format,
 };
 use super::alerts_signals::{
     AlertChannelTarget, AlertSignalCollector, AlertSignalEvent, AlertSignalSampleKind, ChannelMask,
@@ -426,32 +423,52 @@ fn email_validators_block_header_injection_and_mime_builder_encodes_utf8_multipa
     assert!(validate_smtp_host("metadata.google.internal").is_err());
     assert!(validate_smtp_host("smtp.qq.com:465").is_err());
 
-    let encoded_subj = encode_rfc2047_utf8("[SilkGate 告警] pay.example.com 源站 5xx 错误激增");
-    assert!(encoded_subj.starts_with("=?UTF-8?B?"));
-    for word in encoded_subj.split("\r\n ") {
-        assert!(word.len() <= 75, "RFC 2047 word exceeded 75 chars: {word}");
-    }
-    assert_eq!(
-        format_rfc5322_date(1_798_761_600),
-        "Fri, 01 Jan 2027 00:00:00 +0000"
-    );
-
     let probe = AlertNotification::test_email_probe(AlertLocale::ZhCn, 1_798_761_600);
-    let mime = String::from_utf8_lossy(&build_alert_mime_message(
+    let mime_bytes = build_alert_mime_message(
         "alerts@example.com",
-        Some("SilkGate 网关"),
+        Some("SilkGate 网关 (Oncall)"),
         &[
             String::from("ops@example.com"),
             String::from("oncall@example.com"),
         ],
         &probe,
-        42,
-    ))
-    .into_owned();
-    assert!(mime.contains("To: <ops@example.com>, <oncall@example.com>\r\n"));
-    assert!(mime.contains("Content-Type: multipart/alternative;"));
-    assert!(mime.contains("Content-Type: text/plain; charset=UTF-8\r\n"));
-    assert!(mime.contains("Content-Type: text/html; charset=UTF-8\r\n"));
+    );
+    assert!(mime_bytes.is_ok(), "unexpected MIME error: {mime_bytes:?}");
+    let mime = String::from_utf8_lossy(&mime_bytes.unwrap_or_default()).into_owned();
+    assert!(mime.contains("ops@example.com"));
+    assert!(mime.contains("oncall@example.com"));
+    assert!(mime.contains("Date: Fri, 01 Jan 2027 00:00:00 +0000"));
+    assert!(
+        mime.to_ascii_lowercase()
+            .contains("message-id: <sg-1798761600-")
+    );
+    assert!(mime.contains("@example.com>"));
+    assert!(
+        mime.to_ascii_lowercase()
+            .contains("content-type: multipart/alternative")
+    );
+
+    // Malformed webhook URL errors MUST NOT echo capability tokens embedded in the raw URL:
+    let bad_url_res = validate_webhook_url_and_format(
+        "https://hooks.slack.com:badport/services/T00/B00/TOP_SECRET_WEBHOOK_CAPABILITY",
+        WebhookFormat::Auto,
+    );
+    assert!(bad_url_res.is_err());
+    if let Err(bad_url_err) = bad_url_res {
+        assert!(
+            !bad_url_err.contains("TOP_SECRET_WEBHOOK_CAPABILITY"),
+            "URL parse error leaked webhook token: {bad_url_err}"
+        );
+    }
+    assert!(
+        mime.to_ascii_lowercase()
+            .contains("content-type: text/plain; charset=utf-8")
+    );
+    assert!(
+        mime.to_ascii_lowercase()
+            .contains("content-type: text/html; charset=utf-8")
+    );
+    assert!(mime.to_ascii_lowercase().contains("=?utf-8?b?"));
 }
 
 #[test]

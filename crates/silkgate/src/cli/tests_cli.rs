@@ -13,7 +13,7 @@ use super::init::render_init_snippet;
 use super::top::{
     build_admin_get_request, build_top_http_client, format_top_frame, is_loopback_admin_url,
 };
-use super::{extract_flag_value, format_check_summary, format_socket_bind_error, run_cli};
+use super::{format_check_summary, format_socket_bind_error, run_cli};
 use crate::admin::credentials::AdminBootstrapReport;
 use crate::config::SilkGateConfig;
 use crate::core::gearbox::GearboxGear;
@@ -95,31 +95,19 @@ fn admin_banner_and_check_summary_and_bind_hints_format_every_topology_cleanly()
         &IoError::other("other socket failure"),
     );
     assert!(other_err.contains("failed to bind proxy listener"));
-
-    // 5. `extract_flag_value` supports both `--flag val` and `--flag=val`:
-    let args = vec_strings(&["--config", "a.toml", "--base-url=http://127.0.0.1:9"]);
-    assert_eq!(
-        extract_flag_value(&args, "--config").as_deref(),
-        Some("a.toml")
-    );
-    assert_eq!(
-        extract_flag_value(&args, "--base-url").as_deref(),
-        Some("http://127.0.0.1:9")
-    );
-    assert_eq!(extract_flag_value(&args, "--missing"), None);
 }
 
 #[test]
 fn top_frame_formatter_and_request_builder_cover_all_gearbox_and_asn_badges() {
     let req_with_token = build_admin_get_request(
         "http://127.0.0.1:8080/k9m2p4x8q1w5n3r64t/api/metrics",
-        &vec_strings(&["--token", "sg_secret_token_minimum_24_chars"]),
+        Some("sg_secret_token_minimum_24_chars"),
     );
     assert!(req_with_token.is_ok());
     if let Ok(req) = req_with_token {
         assert!(req.headers().contains_key(http::header::AUTHORIZATION));
     }
-    assert!(build_admin_get_request("http://[::bad-uri", &[]).is_err());
+    assert!(build_admin_get_request("http://[::bad-uri", None).is_err());
 
     let metrics = GatewayMetrics::new();
     let mut snapshot = metrics.snapshot();
@@ -250,9 +238,30 @@ feeds_cache_file = \"{}\"
     let cfg_str = toml_path.display().to_string();
 
     assert_eq!(run_cli(&vec_strings(&["version"])).await, ExitCode::SUCCESS);
+    assert_eq!(
+        run_cli(&vec_strings(&["--version"])).await,
+        ExitCode::SUCCESS
+    );
     assert_eq!(run_cli(&vec_strings(&["--help"])).await, ExitCode::SUCCESS);
     assert_eq!(
         run_cli(&vec_strings(&["no-such-cmd"])).await,
+        ExitCode::FAILURE
+    );
+    // Unknown or misspelled flags MUST fail immediately via `clap` rather than silently falling back:
+    assert_eq!(
+        run_cli(&vec_strings(&["serve", "--confg", &cfg_str])).await,
+        ExitCode::FAILURE
+    );
+    assert_eq!(
+        run_cli(&vec_strings(&["--confg", &cfg_str])).await,
+        ExitCode::FAILURE
+    );
+    assert_eq!(
+        run_cli(&vec_strings(&["check", "--unknown-flag"])).await,
+        ExitCode::FAILURE
+    );
+    assert_eq!(
+        run_cli(&vec_strings(&["nginx", "weave", "--confg", &cfg_str])).await,
         ExitCode::FAILURE
     );
 
@@ -565,7 +574,7 @@ master_secret_file = \"{}\"
     //    MUST reject an untrusted self-signed certificate during TLS handshake:
     let metrics_url = format!("https://{bound_addr}{entry_path}/api/metrics");
     let strict_client = build_top_http_client(false)?;
-    let req = build_admin_get_request(&metrics_url, &vec_strings(&["--token", metrics_tok]))?;
+    let req = build_admin_get_request(&metrics_url, Some(metrics_tok))?;
     assert!(
         strict_client.request(req).await.is_err(),
         "strict remote TLS verifier must reject untrusted self-signed cert"

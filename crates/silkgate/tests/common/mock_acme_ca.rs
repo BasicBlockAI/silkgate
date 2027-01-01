@@ -138,13 +138,12 @@ async fn handle_mock_acme_request_inner(
         );
     }
     if (method == Method::HEAD || method == Method::GET) && path == "/new-nonce" {
-        return build_acme_response(
-            &nonce,
-            StatusCode::NO_CONTENT,
-            "application/json",
-            None,
-            Bytes::new(),
-        );
+        let status = if method == Method::HEAD {
+            StatusCode::OK
+        } else {
+            StatusCode::NO_CONTENT
+        };
+        return build_acme_response(&nonce, status, "application/json", None, Bytes::new());
     }
 
     let Ok(collected) = req.into_body().collect().await else {
@@ -223,6 +222,16 @@ async fn dispatch_mock_jws_endpoint(
             StatusCode::CREATED,
             "application/json",
             Some(format!("{}/acct/1", ca.base_url)),
+            Bytes::from_static(br#"{"status":"valid"}"#),
+        );
+    }
+
+    if path.starts_with("/acct/") {
+        return build_acme_response(
+            nonce,
+            StatusCode::OK,
+            "application/json",
+            Some(format!("{}{path}", ca.base_url)),
             Bytes::from_static(br#"{"status":"valid"}"#),
         );
     }
@@ -324,18 +333,24 @@ fn handle_mock_authz(ca: &MockAcmeCa, order_id: &str, nonce: &str) -> Response<F
         .as_ref()
         .map(|detail| json!({"type":"urn:ietf:params:acme:error:connection","detail": detail}));
     let body = json!({
+        "identifier": {
+            "type": "dns",
+            "value": st.domain,
+        },
         "status": status_str,
         "challenges": [
             {
                 "type": "http-01",
                 "url": format!("{}/chal/{order_id}/http", ca.base_url),
                 "token": st.token,
+                "status": status_str,
                 "error": err_obj,
             },
             {
                 "type": "tls-alpn-01",
                 "url": format!("{}/chal/{order_id}/alpn", ca.base_url),
                 "token": st.token,
+                "status": status_str,
                 "error": err_obj,
             }
         ]
@@ -393,12 +408,24 @@ async fn handle_mock_challenge(ca: &MockAcmeCa, rest: &str, nonce: &str) -> Resp
             Err(err) => entry.authz_failed = Some(err),
         }
     }
+    let chal_type = if kind == "http" {
+        "http-01"
+    } else {
+        "tls-alpn-01"
+    };
+    let chal_body = json!({
+        "type": chal_type,
+        "url": format!("{}/chal/{order_id}/{kind}", ca.base_url),
+        "token": st.token,
+        "status": "processing",
+    })
+    .to_string();
     build_acme_response(
         nonce,
         StatusCode::OK,
         "application/json",
         None,
-        Bytes::from_static(br#"{"status":"processing"}"#),
+        Bytes::from(chal_body),
     )
 }
 

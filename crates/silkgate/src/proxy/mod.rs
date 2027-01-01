@@ -2,10 +2,8 @@
 
 pub(crate) mod acme_cert;
 mod acme_client;
-mod acme_jws;
 pub mod acme_manager;
 pub mod acme_redirect;
-mod acme_session;
 pub(crate) mod admin_mount;
 pub mod alerts;
 pub mod alerts_email;

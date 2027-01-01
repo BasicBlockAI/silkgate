@@ -25,14 +25,14 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoServerBuilder;
 use parking_lot::Mutex;
 use rcgen::{CertificateParams, DistinguishedName, KeyPair};
+use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use silkgate::admin::credentials::AdminCredentialManager;
 use silkgate::config::{
     ConfigStore, CustomAlertRuleConfig, MasterSecret, ProtectionMode, RouteGateLevel, RouteRule,
     SilkGateConfig,
 };
-use silkgate::core::alerts_email::{SmtpTlsMode, build_alert_mime_message};
+use silkgate::core::alerts_email::{SmtpTlsMode, build_alert_email_message};
 use silkgate::core::alerts_format::{AlertLocale, AlertNotification};
 use silkgate::core::alerts_signals::{AlertChannelTarget, CustomAlertSignal};
 use silkgate::core::metrics::GatewayMetrics;
@@ -41,7 +41,7 @@ use silkgate::proxy::alerts::spawn_alert_monitor_loop_with_interval;
 use silkgate::proxy::fcrdns::FcrDnsVerifier;
 use silkgate::proxy::handlers::ProxyRuntime;
 use silkgate::proxy::listener::serve_reloadable_tcp_listener;
-use silkgate::proxy::smtp::{SmtpDeliveryParams, deliver_smtp_email_with_tls_config};
+use silkgate::proxy::smtp::{SmtpDeliveryParams, deliver_smtp_email_with_root_certs};
 use silkgate::proxy::sni_tls::ListenerTlsReloadHandle;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -79,7 +79,7 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     ))
 }
 
-fn build_loopback_tls_pair() -> TestResult<(Arc<ServerConfig>, Arc<ClientConfig>)> {
+fn build_loopback_tls_pair() -> TestResult<(Arc<ServerConfig>, CertificateDer<'static>)> {
     let mut params = CertificateParams::new(vec![String::from("localhost")])?;
     params.distinguished_name = DistinguishedName::new();
     params
@@ -95,14 +95,7 @@ fn build_loopback_tls_pair() -> TestResult<(Arc<ServerConfig>, Arc<ClientConfig>
             .with_no_client_auth()
             .with_single_cert(vec![cert_der.clone()], key_der)?,
     );
-    let mut roots = RootCertStore::empty();
-    roots.add(cert_der)?;
-    let client_cfg = Arc::new(
-        ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
-    );
-    Ok((server_cfg, client_cfg))
+    Ok((server_cfg, cert_der))
 }
 
 async fn handle_smtp_commands<S>(
@@ -308,7 +301,7 @@ async fn spawn_simple_webhook_counter(
 async fn smtp_implicit_tls_and_starttls_handshakes_authenticate_and_deliver_mime() -> TestResult {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let (server_tls, client_tls) = build_loopback_tls_pair()?;
+    let (server_tls, root_cert_der) = build_loopback_tls_pair()?;
 
     for (mode, transport) in [
         (SmtpTlsMode::ImplicitTls, MockSmtpTransport::ImplicitTls),
@@ -322,25 +315,22 @@ async fn smtp_implicit_tls_and_starttls_handshakes_authenticate_and_deliver_mime
         )
         .await?;
         let probe = AlertNotification::test_email_probe(AlertLocale::ZhCn, 1_798_761_600);
-        let mime = build_alert_mime_message(
+        let message = build_alert_email_message(
             "alerts@example.com",
             Some("SilkGate"),
             &[String::from("ops@example.com")],
             &probe,
-            7,
-        );
-        deliver_smtp_email_with_tls_config(
+        )?;
+        deliver_smtp_email_with_root_certs(
             SmtpDeliveryParams {
                 smtp_host: String::from("localhost"),
                 smtp_port: tls_addr.port(),
                 tls: mode,
                 username: Some(String::from("alerts@example.com")),
                 password: Some(Zeroizing::new(String::from("tls_app_code_99"))),
-                from_addr: String::from("alerts@example.com"),
-                to_addrs: vec![String::from("ops@example.com")],
-                mime_message: mime,
+                message,
             },
-            Some(Arc::clone(&client_tls)),
+            std::slice::from_ref(&root_cert_der),
         )
         .await?;
         assert_eq!(tls_captured.lock().len(), 1);
@@ -355,6 +345,25 @@ async fn smtp_implicit_tls_and_starttls_handshakes_authenticate_and_deliver_mime
 
     let _ = shutdown_tx.send(true);
     Ok(())
+}
+
+fn build_admin_json_req(
+    method: Method,
+    uri: String,
+    body_json: Option<serde_json::Value>,
+) -> TestResult<Request<Full<Bytes>>> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {ADMIN_BEARER}"));
+    let payload = match body_json {
+        Some(val) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Bytes::from(val.to_string())
+        }
+        None => Bytes::new(),
+    };
+    Ok(builder.body(Full::new(payload))?)
 }
 
 #[tokio::test]
@@ -398,30 +407,24 @@ async fn admin_email_test_redacts_secrets_hardens_permissions_and_blocks_passwor
 
     let client: TestHttpClient = Client::builder(TokioExecutor::new()).build_http();
     let put_res = client
-        .request(
-            Request::builder()
-                .method(Method::PUT)
-                .uri(format!("http://{proxy_addr}{slug}/api/config"))
-                .header(header::AUTHORIZATION, format!("Bearer {ADMIN_BEARER}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Full::new(Bytes::from(
-                    serde_json::json!({
-                        "alerts": {
-                            "enabled": true,
-                            "email": {
-                                "enabled": true,
-                                "smtp_host": "127.0.0.1",
-                                "smtp_port": plain_smtp_addr.port(),
-                                "tls": "none",
-                                "username": "alerts@example.com",
-                                "password": "saved_smtp_secret_2027",
-                                "to": ["ops@example.com", "oncall@example.com"]
-                            }
-                        }
-                    })
-                    .to_string(),
-                )))?,
-        )
+        .request(build_admin_json_req(
+            Method::PUT,
+            format!("http://{proxy_addr}{slug}/api/config"),
+            Some(serde_json::json!({
+                "alerts": {
+                    "enabled": true,
+                    "email": {
+                        "enabled": true,
+                        "smtp_host": "127.0.0.1",
+                        "smtp_port": plain_smtp_addr.port(),
+                        "tls": "none",
+                        "username": "alerts@example.com",
+                        "password": "saved_smtp_secret_2027",
+                        "to": ["ops@example.com", "oncall@example.com"]
+                    }
+                }
+            })),
+        )?)
         .await?;
     assert_eq!(put_res.status(), StatusCode::OK);
     let view_bytes = put_res.into_body().collect().await?.to_bytes();
@@ -441,12 +444,11 @@ async fn admin_email_test_redacts_secrets_hardens_permissions_and_blocks_passwor
     }
 
     let toml_res = client
-        .request(
-            Request::builder()
-                .uri(format!("http://{proxy_addr}{slug}/api/config/toml"))
-                .header(header::AUTHORIZATION, format!("Bearer {ADMIN_BEARER}"))
-                .body(Full::new(Bytes::new()))?,
-        )
+        .request(build_admin_json_req(
+            Method::GET,
+            format!("http://{proxy_addr}{slug}/api/config/toml"),
+            None,
+        )?)
         .await?;
     let toml_body =
         String::from_utf8_lossy(&toml_res.into_body().collect().await?.to_bytes()).into_owned();
@@ -455,45 +457,34 @@ async fn admin_email_test_redacts_secrets_hardens_permissions_and_blocks_passwor
 
     // Cross-server saved-password exfiltration attempt MUST be rejected with HTTP 400:
     let exfil_res = client
-        .request(
-            Request::builder()
-                .method(Method::POST)
-                .uri(format!("http://{proxy_addr}{slug}/api/alerts/email/test"))
-                .header(header::AUTHORIZATION, format!("Bearer {ADMIN_BEARER}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Full::new(Bytes::from(
-                    serde_json::json!({
-                        "smtp_host": "127.0.0.1",
-                        "smtp_port": plain_smtp_addr.port().saturating_add(1),
-                        "tls": "none",
-                        "username": "alerts@example.com",
-                        "use_saved_password": true,
-                        "to": ["attacker@evil.example"]
-                    })
-                    .to_string(),
-                )))?,
-        )
+        .request(build_admin_json_req(
+            Method::POST,
+            format!("http://{proxy_addr}{slug}/api/alerts/email/test"),
+            Some(serde_json::json!({
+                "smtp_host": "127.0.0.1",
+                "smtp_port": plain_smtp_addr.port().saturating_add(1),
+                "tls": "none",
+                "username": "alerts@example.com",
+                "use_saved_password": true,
+                "to": ["attacker@evil.example"]
+            })),
+        )?)
         .await?;
     assert_eq!(exfil_res.status(), StatusCode::BAD_REQUEST);
     assert_eq!(plain_captured.lock().len(), 0);
 
     // Valid test email probe using saved password delivers multipart UTF-8 email to both recipients:
     let test_ok_res = client
-        .request(
-            Request::builder()
-                .method(Method::POST)
-                .uri(format!("http://{proxy_addr}{slug}/api/alerts/email/test"))
-                .header(header::AUTHORIZATION, format!("Bearer {ADMIN_BEARER}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Full::new(Bytes::from(
-                    serde_json::json!({ "use_saved_password": true }).to_string(),
-                )))?,
-        )
+        .request(build_admin_json_req(
+            Method::POST,
+            format!("http://{proxy_addr}{slug}/api/alerts/email/test"),
+            Some(serde_json::json!({ "use_saved_password": true })),
+        )?)
         .await?;
     assert_eq!(test_ok_res.status(), StatusCode::OK);
     assert_eq!(plain_captured.lock().len(), 1);
     if let Some(mail) = plain_captured.lock().first() {
-        assert_eq!(mail.mail_from, "<alerts@example.com>");
+        assert!(mail.mail_from.starts_with("<alerts@example.com>"));
         assert_eq!(
             mail.rcpt_to,
             vec![
@@ -501,7 +492,11 @@ async fn admin_email_test_redacts_secrets_hardens_permissions_and_blocks_passwor
                 String::from("<oncall@example.com>")
             ]
         );
-        assert!(mail.raw_mime.contains("multipart/alternative"));
+        assert!(
+            mail.raw_mime
+                .to_ascii_lowercase()
+                .contains("multipart/alternative")
+        );
     }
 
     let _ = shutdown_tx.send(true);

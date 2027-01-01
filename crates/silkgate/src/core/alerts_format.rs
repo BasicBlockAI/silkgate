@@ -10,13 +10,11 @@ pub use super::alerts_types::{
     AlertEventKind, AlertLifecycle, AlertLocale, AlertMetricsPayload, AlertNotification,
     ResolvedWebhookFormat, WebhookFormat, format_utc_timestamp,
 };
-use super::alerts_url::{
-    ParsedHttpUrl, extract_telegram_target, parse_http_url, percent_encode_query_value,
-};
 pub use super::alerts_url::{
     canonical_webhook_target, detect_webhook_format_from_url, is_forbidden_webhook_ip,
     is_official_public_bot_host, redact_webhook_url_for_display, validate_webhook_url_and_format,
 };
+use super::alerts_url::{extract_telegram_target, parse_http_url, percent_encode_query_value};
 
 /// Complete serialized HTTP `POST` request produced by [`prepare_webhook_request`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +45,7 @@ pub fn prepare_webhook_request(
     let parsed = parse_http_url(raw_url)?;
     let clean_secret = secret.map(str::trim).filter(|s| !s.is_empty());
     let timestamp_secs = timestamp_ms / 1_000;
-    let base_url = format_base_url(parsed);
+    let base_url = parsed.to_string();
 
     let title = notification.render_title();
     let lines = notification.render_summary_lines();
@@ -58,9 +56,14 @@ pub fn prepare_webhook_request(
         ResolvedWebhookFormat::Feishu => {
             build_feishu_request(base_url, clean_secret, timestamp_secs, &full_plain)
         }
-        ResolvedWebhookFormat::Dingtalk => {
-            build_dingtalk_request(parsed, base_url, clean_secret, timestamp_ms, &title, &lines)
-        }
+        ResolvedWebhookFormat::Dingtalk => build_dingtalk_request(
+            &parsed,
+            base_url,
+            clean_secret,
+            timestamp_ms,
+            &title,
+            &lines,
+        ),
         ResolvedWebhookFormat::Wecom => {
             build_wecom_request(base_url, clean_secret, timestamp_secs, &title, &lines)
         }
@@ -72,14 +75,14 @@ pub fn prepare_webhook_request(
             ResolvedWebhookFormat::Slack,
         ),
         ResolvedWebhookFormat::Discord => build_simple_body_request(
-            ensure_discord_wait_query(parsed, base_url),
+            ensure_discord_wait_query(parsed),
             clean_secret,
             timestamp_secs,
             &serde_json::json!({ "content": truncate_chars(&full_plain, 1_900) }),
             ResolvedWebhookFormat::Discord,
         ),
         ResolvedWebhookFormat::Telegram => {
-            let (chat_id, thread_id) = extract_telegram_target(parsed.query)?;
+            let (chat_id, thread_id) = extract_telegram_target(&parsed)?;
             let mut payload = serde_json::json!({
                 "chat_id": chat_id,
                 "text": truncate_chars(&full_plain, 4_000),
@@ -115,34 +118,14 @@ pub fn prepare_webhook_request(
     }
 }
 
-fn format_base_url(parsed: ParsedHttpUrl<'_>) -> String {
-    match parsed.query {
-        Some(q) if !q.is_empty() => {
-            format!(
-                "{}://{}{}?{q}",
-                parsed.scheme, parsed.authority, parsed.path
-            )
-        }
-        _ => format!("{}://{}{}", parsed.scheme, parsed.authority, parsed.path),
-    }
-}
-
-fn ensure_discord_wait_query(parsed: ParsedHttpUrl<'_>, mut url: String) -> String {
-    let has_wait = parsed.query.is_some_and(|q| {
-        q.split('&')
-            .filter_map(|pair| pair.split_once('=').map(|(k, _)| k))
-            .any(|k| k.eq_ignore_ascii_case("wait"))
-    });
+fn ensure_discord_wait_query(mut parsed: url::Url) -> String {
+    let has_wait = parsed
+        .query_pairs()
+        .any(|(key, _)| key.eq_ignore_ascii_case("wait"));
     if !has_wait {
-        let sep = if parsed.query.is_some_and(|q| !q.is_empty()) {
-            '&'
-        } else {
-            '?'
-        };
-        url.push(sep);
-        url.push_str("wait=true");
+        parsed.query_pairs_mut().append_pair("wait", "true");
     }
-    url
+    parsed.into()
 }
 
 fn build_feishu_request(
@@ -174,7 +157,7 @@ fn build_feishu_request(
 }
 
 fn build_dingtalk_request(
-    parsed: ParsedHttpUrl<'_>,
+    parsed: &url::Url,
     base_url: String,
     clean_secret: Option<&str>,
     timestamp_ms: u64,
@@ -183,7 +166,7 @@ fn build_dingtalk_request(
 ) -> Result<PreparedWebhookRequest, String> {
     let target_url = if let Some(sec) = clean_secret {
         let encoded_sign = compute_dingtalk_encoded_sign(timestamp_ms, sec);
-        let sep = if parsed.query.is_some_and(|q| !q.is_empty()) {
+        let sep = if parsed.query().is_some_and(|q| !q.is_empty()) {
             '&'
         } else {
             '?'

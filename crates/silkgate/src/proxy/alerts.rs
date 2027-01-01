@@ -3,7 +3,6 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -158,7 +157,6 @@ pub struct AlertDispatcher {
     stats: Mutex<DeliveryRuntimeStats>,
     test_semaphore: Semaphore,
     last_test_at: Mutex<Option<Instant>>,
-    mail_nonce_seq: AtomicU64,
     wake_notify: Notify,
 }
 
@@ -187,7 +185,6 @@ impl AlertDispatcher {
             stats: Mutex::new(DeliveryRuntimeStats::default()),
             test_semaphore: Semaphore::new(1),
             last_test_at: Mutex::new(None),
-            mail_nonce_seq: AtomicU64::new(1),
             wake_notify: Notify::new(),
         }
     }
@@ -326,8 +323,7 @@ impl AlertDispatcher {
             return Err(AlertTestError::InProgress);
         };
         let now_secs = unix_now_secs().max(1);
-        let nonce_id = self.mail_nonce_seq.fetch_add(1, Ordering::Relaxed);
-        let (smtp_params, rcpt_count) = prepare_test_smtp_params(config, &req, now_secs, nonce_id)?;
+        let (smtp_params, rcpt_count) = prepare_test_smtp_params(config, &req, now_secs)?;
 
         self.enforce_outbound_test_rate_limit()?;
 
@@ -466,8 +462,7 @@ impl AlertDispatcher {
         now_unix: u64,
         event_tag: &str,
     ) {
-        let nonce_id = self.mail_nonce_seq.fetch_add(1, Ordering::Relaxed);
-        let params = match prepare_background_smtp_params(config, &action.notification, nonce_id) {
+        let params = match prepare_background_smtp_params(config, &action.notification) {
             Ok(p) => p,
             Err(err_msg) => {
                 self.record_email_failure(action, now_unix, event_tag, err_msg);

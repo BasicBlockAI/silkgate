@@ -1,12 +1,13 @@
-//! Pure SMTP target validation, RFC 2047 UTF-8 `Base64` header encoding, and RFC 5322
-//! `multipart/alternative` (`text/plain` + inline-styled `text/html`) MIME message builder.
+//! Pure SMTP target validation and RFC 5322 `multipart/alternative` (`text/plain` + inline-styled
+//! `text/html`) email construction backed by [`lettre::Message`] (`0` network/OS I/O imports).
 
 use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::str::FromStr;
+use std::time::{Duration, SystemTime};
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use lettre::Address;
+use lettre::message::{Mailbox, Message, MultiPart};
 use serde::{Deserialize, Serialize};
 
 use super::alerts_types::{AlertLifecycle, AlertLocale, AlertNotification};
@@ -23,7 +24,7 @@ pub enum SmtpTlsMode {
     #[default]
     #[serde(alias = "tls", alias = "ssl")]
     ImplicitTls,
-    /// Opportunistic-turned-mandatory `STARTTLS` upgrade (standard on port `587`).
+    /// Mandatory `STARTTLS` upgrade (standard on port `587`; aborts rather than downgrading).
     #[serde(alias = "start_tls")]
     Starttls,
     /// Unencrypted TCP (allowed only for loopback or private intranet relays such as local `Postfix` on `:25`).
@@ -43,8 +44,8 @@ impl SmtpTlsMode {
     }
 }
 
-/// Validates and normalizes an email address (`local@domain`), forbidding `CRLF`, whitespace,
-/// angle brackets, colons, or control characters to prevent SMTP command and MIME header injection.
+/// Validates and normalizes an email address (`local@domain`) via [`lettre::Address`], forbidding
+/// control bytes, whitespace, or header-delimiter characters.
 ///
 /// # Errors
 ///
@@ -64,32 +65,14 @@ pub fn validate_email_address(raw: &str) -> Result<String, String> {
             "email address must contain valid ASCII characters without spaces or angle brackets",
         ));
     }
-    let Some((local, domain)) = trimmed.rsplit_once('@') else {
-        return Err(String::from("email address must contain `@`"));
-    };
-    if local.is_empty()
-        || local.len() > 64
-        || local.starts_with('.')
-        || local.ends_with('.')
-        || local.contains("..")
-        || local.contains('@')
-    {
-        return Err(String::from("email address has an invalid local part"));
-    }
-    let clean_domain = domain.trim_end_matches('.');
-    if clean_domain.len() < 3
-        || !clean_domain.contains('.')
-        || clean_domain.starts_with('.')
-        || clean_domain.starts_with('-')
-        || clean_domain.ends_with('-')
-        || clean_domain.contains("..")
-        || !clean_domain
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-    {
+    let trimmed_dot = trimmed.trim_end_matches('.');
+    let parsed = Address::from_str(trimmed_dot)
+        .map_err(|err| format!("invalid email address `{trimmed}`: {err}"))?;
+    let domain = parsed.domain().to_ascii_lowercase();
+    if domain.len() < 3 || !domain.contains('.') {
         return Err(String::from("email address has an invalid domain"));
     }
-    Ok(format!("{local}@{}", clean_domain.to_ascii_lowercase()))
+    Ok(format!("{}@{domain}", parsed.user()))
 }
 
 /// Validates and canonicalizes an SMTP server hostname or IP literal (without `:port` or scheme),
@@ -170,140 +153,73 @@ pub fn sanitize_display_name(raw: &str) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
-/// Encodes a header phrase (`Subject` or non-ASCII display name) into RFC 2047 `=?UTF-8?B?...?=`
-/// words (`<= 75` ASCII chars per encoded-word, never splitting multi-byte UTF-8 codepoints).
-#[must_use]
-pub fn encode_rfc2047_utf8(input: &str) -> String {
-    let clean: String = input.chars().filter(|c| !c.is_control()).collect();
-    if clean.is_empty() {
-        return String::new();
+/// Builds a strongly typed RFC 5322 [`lettre::Message`] containing `multipart/alternative`
+/// (`text/plain` + inline-styled `text/html`) bodies and RFC 2047 internationalized headers.
+///
+/// # Errors
+///
+/// Returns an error string if any sender or recipient address fails [`lettre::Address`] validation.
+pub fn build_alert_email_message(
+    from_addr: &str,
+    from_name: Option<&str>,
+    to_addrs: &[String],
+    notification: &AlertNotification,
+) -> Result<Message, String> {
+    if to_addrs.is_empty() {
+        return Err(String::from("at least one recipient email is required"));
     }
-    if clean.is_ascii()
-        && clean.len() <= 64
-        && clean
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b' ' || b == b'-' || b == b'_')
-    {
-        return clean;
+    let clean_from = validate_email_address(from_addr)?;
+    let parsed_from = Address::from_str(&clean_from)
+        .map_err(|err| format!("invalid sender email `{from_addr}`: {err}"))?;
+    let display_name = from_name
+        .and_then(sanitize_display_name)
+        .or_else(|| Some(String::from("SilkGate")));
+
+    let title = notification.render_title();
+    let lines = notification.render_summary_lines();
+    let plain_body = format!("{title}\n\n{}\n", lines.join("\n"));
+    let html_body = render_alert_html_card(&title, &lines, notification);
+
+    let msg_time = SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(notification.timestamp_unix))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let msg_id = format!(
+        "<sg-{}-{:032x}@{}>",
+        notification.timestamp_unix,
+        rand::random::<u128>(),
+        parsed_from.domain()
+    );
+
+    let mut builder = Message::builder()
+        .from(Mailbox::new(display_name, parsed_from))
+        .message_id(Some(msg_id))
+        .date(msg_time)
+        .subject(&title);
+
+    for raw_to in to_addrs {
+        let clean_to = validate_email_address(raw_to)?;
+        let parsed_to = Address::from_str(&clean_to)
+            .map_err(|err| format!("invalid recipient email `{raw_to}`: {err}"))?;
+        builder = builder.to(Mailbox::new(None, parsed_to));
     }
-    let mut words = Vec::new();
-    let mut chunk_start = 0_usize;
-    let mut chunk_len = 0_usize;
-    for (idx, ch) in clean.char_indices() {
-        let ch_len = ch.len_utf8();
-        // 42 raw UTF-8 bytes -> 56 Base64 chars + 12 wrapper chars = 68 chars (<= 75 RFC 2047 cap).
-        if chunk_len + ch_len > 42 && chunk_len > 0 {
-            if let Some(slice) = clean.get(chunk_start..idx) {
-                words.push(format!("=?UTF-8?B?{}?=", BASE64_STANDARD.encode(slice)));
-            }
-            chunk_start = idx;
-            chunk_len = 0;
-        }
-        chunk_len += ch_len;
-    }
-    if let Some(tail) = clean.get(chunk_start..)
-        && !tail.is_empty()
-    {
-        words.push(format!("=?UTF-8?B?{}?=", BASE64_STANDARD.encode(tail)));
-    }
-    words.join("\r\n ")
+
+    builder
+        .multipart(MultiPart::alternative_plain_html(plain_body, html_body))
+        .map_err(|err| format!("failed to build RFC 5322 email message: {err}"))
 }
 
-/// Formats a Unix timestamp as an RFC 5322 `Date` header (`Thu, 01 Jan 2027 04:00:00 +0000`).
-#[must_use]
-pub fn format_rfc5322_date(unix_secs: u64) -> String {
-    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let days = i64::try_from(unix_secs / 86_400).unwrap_or(0);
-    let rem = unix_secs % 86_400;
-    let hour = rem / 3_600;
-    let minute = (rem % 3_600) / 60;
-    let second = rem % 60;
-
-    let wday_idx = usize::try_from((days + 4).rem_euclid(7)).unwrap_or(4);
-    let wday = WEEKDAYS.get(wday_idx).copied().unwrap_or("Thu");
-
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month_num = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month_num <= 2 { y + 1 } else { y };
-    let month_idx = usize::try_from((month_num - 1).clamp(0, 11)).unwrap_or(0);
-    let month_abbr = MONTHS.get(month_idx).copied().unwrap_or("Jan");
-
-    format!("{wday}, {day:02} {month_abbr} {year:04} {hour:02}:{minute:02}:{second:02} +0000")
-}
-
-/// Builds a complete RFC 5322 `multipart/alternative` (`text/plain` + `text/html`) email payload
-/// with `CRLF` line endings and `76`-char `Base64` body lines (excluding the SMTP `\r\n.\r\n` terminator).
-#[must_use]
+/// Formats a complete RFC 5322 `multipart/alternative` MIME payload as raw bytes via [`lettre`].
+///
+/// # Errors
+///
+/// Returns an error string if any sender or recipient address is invalid.
 pub fn build_alert_mime_message(
     from_addr: &str,
     from_name: Option<&str>,
     to_addrs: &[String],
     notification: &AlertNotification,
-    nonce_id: u64,
-) -> Vec<u8> {
-    let title = notification.render_title();
-    let lines = notification.render_summary_lines();
-    let plain_body = format!("{title}\r\n\r\n{}\r\n", lines.join("\r\n"));
-    let html_body = render_alert_html_card(&title, &lines, notification);
-
-    let from_domain = from_addr
-        .rsplit_once('@')
-        .map_or("silkgate.local", |(_, dom)| dom);
-    let from_header = match from_name.and_then(sanitize_display_name) {
-        Some(name) => format!("{} <{from_addr}>", encode_rfc2047_utf8(&name)),
-        None => format!("SilkGate <{from_addr}>"),
-    };
-    let to_header = to_addrs
-        .iter()
-        .map(|addr| format!("<{addr}>"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let date_header = format_rfc5322_date(notification.timestamp_unix);
-    let subject_header = encode_rfc2047_utf8(&title);
-    let boundary = format!("sg_mime_{:016x}_{}", nonce_id, notification.timestamp_unix);
-    let msg_id = format!(
-        "<sg-{}-{nonce_id:016x}@{from_domain}>",
-        notification.timestamp_unix
-    );
-
-    let mut msg = String::with_capacity(plain_body.len() * 2 + html_body.len() * 2 + 512);
-    let _ = write!(
-        msg,
-        "From: {from_header}\r\nTo: {to_header}\r\nDate: {date_header}\r\nMessage-ID: {msg_id}\r\nSubject: {subject_header}\r\nMIME-Version: 1.0\r\nAuto-Submitted: auto-generated\r\nContent-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
-    );
-    append_wrapped_base64(plain_body.as_bytes(), &mut msg);
-
-    let _ = write!(
-        msg,
-        "--{boundary}\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
-    );
-    append_wrapped_base64(html_body.as_bytes(), &mut msg);
-
-    let _ = write!(msg, "--{boundary}--\r\n");
-    msg.into_bytes()
-}
-
-fn append_wrapped_base64(bytes: &[u8], out: &mut String) {
-    let encoded = BASE64_STANDARD.encode(bytes);
-    let mut offset = 0_usize;
-    while offset < encoded.len() {
-        let end = (offset + 76).min(encoded.len());
-        if let Some(line) = encoded.get(offset..end) {
-            out.push_str(line);
-            out.push_str("\r\n");
-        }
-        offset = end;
-    }
+) -> Result<Vec<u8>, String> {
+    Ok(build_alert_email_message(from_addr, from_name, to_addrs, notification)?.formatted())
 }
 
 fn render_alert_html_card(

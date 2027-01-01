@@ -1,12 +1,13 @@
 //! Gateway daemon startup (`silkgate serve`), socket listener orchestration, and Unix `SIGHUP`/`SIGTERM`/`SIGQUIT` handling.
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use super::{admin, format_socket_bind_error, resolve_config_path};
+use super::{admin, format_socket_bind_error, resolve_optional_config_path};
 use crate::admin::credentials::{AdminBootstrapReport, AdminCredentialManager};
 use crate::admin::telemetry_store::{TelemetrySnapshotStore, spawn_telemetry_flush_loop};
 use crate::config::{ConfigError, ConfigStore, MasterSecret, SilkGateConfig};
@@ -100,8 +101,10 @@ impl RunningGateway {
     }
 }
 
-pub(super) fn load_serve_config_store(args: &[String]) -> Result<Arc<ConfigStore>, ExitCode> {
-    match resolve_config_path(args) {
+pub(super) fn load_serve_config_store(
+    explicit_config: Option<&Path>,
+) -> Result<Arc<ConfigStore>, ExitCode> {
+    match resolve_optional_config_path(explicit_config) {
         Some(path) => match ConfigStore::from_file_with_env(path.clone()) {
             Ok(loaded_store) => Ok(Arc::new(loaded_store)),
             Err(err) => {
@@ -315,8 +318,8 @@ pub(super) async fn start_gateway_listeners(
     })
 }
 
-pub(super) async fn run_serve(args: &[String]) -> ExitCode {
-    let store = match load_serve_config_store(args) {
+pub(super) async fn run_serve(explicit_config: Option<&Path>) -> ExitCode {
+    let store = match load_serve_config_store(explicit_config) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };

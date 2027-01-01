@@ -3,12 +3,14 @@
 
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use clap::Args;
 use http::{HeaderValue, Request, Uri, header};
 use http_body_util::{BodyExt, Full};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
@@ -18,7 +20,7 @@ use hyper_util::rt::TokioExecutor;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use super::{extract_flag_value, load_cli_config_or_default};
+use super::load_cli_config_or_default;
 use crate::admin::credentials::{ADMIN_SESSION_COOKIE_NAME, AdminCredentialManager};
 use crate::config::MasterSecret;
 use crate::core::gearbox::GearboxGear;
@@ -47,8 +49,27 @@ struct ResolvedTopTarget {
     is_local_daemon: bool,
 }
 
+#[derive(Debug, Clone, Default, Args)]
+pub(super) struct TopArgs {
+    /// Path to `silkgate.toml`.
+    #[arg(short = 'c', long = "config", value_name = "FILE")]
+    pub(super) config: Option<PathBuf>,
+    /// Explicit Web Admin base URL (`http(s)://host:port/<slug>`).
+    #[arg(long = "admin", value_name = "URL")]
+    pub(super) admin: Option<String>,
+    /// Admin or read-only metrics Bearer token.
+    #[arg(long = "token", value_name = "BEARER")]
+    pub(super) token: Option<String>,
+    /// Skip TLS certificate verification when connecting to a self-signed remote `--admin` URL.
+    #[arg(long = "insecure")]
+    pub(super) insecure: bool,
+    /// Render a single telemetry snapshot and exit.
+    #[arg(long = "once")]
+    pub(super) once: bool,
+}
+
 /// Connects to the local or remote Web Admin `/<slug>/api/metrics` endpoint and renders live gateway stats.
-pub(super) async fn run_top(args: &[String]) -> ExitCode {
+pub(super) async fn run_top(args: &TopArgs) -> ExitCode {
     let target = match resolve_top_target(args) {
         Ok(resolved) => resolved,
         Err(err) => {
@@ -56,8 +77,8 @@ pub(super) async fn run_top(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let once = args.iter().any(|arg| arg == "--once");
-    let insecure = args.iter().any(|arg| arg == "--insecure");
+    let once = args.once;
+    let insecure = args.insecure;
     let skip_tls_verify =
         insecure || target.is_local_daemon || is_loopback_admin_url(&target.base_url);
     let client = match build_top_http_client(skip_tls_verify) {
@@ -103,23 +124,25 @@ pub(super) async fn run_top(args: &[String]) -> ExitCode {
     }
 }
 
-fn resolve_top_target(args: &[String]) -> Result<ResolvedTopTarget, String> {
-    let cli_bearer = extract_flag_value(args, "--token")
+fn resolve_top_target(args: &TopArgs) -> Result<ResolvedTopTarget, String> {
+    let cli_bearer = args
+        .token
+        .clone()
         .or_else(|| std::env::var("SILKGATE_ADMIN_TOKEN").ok())
         .or_else(|| std::env::var("SILKGATE_METRICS_TOKEN").ok())
         .map(|raw| Zeroizing::new(raw.trim().to_owned()))
         .filter(|tok| !tok.is_empty());
 
-    if let Some(explicit_admin_url) = extract_flag_value(args, "--admin") {
+    if let Some(explicit_admin_url) = args.admin.as_ref().filter(|u| !u.trim().is_empty()) {
         let auth = cli_bearer.map_or(TopAuthSource::None, TopAuthSource::Bearer);
         return Ok(ResolvedTopTarget {
-            base_url: explicit_admin_url,
+            base_url: explicit_admin_url.clone(),
             auth,
             is_local_daemon: false,
         });
     }
 
-    let config = load_cli_config_or_default(args)?;
+    let config = load_cli_config_or_default(args.config.as_deref())?;
     if !config.admin.enabled {
         return Err(String::from(
             "Web Admin is disabled (`[admin] enabled = false`); enable it or pass `--admin <url>`",
@@ -223,9 +246,10 @@ pub(super) fn build_top_http_client(skip_tls_verify: bool) -> Result<TopHttpClie
 #[cfg(test)]
 pub(super) fn build_admin_get_request(
     url: &str,
-    args: &[String],
+    explicit_token: Option<&str>,
 ) -> Result<Request<Full<Bytes>>, String> {
-    let auth = extract_flag_value(args, "--token")
+    let auth = explicit_token
+        .map(str::to_owned)
         .or_else(|| std::env::var("SILKGATE_ADMIN_TOKEN").ok())
         .or_else(|| std::env::var("SILKGATE_METRICS_TOKEN").ok())
         .map(|raw| Zeroizing::new(raw.trim().to_owned()))

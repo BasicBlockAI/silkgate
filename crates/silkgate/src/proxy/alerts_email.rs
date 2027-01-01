@@ -12,7 +12,7 @@ use crate::config::alerts::resolve_effective_alert_locale;
 use crate::config::alerts_email::validate_smtp_password;
 use crate::config::{SilkGateConfig, UiLocale};
 use crate::core::alerts_email::{
-    MAX_ALERT_EMAIL_RECIPIENTS, SmtpTlsMode, build_alert_mime_message, validate_email_address,
+    MAX_ALERT_EMAIL_RECIPIENTS, SmtpTlsMode, build_alert_email_message, validate_email_address,
     validate_smtp_host,
 };
 use crate::core::alerts_format::{AlertNotification, ResolvedWebhookFormat};
@@ -93,7 +93,6 @@ pub struct EmailTestResponse {
 pub(super) fn prepare_background_smtp_params(
     config: &SilkGateConfig,
     notification: &AlertNotification,
-    nonce_id: u64,
 ) -> Result<SmtpDeliveryParams, String> {
     let email = &config.alerts.email;
     let raw_host = email
@@ -114,13 +113,12 @@ pub(super) fn prepare_background_smtp_params(
         to_addrs.push(validate_email_address(raw_to)?);
     }
 
-    let mime_message = build_alert_mime_message(
+    let message = build_alert_email_message(
         &from_addr,
         email.from_name.as_deref(),
         &to_addrs,
         notification,
-        nonce_id,
-    );
+    )?;
 
     Ok(SmtpDeliveryParams {
         smtp_host,
@@ -128,9 +126,7 @@ pub(super) fn prepare_background_smtp_params(
         tls: email.tls,
         username: email.normalized_username().map(str::to_owned),
         password: email.effective_password(),
-        from_addr,
-        to_addrs,
-        mime_message,
+        message,
     })
 }
 
@@ -139,7 +135,6 @@ pub(super) fn prepare_test_smtp_params(
     config: &SilkGateConfig,
     req: &EmailTestRequest,
     now_secs: u64,
-    nonce_id: u64,
 ) -> Result<(SmtpDeliveryParams, usize), AlertTestError> {
     let saved = &config.alerts.email;
     let explicit_host = req
@@ -229,8 +224,8 @@ pub(super) fn prepare_test_smtp_params(
         ResolvedWebhookFormat::Generic,
     );
     let notification = AlertNotification::test_email_probe(locale, now_secs);
-    let mime_message =
-        build_alert_mime_message(&from_addr, from_name, &to_addrs, &notification, nonce_id);
+    let message = build_alert_email_message(&from_addr, from_name, &to_addrs, &notification)
+        .map_err(AlertTestError::InvalidInput)?;
     let rcpt_count = to_addrs.len();
 
     Ok((
@@ -240,9 +235,7 @@ pub(super) fn prepare_test_smtp_params(
             tls,
             username,
             password,
-            from_addr,
-            to_addrs,
-            mime_message,
+            message,
         },
         rcpt_count,
     ))

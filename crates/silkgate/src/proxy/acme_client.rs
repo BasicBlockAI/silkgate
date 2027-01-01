@@ -1,36 +1,125 @@
-//! RFC 8555 (`ACME v2`) order orchestration, `HTTP-01` / `TLS-ALPN-01` challenge fulfillment,
-//! CSR finalization, and crash-safe `0600` certificate chain persistence.
+//! RFC 8555 (`ACME v2`) certificate issuance & renewal backed by [`instant_acme`], supporting
+//! `HTTP-01` / `TLS-ALPN-01` challenge fulfillment, SSRF-guarded CA transport, seamless `0600`
+//! PKCS#8 PEM `account.key` persistence, and crash-safe certificate bundle storage.
 
+use std::fs;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::STANDARD;
+use bytes::Bytes;
 use dashmap::DashMap;
-use http::Uri;
+use http::{Request, Uri};
+use http_body_util::{BodyExt as _, Limited};
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::TokioExecutor;
+use instant_acme::{
+    Account, AuthorizationStatus, BodyWrapper, BytesResponse, ChallengeType, Error as AcmeError,
+    HttpClient, Identifier, Key, NewOrder, Order, OrderStatus, RetryPolicy,
+};
 use rustls::ServerConfig as RustlsServerConfig;
+use rustls::pki_types::PrivateKeyDer;
+use rustls::pki_types::pem::PemObject as _;
 use rustls::sign::CertifiedKey;
-use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::acme_cert::{
     build_tls_alpn_01_server_config, generate_domain_csr_and_private_key,
     load_certified_key_from_pem_bytes,
 };
-use super::acme_jws::AcmeAccountKey;
-use super::acme_session::{
-    AcmeAuthorization, AcmeOrder, AcmeSession, extract_location_header, fetch_directory,
-    format_acme_http_error,
-};
-use super::http_fetch::build_https_client;
+use super::http_fetch::SsrfSafeDnsResolver;
 use crate::config::atomic_fs::{AtomicFileMode, write_atomic_with_mode};
 use crate::config::validate::{is_allowed_remote_feed_uri_with_loopback, is_loopback_feed_uri};
 use crate::core::acme_domain::ParsedLeafCertMeta;
 
-const MAX_POLL_ATTEMPTS: usize = 30;
-const POLL_INTERVAL: Duration = Duration::from_millis(1_000);
+const MAX_ACME_RESPONSE_BYTES: usize = 256 * 1024;
+const ACME_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const ACME_RETRY_POLICY: RetryPolicy = RetryPolicy::new()
+    .initial_delay(Duration::from_millis(250))
+    .backoff(1.5)
+    .timeout(Duration::from_secs(30));
+
+type AcmeHyperClient =
+    Client<HttpsConnector<HttpConnector<SsrfSafeDnsResolver>>, BodyWrapper<Bytes>>;
+
+/// SSRF-guarded, timeout- and body-size-bounded [`instant_acme::HttpClient`] adapter.
+struct SsrfGuardedAcmeHttpClient {
+    inner: AcmeHyperClient,
+    allow_loopback: bool,
+}
+
+impl SsrfGuardedAcmeHttpClient {
+    fn new(allow_loopback: bool) -> Self {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut connector = HttpConnector::new_with_resolver(SsrfSafeDnsResolver);
+        connector.enforce_http(false);
+        connector.set_nodelay(true);
+
+        let https = HttpsConnectorBuilder::new()
+            .with_native_roots()
+            .unwrap_or_else(|_| {
+                HttpsConnectorBuilder::new().with_tls_config(
+                    rustls::ClientConfig::builder()
+                        .with_root_certificates(rustls::RootCertStore::empty())
+                        .with_no_client_auth(),
+                )
+            })
+            .https_or_http()
+            .enable_http1()
+            .enable_http2()
+            .wrap_connector(connector);
+
+        Self {
+            inner: Client::builder(TokioExecutor::new()).build(https),
+            allow_loopback,
+        }
+    }
+}
+
+impl HttpClient for SsrfGuardedAcmeHttpClient {
+    fn request(
+        &self,
+        req: Request<BodyWrapper<Bytes>>,
+    ) -> Pin<Box<dyn Future<Output = Result<BytesResponse, AcmeError>> + Send>> {
+        let allow_loopback = self.allow_loopback;
+        let uri = req.uri().clone();
+        let client = self.inner.clone();
+        Box::pin(async move {
+            if !is_allowed_remote_feed_uri_with_loopback(&uri, allow_loopback) {
+                return Err(AcmeError::Other(
+                    format!("blocked unsafe ACME endpoint URL `{uri}`").into(),
+                ));
+            }
+            let (parts, body_bytes) = tokio::time::timeout(ACME_HTTP_TIMEOUT, async move {
+                let response = client
+                    .request(req)
+                    .await
+                    .map_err(|err| AcmeError::Other(Box::new(err)))?;
+                let (parts, incoming) = response.into_parts();
+                let collected = Limited::new(incoming, MAX_ACME_RESPONSE_BYTES)
+                    .collect()
+                    .await
+                    .map_err(AcmeError::Other)?;
+                Ok::<_, AcmeError>((parts, collected.to_bytes()))
+            })
+            .await
+            .map_err(|_| {
+                AcmeError::Other(format!("ACME HTTP request to `{uri}` timed out after 15s").into())
+            })??;
+            Ok(BytesResponse {
+                parts,
+                body: Box::new(body_bytes),
+            })
+        })
+    }
+}
 
 /// Shared ephemeral challenge tables wired to the `:80` `HTTP-01` responder and `:443` `TLS-ALPN-01` acceptor.
 pub(crate) struct ActiveChallengeMap<'a> {
@@ -42,13 +131,13 @@ pub(crate) struct ActiveChallengeMap<'a> {
 struct EphemeralChallengeGuard<'a> {
     http01_tokens: &'a DashMap<String, String>,
     alpn01_configs: &'a DashMap<String, Arc<RustlsServerConfig>>,
-    registered_token: Option<String>,
+    registered_tokens: Vec<String>,
     registered_domain: String,
 }
 
 impl Drop for EphemeralChallengeGuard<'_> {
     fn drop(&mut self) {
-        if let Some(tok) = self.registered_token.take() {
+        for tok in self.registered_tokens.drain(..) {
             self.http01_tokens.remove(&tok);
         }
         self.alpn01_configs.remove(&self.registered_domain);
@@ -77,8 +166,8 @@ enum ChallengePreference {
     ForceAlpn01,
 }
 
-/// Executes a full RFC 8555 ACME v2 certificate order for `params.domain` and atomically persists
-/// `<storage_dir>/certs/<domain>.{bundle.pem,crt,key}` (`0600`).
+/// Executes a full RFC 8555 ACME v2 certificate order for `params.domain` via [`instant_acme`]
+/// and atomically persists `<storage_dir>/certs/<domain>.{bundle.pem,crt,key}` (`0600`).
 pub(crate) async fn issue_domain_certificate(
     params: IssueCertParams<'_>,
 ) -> Result<IssuedDomainBundle, String> {
@@ -96,41 +185,34 @@ pub(crate) async fn issue_domain_certificate(
         ));
     }
 
-    let account_key_path = params.storage_dir.join("account.key");
-    let account_key = AcmeAccountKey::load_or_create(&account_key_path)?;
-    let client = build_https_client();
-    let mut session = AcmeSession {
-        client: &client,
-        account_key: &account_key,
+    let account = load_or_register_acme_account(
+        params.storage_dir,
+        params.directory_url,
+        params.contact_email,
         allow_loopback,
-        directory: fetch_directory(&client, params.directory_url, allow_loopback).await?,
-        cached_nonce: None,
-        account_kid: None,
-    };
-
-    session
-        .register_or_fetch_account(params.contact_email)
-        .await?;
+    )
+    .await?;
 
     let initial_pref = if params.challenges.prefer_http01 {
         ChallengePreference::PreferHttp01
     } else {
         ChallengePreference::PreferAlpn01
     };
-    let (order_url, mut order) = match open_and_authorize_order(
-        &mut session,
+
+    let mut order = match authorize_and_wait_order_ready(
+        &account,
         params.domain,
         &params.challenges,
         initial_pref,
     )
     .await
     {
-        Ok(ready) => ready,
+        Ok(ready_order) => ready_order,
         Err((first_err, true)) if initial_pref == ChallengePreference::PreferHttp01 => {
             // Cloud firewalls occasionally leave external TCP :80 closed while :443 is open even
             // though SilkGate bound :80 locally; fall back to a fresh TLS-ALPN-01 (:443) order.
-            open_and_authorize_order(
-                &mut session,
+            authorize_and_wait_order_ready(
+                &account,
                 params.domain,
                 &params.challenges,
                 ChallengePreference::ForceAlpn01,
@@ -143,77 +225,48 @@ pub(crate) async fn issue_domain_certificate(
         Err((err, _)) => return Err(err),
     };
 
-    // Poll order until `"ready"` (or already `"valid"`):
-    for _ in 0..MAX_POLL_ATTEMPTS {
-        if order.status == "ready" || order.status == "valid" {
-            break;
-        }
-        if order.status == "invalid" {
-            return Err(format!(
-                "ACME order for `{}` entered `invalid` state",
-                params.domain
-            ));
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
-        order = session.fetch_order(&order_url).await?;
-    }
-    if order.status != "ready" && order.status != "valid" {
-        return Err(format!(
-            "timed out waiting for ACME order readiness on `{}` (status `{}`)",
-            params.domain, order.status
-        ));
-    }
-
     let (csr_der, leaf_key_pem) = generate_domain_csr_and_private_key(params.domain)?;
-    if order.status == "ready" {
-        let finalize_payload = json!({
-            "csr": URL_SAFE_NO_PAD.encode(&csr_der)
-        })
-        .to_string();
-        let (fin_status, _, fin_bytes) = session
-            .signed_post(&order.finalize, Some(&finalize_payload), "application/json")
-            .await?;
-        if !fin_status.is_success() {
-            return Err(format_acme_http_error("finalize", fin_status, &fin_bytes));
-        }
-        if let Ok(updated) = serde_json::from_slice::<AcmeOrder>(&fin_bytes) {
-            order = updated;
-        }
-    }
-
-    for _ in 0..MAX_POLL_ATTEMPTS {
-        if order.status == "valid" && order.certificate.is_some() {
-            break;
-        }
-        if order.status == "invalid" {
-            return Err(format!(
-                "ACME CSR finalization failed for `{}`",
+    if order.state().status == OrderStatus::Ready {
+        order.finalize_csr(&csr_der).await.map_err(|err| {
+            format!(
+                "ACME CSR finalization failed for `{}`: {err}",
                 params.domain
-            ));
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
-        order = session.fetch_order(&order_url).await?;
-    }
-    let cert_url = order.certificate.ok_or_else(|| {
-        format!(
-            "ACME order for `{}` did not yield a `certificate` download URL",
-            params.domain
-        )
-    })?;
-
-    let (cert_status, _, cert_pem_bytes) = session
-        .signed_post(&cert_url, None, "application/pem-certificate-chain")
-        .await?;
-    if !cert_status.is_success() {
-        return Err(format_acme_http_error(
-            "certificate download",
-            cert_status,
-            &cert_pem_bytes,
-        ));
+            )
+        })?;
     }
 
+    let cert_pem =
+        if order.state().status == OrderStatus::Valid && order.state().certificate.is_some() {
+            order
+                .certificate()
+                .await
+                .map_err(|err| {
+                    format!(
+                        "ACME certificate download failed for `{}`: {err}",
+                        params.domain
+                    )
+                })?
+                .ok_or_else(|| {
+                    format!(
+                        "ACME order for `{}` yielded no certificate chain",
+                        params.domain
+                    )
+                })?
+        } else {
+            order
+                .poll_certificate(&ACME_RETRY_POLICY)
+                .await
+                .map_err(|err| {
+                    format!(
+                        "ACME certificate polling failed for `{}`: {err}",
+                        params.domain
+                    )
+                })?
+        };
+
+    let cert_pem_bytes = cert_pem.as_bytes();
     let (certified_key, meta) =
-        load_certified_key_from_pem_bytes(&cert_pem_bytes, leaf_key_pem.as_bytes())?;
+        load_certified_key_from_pem_bytes(cert_pem_bytes, leaf_key_pem.as_bytes())?;
     if !meta.covers_domain(params.domain) {
         return Err(format!(
             "ACME certificate returned by CA does not cover requested domain `{}`",
@@ -225,7 +278,7 @@ pub(crate) async fn issue_domain_certificate(
         params.storage_dir,
         params.directory_url,
         params.domain,
-        &cert_pem_bytes,
+        cert_pem_bytes,
         &leaf_key_pem,
     )?;
 
@@ -233,6 +286,263 @@ pub(crate) async fn issue_domain_certificate(
         certified_key,
         meta,
     })
+}
+
+async fn load_or_register_acme_account(
+    storage_dir: &Path,
+    directory_url: &str,
+    contact_email: Option<&str>,
+    allow_loopback: bool,
+) -> Result<Account, String> {
+    let account_key_path = storage_dir.join("account.key");
+    let builder =
+        Account::builder_with_http(Box::new(SsrfGuardedAcmeHttpClient::new(allow_loopback)));
+
+    let mailto = contact_email
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(|email| {
+            if email.starts_with("mailto:") {
+                email.to_owned()
+            } else {
+                format!("mailto:{email}")
+            }
+        });
+    let contacts: Vec<&str> = mailto.as_deref().into_iter().collect();
+
+    let (key, pkcs8_der) = if account_key_path.is_file() {
+        let raw_pem = Zeroizing::new(fs::read(&account_key_path).map_err(|err| {
+            format!(
+                "failed reading ACME account key `{}`: {err}",
+                account_key_path.display()
+            )
+        })?);
+        let parsed_der = PrivateKeyDer::from_pem_slice(&raw_pem).map_err(|err| {
+            format!(
+                "malformed PEM in ACME account key `{}`: {err}",
+                account_key_path.display()
+            )
+        })?;
+        let PrivateKeyDer::Pkcs8(pkcs8) = parsed_der else {
+            return Err(format!(
+                "ACME account key `{}` must be PKCS#8 ECDSA P-256",
+                account_key_path.display()
+            ));
+        };
+        let key = Key::from_pkcs8_der(pkcs8.clone_key())
+            .map_err(|err| format!("invalid P-256 PKCS#8 ACME account key: {err}"))?;
+        (key, pkcs8)
+    } else {
+        let (key, pkcs8_der) = Key::generate_pkcs8()
+            .map_err(|err| format!("failed generating ACME P-256 key: {err}"))?;
+        let pem_text = encode_pkcs8_pem(pkcs8_der.secret_pkcs8_der());
+        write_atomic_with_mode(
+            &account_key_path,
+            pem_text.as_bytes(),
+            AtomicFileMode::Strict0600,
+        )
+        .map_err(|err| {
+            format!(
+                "failed persisting ACME account key `{}`: {err}",
+                account_key_path.display()
+            )
+        })?;
+        (key, pkcs8_der)
+    };
+
+    let (account, _) = builder
+        .create_from_key(
+            (key, PrivateKeyDer::Pkcs8(pkcs8_der)),
+            directory_url.to_owned(),
+        )
+        .await
+        .map_err(|err| format!("ACME account lookup/registration failed: {err}"))?;
+
+    if !contacts.is_empty() {
+        account
+            .update_contacts(&contacts)
+            .await
+            .map_err(|err| format!("ACME account contact update failed: {err}"))?;
+    }
+    Ok(account)
+}
+
+async fn authorize_and_wait_order_ready(
+    account: &Account,
+    domain: &str,
+    challenges: &ActiveChallengeMap<'_>,
+    preference: ChallengePreference,
+) -> Result<Order, (String, bool)> {
+    let identifiers = [Identifier::Dns(domain.to_owned())];
+    let mut order = account
+        .new_order(&NewOrder::new(&identifiers))
+        .await
+        .map_err(|err| {
+            (
+                format!("ACME `newOrder` failed for `{domain}`: {err}"),
+                false,
+            )
+        })?;
+
+    let mut guard = EphemeralChallengeGuard {
+        http01_tokens: challenges.http01_tokens,
+        alpn01_configs: challenges.alpn01_configs,
+        registered_tokens: Vec::new(),
+        registered_domain: domain.to_owned(),
+    };
+    let mut can_fallback_to_alpn = false;
+    let mut selected_label = "tls-alpn-01";
+
+    {
+        let mut authorizations = order.authorizations();
+        while let Some(authz_res) = authorizations.next().await {
+            let mut authz = authz_res.map_err(|err| {
+                (
+                    format!("failed fetching ACME authorization for `{domain}`: {err}"),
+                    false,
+                )
+            })?;
+            if authz.status == AuthorizationStatus::Valid {
+                continue;
+            }
+            if authz.status != AuthorizationStatus::Pending {
+                return Err((
+                    format!(
+                        "ACME authorization for `{domain}` is in unexpected state `{:?}`",
+                        authz.status
+                    ),
+                    false,
+                ));
+            }
+
+            let has_http = authz
+                .challenges
+                .iter()
+                .any(|c| c.r#type == ChallengeType::Http01);
+            let has_alpn = authz
+                .challenges
+                .iter()
+                .any(|c| c.r#type == ChallengeType::TlsAlpn01);
+
+            let chosen_type = match preference {
+                ChallengePreference::PreferHttp01 if has_http => ChallengeType::Http01,
+                ChallengePreference::PreferHttp01
+                | ChallengePreference::PreferAlpn01
+                | ChallengePreference::ForceAlpn01
+                    if has_alpn =>
+                {
+                    ChallengeType::TlsAlpn01
+                }
+                ChallengePreference::PreferAlpn01 if has_http => ChallengeType::Http01,
+                _ => {
+                    return Err((
+                        format!(
+                            "ACME CA offered no compatible `http-01` / `tls-alpn-01` challenge for `{domain}`"
+                        ),
+                        false,
+                    ));
+                }
+            };
+            if chosen_type == ChallengeType::Http01 {
+                selected_label = "http-01";
+                if has_alpn {
+                    can_fallback_to_alpn = true;
+                }
+            } else {
+                selected_label = "tls-alpn-01";
+            }
+
+            let mut chosen_handle = authz.challenge(chosen_type.clone()).ok_or_else(|| {
+                (
+                    format!("selected ACME challenge disappeared for `{domain}`"),
+                    can_fallback_to_alpn,
+                )
+            })?;
+            let key_auth = chosen_handle.key_authorization().as_str().to_owned();
+            if chosen_type == ChallengeType::Http01 {
+                if challenges.http01_tokens.len() < 256 {
+                    let token = chosen_handle.token.clone();
+                    challenges.http01_tokens.insert(token.clone(), key_auth);
+                    guard.registered_tokens.push(token);
+                }
+            } else if challenges.alpn01_configs.len() < 256 {
+                let alpn_cfg = build_tls_alpn_01_server_config(domain, &key_auth)
+                    .map_err(|err| (err, can_fallback_to_alpn))?;
+                challenges
+                    .alpn01_configs
+                    .insert(domain.to_owned(), alpn_cfg);
+            }
+
+            chosen_handle.set_ready().await.map_err(|err| {
+                (
+                    format!(
+                        "ACME `{selected_label}` challenge trigger failed for `{domain}`: {err}"
+                    ),
+                    can_fallback_to_alpn,
+                )
+            })?;
+        }
+    }
+
+    if matches!(
+        order.state().status,
+        OrderStatus::Ready | OrderStatus::Valid
+    ) {
+        return Ok(order);
+    }
+
+    match order.poll_ready(&ACME_RETRY_POLICY).await {
+        Ok(OrderStatus::Ready | OrderStatus::Valid) => Ok(order),
+        Ok(OrderStatus::Invalid) => {
+            let detail = extract_failed_challenge_detail(&mut order).await;
+            Err((
+                format!("challenge `{selected_label}` failed for `{domain}`: {detail}"),
+                can_fallback_to_alpn,
+            ))
+        }
+        Ok(other) => Err((
+            format!("ACME order for `{domain}` stopped in state `{other:?}`"),
+            can_fallback_to_alpn,
+        )),
+        Err(err) => Err((
+            format!("ACME `{selected_label}` validation failed for `{domain}`: {err}"),
+            can_fallback_to_alpn,
+        )),
+    }
+}
+
+async fn extract_failed_challenge_detail(order: &mut Order) -> String {
+    let mut authorizations = order.authorizations();
+    while let Some(Ok(mut authz)) = authorizations.next().await {
+        if let Ok(refreshed) = authz.refresh().await {
+            for chal in &refreshed.challenges {
+                if let Some(err) = &chal.error
+                    && let Some(detail) = err.detail.as_deref()
+                    && !detail.is_empty()
+                {
+                    return detail.to_owned();
+                }
+            }
+        }
+    }
+    String::from("domain challenge failed (check DNS A/AAAA records and ports 80/443)")
+}
+
+fn encode_pkcs8_pem(der_bytes: &[u8]) -> Zeroizing<String> {
+    let b64 = Zeroizing::new(STANDARD.encode(der_bytes));
+    let mut out = Zeroizing::new(String::with_capacity(b64.len() + 96));
+    out.push_str("-----BEGIN PRIVATE KEY-----\n");
+    let mut offset = 0_usize;
+    while offset < b64.len() {
+        let end = (offset + 64).min(b64.len());
+        if let Some(chunk) = b64.get(offset..end) {
+            out.push_str(chunk);
+            out.push('\n');
+        }
+        offset = end;
+    }
+    out.push_str("-----END PRIVATE KEY-----\n");
+    out
 }
 
 fn persist_issued_domain_files(
@@ -273,175 +583,4 @@ fn persist_issued_domain_files(
         AtomicFileMode::Strict0600,
     )
     .map_err(|err| format!("failed persisting `{}`: {err}", ca_marker_path.display()))
-}
-
-async fn open_and_authorize_order(
-    session: &mut AcmeSession<'_>,
-    domain: &str,
-    challenges: &ActiveChallengeMap<'_>,
-    preference: ChallengePreference,
-) -> Result<(String, AcmeOrder), (String, bool)> {
-    let order_payload = json!({
-        "identifiers": [{ "type": "dns", "value": domain }]
-    })
-    .to_string();
-    let new_order_url = session.directory.new_order.clone();
-    let (order_status, order_headers, order_bytes) = session
-        .signed_post(&new_order_url, Some(&order_payload), "application/json")
-        .await
-        .map_err(|err| (err, false))?;
-    if !order_status.is_success() {
-        return Err((
-            format_acme_http_error("newOrder", order_status, &order_bytes),
-            false,
-        ));
-    }
-    let order_url = extract_location_header(&order_headers).ok_or_else(|| {
-        (
-            String::from("ACME `newOrder` response missing `Location` header"),
-            false,
-        )
-    })?;
-    let order: AcmeOrder = serde_json::from_slice(&order_bytes)
-        .map_err(|err| (format!("malformed ACME order JSON: {err}"), false))?;
-
-    for authz_url in &order.authorizations {
-        fulfill_authorization(session, authz_url, domain, challenges, preference).await?;
-    }
-    Ok((order_url, order))
-}
-
-async fn fulfill_authorization(
-    session: &mut AcmeSession<'_>,
-    authz_url: &str,
-    domain: &str,
-    challenges: &ActiveChallengeMap<'_>,
-    preference: ChallengePreference,
-) -> Result<(), (String, bool)> {
-    session
-        .ensure_safe_url(authz_url)
-        .map_err(|err| (err, false))?;
-    let (status, _, bytes) = session
-        .signed_post(authz_url, None, "application/json")
-        .await
-        .map_err(|err| (err, false))?;
-    if !status.is_success() {
-        return Err((
-            format_acme_http_error("authorization", status, &bytes),
-            false,
-        ));
-    }
-    let authz: AcmeAuthorization = serde_json::from_slice(&bytes)
-        .map_err(|err| (format!("malformed ACME authorization JSON: {err}"), false))?;
-    if authz.status == "valid" {
-        return Ok(());
-    }
-
-    let http_chal = authz
-        .challenges
-        .iter()
-        .find(|c| c.challenge_type == "http-01");
-    let alpn_chal = authz
-        .challenges
-        .iter()
-        .find(|c| c.challenge_type == "tls-alpn-01");
-    let selected = match preference {
-        ChallengePreference::PreferHttp01 => http_chal.or(alpn_chal),
-        ChallengePreference::PreferAlpn01 => alpn_chal.or(http_chal),
-        ChallengePreference::ForceAlpn01 => alpn_chal,
-    }
-    .ok_or_else(|| {
-        (
-            format!(
-                "ACME CA offered no compatible `http-01` / `tls-alpn-01` challenge for `{domain}`"
-            ),
-            false,
-        )
-    })?;
-    let can_fallback_to_alpn = selected.challenge_type == "http-01" && alpn_chal.is_some();
-
-    session
-        .ensure_safe_url(&selected.url)
-        .map_err(|err| (err, can_fallback_to_alpn))?;
-    let mut guard = EphemeralChallengeGuard {
-        http01_tokens: challenges.http01_tokens,
-        alpn01_configs: challenges.alpn01_configs,
-        registered_token: None,
-        registered_domain: domain.to_owned(),
-    };
-
-    if let Some(h01) = http_chal
-        && challenges.http01_tokens.len() < 256
-    {
-        let key_auth = session.account_key.key_authorization(&h01.token);
-        challenges.http01_tokens.insert(h01.token.clone(), key_auth);
-        guard.registered_token = Some(h01.token.clone());
-    }
-    if let Some(a01) = alpn_chal
-        && challenges.alpn01_configs.len() < 256
-    {
-        let key_auth = session.account_key.key_authorization(&a01.token);
-        let alpn_cfg = build_tls_alpn_01_server_config(domain, &key_auth)
-            .map_err(|err| (err, can_fallback_to_alpn))?;
-        challenges
-            .alpn01_configs
-            .insert(domain.to_owned(), alpn_cfg);
-    }
-
-    let (trig_status, _, trig_bytes) = session
-        .signed_post(&selected.url, Some("{}"), "application/json")
-        .await
-        .map_err(|err| (err, can_fallback_to_alpn))?;
-    if !trig_status.is_success() {
-        return Err((
-            format_acme_http_error("challenge trigger", trig_status, &trig_bytes),
-            can_fallback_to_alpn,
-        ));
-    }
-
-    for _ in 0..MAX_POLL_ATTEMPTS {
-        tokio::time::sleep(POLL_INTERVAL).await;
-        let (poll_status, _, poll_bytes) = session
-            .signed_post(authz_url, None, "application/json")
-            .await
-            .map_err(|err| (err, can_fallback_to_alpn))?;
-        if !poll_status.is_success() {
-            return Err((
-                format_acme_http_error("authorization poll", poll_status, &poll_bytes),
-                can_fallback_to_alpn,
-            ));
-        }
-        let polled: AcmeAuthorization = serde_json::from_slice(&poll_bytes).map_err(|err| {
-            (
-                format!("malformed polled authorization JSON: {err}"),
-                can_fallback_to_alpn,
-            )
-        })?;
-        if polled.status == "valid" {
-            drop(guard);
-            return Ok(());
-        }
-        if polled.status == "invalid" {
-            let detail = polled
-                .challenges
-                .iter()
-                .find_map(|c| c.error.as_ref().map(|e| e.detail.as_str()))
-                .filter(|d| !d.is_empty())
-                .unwrap_or("domain challenge failed (check DNS A/AAAA records and ports 80/443)");
-            return Err((
-                format!(
-                    "challenge `{}` failed for `{domain}`: {detail}",
-                    selected.challenge_type
-                ),
-                can_fallback_to_alpn,
-            ));
-        }
-    }
-    Err((
-        format!(
-            "timed out waiting for CA validation on `{domain}` (`{}`)",
-            selected.challenge_type
-        ),
-        can_fallback_to_alpn,
-    ))
 }

@@ -413,25 +413,14 @@ fn format_duration_human(secs: u64, zh: bool) -> String {
     }
 }
 
-/// Pure civil-from-days (`Howard Hinnant` algorithm) UTC timestamp formatter (`YYYY-MM-DD HH:MM:SS UTC`).
+/// Formats a Unix epoch timestamp (`seconds`) as `YYYY-MM-DD HH:MM:SS UTC` via [`time`].
 #[must_use]
 pub fn format_utc_timestamp(unix_secs: u64) -> String {
-    let days_since_epoch = i64::try_from(unix_secs / 86_400).unwrap_or(0);
-    let rem_of_day = unix_secs % 86_400;
-    let hour = rem_of_day / 3_600;
-    let minute = (rem_of_day % 3_600) / 60;
-    let second = rem_of_day % 60;
-
-    let z = days_since_epoch + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month <= 2 { y + 1 } else { y };
-
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
+    const UTC_FORMAT: &[time::format_description::BorrowedFormatItem<'_>] =
+        time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second] UTC");
+    let clamped = i64::try_from(unix_secs).unwrap_or(i64::MAX);
+    time::OffsetDateTime::from_unix_timestamp(clamped)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH)
+        .format(UTC_FORMAT)
+        .unwrap_or_else(|_| String::from("1970-01-01 00:00:00 UTC"))
 }

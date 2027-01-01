@@ -2,23 +2,43 @@
 //! deployment credential banner formatting.
 
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::process::ExitCode;
+
+use clap::{Args, Subcommand};
 
 use super::load_cli_config_or_default;
 use crate::admin::credentials::{AdminBootstrapReport, AdminCredentialManager};
 use crate::config::SilkGateConfig;
 
-/// Executes `silkgate admin <info | reset-password | rotate-path>`.
-pub(super) fn run_admin_cli(rest: &[String]) -> ExitCode {
-    let action = rest.first().map_or("info", String::as_str);
-    let tail = rest.get(1..).unwrap_or(&[]);
+#[derive(Debug, Args)]
+pub(super) struct AdminArgs {
+    /// Path to `silkgate.toml`.
+    #[arg(short = 'c', long = "config", global = true, value_name = "FILE")]
+    pub(super) config: Option<PathBuf>,
 
-    if matches!(action, "help" | "--help" | "-h") {
-        print!("{}", admin_usage_text());
-        return ExitCode::SUCCESS;
-    }
+    #[command(subcommand)]
+    pub(super) action: Option<AdminAction>,
+}
 
-    let config = match load_cli_config_or_default(tail) {
+#[derive(Debug, Clone, Copy, Subcommand)]
+pub(super) enum AdminAction {
+    /// Display Web Admin entrance URL, username, and hash store status.
+    Info,
+    /// Generate a fresh one-time Web Admin password (optionally rotating the secret sub-path).
+    #[command(visible_alias = "reset", alias = "passwd")]
+    ResetPassword {
+        /// Also rotate the random secret entrance sub-path (`/<slug>/`).
+        #[arg(long = "rotate-path")]
+        rotate_path: bool,
+    },
+    /// Rotate only the random secret entrance sub-path without changing the password.
+    RotatePath,
+}
+
+/// Executes `silkgate admin [info | reset-password | rotate-path]`.
+pub(super) fn run_admin_cli(args: &AdminArgs) -> ExitCode {
+    let config = match load_cli_config_or_default(args.config.as_deref()) {
         Ok(loaded) => loaded,
         Err(err) => {
             eprintln!("admin command error: {err}");
@@ -32,8 +52,8 @@ pub(super) fn run_admin_cli(rest: &[String]) -> ExitCode {
         "http"
     };
 
-    match action {
-        "info" => match AdminCredentialManager::load_or_create(&credentials_path) {
+    match args.action.unwrap_or(AdminAction::Info) {
+        AdminAction::Info => match AdminCredentialManager::load_or_create(&credentials_path) {
             Ok((_manager, report)) => {
                 print!(
                     "{}",
@@ -49,8 +69,7 @@ pub(super) fn run_admin_cli(rest: &[String]) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        "reset-password" | "reset" | "passwd" => {
-            let rotate_path = tail.iter().any(|arg| arg == "--rotate-path");
+        AdminAction::ResetPassword { rotate_path } => {
             match AdminCredentialManager::reset_on_disk(&credentials_path, rotate_path) {
                 Ok(report) => {
                     print!(
@@ -73,7 +92,7 @@ pub(super) fn run_admin_cli(rest: &[String]) -> ExitCode {
                 }
             }
         }
-        "rotate-path" => {
+        AdminAction::RotatePath => {
             match AdminCredentialManager::rotate_path_only_on_disk(&credentials_path) {
                 Ok(report) => {
                     print!(
@@ -95,11 +114,6 @@ pub(super) fn run_admin_cli(rest: &[String]) -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
-        }
-        other => {
-            eprintln!("unknown `silkgate admin` subcommand `{other}`");
-            print!("{}", admin_usage_text());
-            ExitCode::FAILURE
         }
     }
 }
@@ -183,6 +197,7 @@ pub(super) fn render_admin_report(
     out
 }
 
+#[cfg(test)]
 pub(super) const fn admin_usage_text() -> &'static str {
     "\
 USAGE:
