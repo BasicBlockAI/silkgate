@@ -258,10 +258,11 @@ impl AlertNotification {
                     });
                 }
                 if let Some(err) = metrics.detail.as_deref().filter(|s| !s.is_empty()) {
+                    let clean_err = sanitize_untrusted_attribution(err, false);
                     lines.push(if zh {
-                        format!("最近错误：{err}")
+                        format!("最近错误：{clean_err}")
                     } else {
-                        format!("Last error: {err}")
+                        format!("Last error: {clean_err}")
                     });
                 }
             }
@@ -278,10 +279,11 @@ impl AlertNotification {
                     )
                 });
                 if let Some(src) = metrics.top_source.as_deref().filter(|s| !s.is_empty()) {
+                    let clean_src = sanitize_untrusted_attribution(src, false);
                     lines.push(if zh {
-                        format!("最近来源 IP：{src}")
+                        format!("最近来源 IP：{clean_src}")
                     } else {
-                        format!("Latest source IP: {src}")
+                        format!("Latest source IP: {clean_src}")
                     });
                 }
             }
@@ -374,19 +376,63 @@ fn render_scope_line(zh: bool, site: Option<&str>, path: Option<&str>) -> String
 
 fn append_attribution_lines(zh: bool, metrics: &AlertMetricsPayload, lines: &mut Vec<String>) {
     if let Some(target) = metrics.top_target.as_deref().filter(|s| !s.is_empty()) {
+        let clean_target = sanitize_untrusted_attribution(target, true);
         lines.push(if zh {
-            format!("高频路径：{target}")
+            format!("高频路径：{clean_target}")
         } else {
-            format!("Top target: {target}")
+            format!("Top target: {clean_target}")
         });
     }
     if let Some(source) = metrics.top_source.as_deref().filter(|s| !s.is_empty()) {
+        let clean_source = sanitize_untrusted_attribution(source, false);
         lines.push(if zh {
-            format!("主要来源：{source}")
+            format!("主要来源：{clean_source}")
         } else {
-            format!("Top source: {source}")
+            format!("Top source: {clean_source}")
         });
     }
+}
+
+/// Neutralizes control characters and chat-platform broadcast/mention tokens (`@everyone`,
+/// `@here`, `<@...`, `<!...`, `<at...`) inside untrusted request attribution strings without
+/// inserting invisible zero-width characters.
+fn sanitize_untrusted_attribution(raw: &str, is_url_target: bool) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_control() {
+            cleaned.push(' ');
+        } else if ch == '<' {
+            cleaned.push_str(if is_url_target { "%3C" } else { "[" });
+        } else if ch == '>' {
+            cleaned.push_str(if is_url_target { "%3E" } else { "]" });
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    neutralize_at_broadcast_tokens(&cleaned, if is_url_target { "%40" } else { "@ " })
+}
+
+fn neutralize_at_broadcast_tokens(input: &str, at_replacement: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find('@') {
+        out.push_str(rest.get(..pos).unwrap_or(""));
+        let after_at = rest.get(pos + 1..).unwrap_or("");
+        let is_everyone = after_at
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("everyone"));
+        let is_here = after_at
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("here"));
+        if is_everyone || is_here {
+            out.push_str(at_replacement);
+        } else {
+            out.push('@');
+        }
+        rest = after_at;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn format_duration_human(secs: u64, zh: bool) -> String {

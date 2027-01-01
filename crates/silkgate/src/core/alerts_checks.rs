@@ -4,7 +4,9 @@
 use super::alerts::{
     AlertEvaluationInput, AlertThresholds, IncidentKey, MIN_ACME_FAILURES_TO_ALERT,
 };
-use super::alerts_signals::{ChannelMask, SignalWindowCounts};
+use super::alerts_signals::{
+    AlertSignalSampleKind, ChannelMask, SignalAttribution, SignalWindowCounts,
+};
 use super::alerts_types::{AlertEventKind, AlertLocale, AlertMetricsPayload};
 use super::metrics_trends::{MINUTE_BUCKET_SECS, TrendBucketPoint};
 
@@ -83,19 +85,28 @@ pub(super) fn collect_traffic_and_security_checks(
             top_target: global_trend.top_target,
             top_source: global_trend.top_source,
         };
-        let unattributed_sig = global_sig.map(|gs| SignalWindowCounts {
-            origin_5xx: gs.origin_5xx.saturating_sub(sites_sig_sum.origin_5xx),
-            blocked_403: gs.blocked_403.saturating_sub(sites_sig_sum.blocked_403),
-            rate_limit_429: gs
-                .rate_limit_429
-                .saturating_sub(sites_sig_sum.rate_limit_429),
-            dynamic_sig_403: gs
-                .dynamic_sig_403
-                .saturating_sub(sites_sig_sum.dynamic_sig_403),
-            challenged: gs.challenged.saturating_sub(sites_challenged),
-            admin_login_failed: 0,
-            top_target: gs.top_target.clone(),
-            top_source: gs.top_source.clone(),
+        let unattributed_sig = global_sig.map(|gs| {
+            let mut by_kind = gs.by_kind.clone();
+            if let Some(admin_attr) =
+                by_kind.get_mut(AlertSignalSampleKind::AdminLoginFailed.slot_index())
+            {
+                *admin_attr = SignalAttribution::default();
+            }
+            SignalWindowCounts {
+                origin_5xx: gs.origin_5xx.saturating_sub(sites_sig_sum.origin_5xx),
+                blocked_403: gs.blocked_403.saturating_sub(sites_sig_sum.blocked_403),
+                rate_limit_429: gs
+                    .rate_limit_429
+                    .saturating_sub(sites_sig_sum.rate_limit_429),
+                dynamic_sig_403: gs
+                    .dynamic_sig_403
+                    .saturating_sub(sites_sig_sum.dynamic_sig_403),
+                challenged: gs.challenged.saturating_sub(sites_challenged),
+                admin_login_failed: 0,
+                top_target: gs.top_target.clone(),
+                top_source: gs.top_source.clone(),
+                by_kind,
+            }
         });
         push_scope_builtin_checks(
             input.thresholds,
@@ -108,31 +119,37 @@ pub(super) fn collect_traffic_and_security_checks(
     } else {
         push_scope_builtin_checks(input.thresholds, "", None, &global_trend, global_sig, out);
     }
+}
 
-    // Gateway-global admin authentication brute-force check:
-    if input.thresholds.admin_login_failed_per_min > 0 {
-        let limit = u64::from(input.thresholds.admin_login_failed_per_min);
-        let failed = global_sig.map_or(0, |gs| gs.admin_login_failed);
-        out.push(EvaluatedCheck {
-            key: IncidentKey {
-                kind: AlertEventKind::AdminAuthFailed,
-                scope: String::new(),
-            },
-            site: None,
-            breached: failed >= limit,
-            cleared: failed == 0,
-            observed_primary: failed,
-            cooldown_secs: u64::from(input.thresholds.cooldown_secs.max(60)),
-            target_channels: input.thresholds.active_channels,
-            metrics: AlertMetricsPayload {
-                admin_auth_failed_per_min: failed,
-                observed_count: failed,
-                threshold: limit,
-                top_source: global_sig.and_then(|gs| gs.top_source.clone()),
-                ..AlertMetricsPayload::default()
-            },
-        });
+pub(super) fn collect_admin_auth_check(
+    input: &AlertEvaluationInput<'_>,
+    out: &mut Vec<EvaluatedCheck>,
+) {
+    if input.thresholds.admin_login_failed_per_min == 0 {
+        return;
     }
+    let global_sig = input.signals.map(|s| &s.global_1m);
+    let limit = u64::from(input.thresholds.admin_login_failed_per_min);
+    let failed = global_sig.map_or(0, |gs| gs.admin_login_failed);
+    out.push(EvaluatedCheck {
+        key: IncidentKey {
+            kind: AlertEventKind::AdminAuthFailed,
+            scope: String::new(),
+        },
+        site: None,
+        breached: failed >= limit,
+        cleared: failed == 0,
+        observed_primary: failed,
+        cooldown_secs: u64::from(input.thresholds.cooldown_secs.max(60)),
+        target_channels: input.thresholds.active_channels,
+        metrics: AlertMetricsPayload {
+            admin_auth_failed_per_min: failed,
+            observed_count: failed,
+            threshold: limit,
+            top_source: global_sig.and_then(|gs| gs.admin_login_source().map(str::to_owned)),
+            ..AlertMetricsPayload::default()
+        },
+    });
 }
 
 fn push_scope_builtin_checks(
@@ -145,16 +162,20 @@ fn push_scope_builtin_checks(
 ) {
     let default_cooldown = u64::from(thresholds.cooldown_secs.max(60));
     let channels = thresholds.active_channels;
-    let top_target = sig
-        .and_then(|s| s.top_target.clone())
-        .or_else(|| trend.top_target.clone());
-    let top_source = sig
-        .and_then(|s| s.top_source.clone())
-        .or_else(|| trend.top_source.clone());
+    let resolve_attr = |specific: Option<&SignalAttribution>| -> (Option<String>, Option<String>) {
+        match (specific, sig) {
+            (Some(attr), _) => (attr.target.clone(), attr.source.clone()),
+            (None, Some(_)) => (None, None),
+            (None, None) => (trend.top_target.clone(), trend.top_source.clone()),
+        }
+    };
 
     if thresholds.origin_5xx_per_min > 0 {
         let limit = u64::from(thresholds.origin_5xx_per_min);
         let errs = sig.map_or(0, |s| s.origin_5xx).max(trend.upstream_errors);
+        let (err_target, err_source) = resolve_attr(
+            sig.and_then(|s| s.attribution_for_sample(AlertSignalSampleKind::Origin5xx)),
+        );
         out.push(EvaluatedCheck {
             key: IncidentKey {
                 kind: AlertEventKind::Origin5xx,
@@ -173,6 +194,8 @@ fn push_scope_builtin_checks(
                 challenged_per_min: trend.challenged,
                 observed_count: errs,
                 threshold: limit,
+                top_target: err_target,
+                top_source: err_source,
                 ..AlertMetricsPayload::default()
             },
         });
@@ -182,6 +205,9 @@ fn push_scope_builtin_checks(
         let limit = u64::from(thresholds.blocked_403_per_min);
         let hard_403 = sig.map_or(trend.blocked, |s| s.blocked_403);
         let clear_ceiling = (limit / 2).max(1);
+        let (blk_target, blk_source) = resolve_attr(
+            sig.and_then(|s| s.attribution_for_sample(AlertSignalSampleKind::Blocked403)),
+        );
         out.push(EvaluatedCheck {
             key: IncidentKey {
                 kind: AlertEventKind::Blocked403,
@@ -199,8 +225,8 @@ fn push_scope_builtin_checks(
                 passed_per_min: trend.passed,
                 observed_count: hard_403,
                 threshold: limit,
-                top_target: top_target.clone(),
-                top_source: top_source.clone(),
+                top_target: blk_target,
+                top_source: blk_source,
                 ..AlertMetricsPayload::default()
             },
         });
@@ -212,6 +238,8 @@ fn push_scope_builtin_checks(
         let dsig_403 = sig.map_or(0, |s| s.dynamic_sig_403);
         let abuse = rl_429.saturating_add(dsig_403);
         let clear_ceiling = (limit / 2).max(1);
+        let (api_target, api_source) =
+            resolve_attr(sig.and_then(SignalWindowCounts::attribution_for_api_abuse));
         out.push(EvaluatedCheck {
             key: IncidentKey {
                 kind: AlertEventKind::ApiAbuse,
@@ -230,8 +258,8 @@ fn push_scope_builtin_checks(
                 passed_per_min: trend.passed,
                 observed_count: abuse,
                 threshold: limit,
-                top_target: top_target.clone(),
-                top_source: top_source.clone(),
+                top_target: api_target,
+                top_source: api_source,
                 ..AlertMetricsPayload::default()
             },
         });
@@ -241,6 +269,12 @@ fn push_scope_builtin_checks(
         let limit = u64::from(thresholds.block_spike_per_min);
         let mitigated = trend.blocked.saturating_add(trend.challenged);
         let clear_ceiling = (limit / 2).max(1);
+        let spike_target = sig
+            .and_then(|s| s.top_target.clone())
+            .or_else(|| trend.top_target.clone());
+        let spike_source = sig
+            .and_then(|s| s.top_source.clone())
+            .or_else(|| trend.top_source.clone());
         out.push(EvaluatedCheck {
             key: IncidentKey {
                 kind: AlertEventKind::BlockSpike,
@@ -259,8 +293,8 @@ fn push_scope_builtin_checks(
                 challenged_per_min: trend.challenged,
                 observed_count: mitigated,
                 threshold: limit,
-                top_target,
-                top_source,
+                top_target: spike_target,
+                top_source: spike_source,
                 ..AlertMetricsPayload::default()
             },
         });
@@ -283,6 +317,9 @@ pub(super) fn collect_custom_rule_checks(
             .cloned()
             .unwrap_or_default();
         let observed = counts.count_for_custom_signal(rule.signal);
+        let rule_attr = counts.attribution_for_custom_signal(rule.signal);
+        let rule_target = rule_attr.and_then(|a| a.target.clone());
+        let rule_source = rule_attr.and_then(|a| a.source.clone());
         let limit = u64::from(rule.threshold.max(1));
         let clear_ceiling = if rule.signal == super::alerts_signals::CustomAlertSignal::Origin5xx {
             1
@@ -313,8 +350,8 @@ pub(super) fn collect_custom_rule_checks(
                 rule_name: Some(rule.name.clone()),
                 signal_name: Some(rule.signal.as_str().to_owned()),
                 path_filter: rule.path.clone(),
-                top_target: counts.top_target,
-                top_source: counts.top_source,
+                top_target: rule_target,
+                top_source: rule_source,
                 detail: Some(rule.signal.label(zh).to_owned()),
                 ..AlertMetricsPayload::default()
             },

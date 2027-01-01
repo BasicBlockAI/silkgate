@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::alerts_checks::{
-    EvaluatedCheck, collect_cert_checks, collect_custom_rule_checks,
+    EvaluatedCheck, collect_admin_auth_check, collect_cert_checks, collect_custom_rule_checks,
     collect_traffic_and_security_checks,
 };
 use super::alerts_format::{
@@ -13,8 +13,9 @@ use super::alerts_format::{
 use super::alerts_signals::{AlertSignalsSnapshot, ChannelMask, CompiledCustomAlertRule};
 use super::metrics_trends::TrendsSnapshot;
 
-/// Hard upper bound on concurrently tracked `(event, scope)` incident slots (`O(1)` memory).
-pub const MAX_TRACKED_ALERT_INCIDENTS: usize = 96;
+/// Hard upper bound on concurrently tracked `(event, scope)` incident slots (`O(1)` memory,
+/// sized above `33 scopes × 4 traffic signals + 32 custom rules + 97 certs + 1 admin = 262`).
+pub const MAX_TRACKED_ALERT_INCIDENTS: usize = 320;
 
 /// Consecutive healthy monitor ticks required before emitting a `[Resolved]` notification (`~30s`).
 const RECOVERY_CONSECUTIVE_CLEAN_TICKS: u8 = 3;
@@ -238,9 +239,10 @@ impl AlertEvaluator {
         }
 
         let mut checks = Vec::new();
-        collect_traffic_and_security_checks(&input, now_unix, &mut checks);
-        collect_custom_rule_checks(&input, &mut checks);
         collect_cert_checks(&input, now_unix, &mut checks);
+        collect_admin_auth_check(&input, &mut checks);
+        collect_custom_rule_checks(&input, &mut checks);
+        collect_traffic_and_security_checks(&input, now_unix, &mut checks);
 
         let mut observed_keys = BTreeSet::new();
         let mut actions = Vec::new();
@@ -379,6 +381,9 @@ impl AlertEvaluator {
             {
                 self.evict_one_inactive(now_unix, u64::from(thresholds.cooldown_secs.max(60)));
                 if self.incidents.len() >= MAX_TRACKED_ALERT_INCIDENTS {
+                    self.evict_one_lower_priority(check.key.kind);
+                }
+                if self.incidents.len() >= MAX_TRACKED_ALERT_INCIDENTS {
                     return None;
                 }
             }
@@ -493,6 +498,28 @@ impl AlertEvaluator {
         if let Some(key) = candidate {
             self.incidents.remove(&key);
         }
+    }
+
+    fn evict_one_lower_priority(&mut self, incoming_kind: AlertEventKind) {
+        let incoming_prio = incident_priority(incoming_kind);
+        let candidate = self
+            .incidents
+            .iter()
+            .filter(|(k, _)| incident_priority(k.kind) < incoming_prio)
+            .min_by_key(|(k, state)| (incident_priority(k.kind), state.last_seen_active_unix))
+            .map(|(k, _)| k.clone());
+        if let Some(key) = candidate {
+            self.incidents.remove(&key);
+        }
+    }
+}
+
+const fn incident_priority(kind: AlertEventKind) -> u8 {
+    match kind {
+        AlertEventKind::TlsCert | AlertEventKind::AdminAuthFailed => 3,
+        AlertEventKind::Origin5xx | AlertEventKind::CustomRule => 2,
+        AlertEventKind::ApiAbuse | AlertEventKind::Blocked403 => 1,
+        AlertEventKind::BlockSpike | AlertEventKind::Test => 0,
     }
 }
 

@@ -4,7 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::alerts_signal_ring::{
-    AlertSignalCollector, AlertSignalEvent, AlertSignalsSnapshot, SignalRing30, SignalWindowCounts,
+    AlertSignalCollector, AlertSignalEvent, AlertSignalsSnapshot, SignalAttribution, SignalRing30,
+    SignalWindowCounts,
 };
 use super::route_policy::{RouteGateLevel, RouteRule};
 
@@ -184,6 +185,24 @@ pub enum AlertSignalSampleKind {
     ChallengeIssued,
     /// Failed Web Console login or invalid admin Bearer attempt.
     AdminLoginFailed,
+}
+
+impl AlertSignalSampleKind {
+    /// Number of distinct sample variants tracked in per-kind attribution arrays.
+    pub(super) const COUNT: usize = 6;
+
+    /// Zero-based fixed array slot index for this sample kind.
+    #[must_use]
+    pub(super) const fn slot_index(self) -> usize {
+        match self {
+            Self::Origin5xx => 0,
+            Self::Blocked403 => 1,
+            Self::RateLimit429 => 2,
+            Self::DynamicSig403 => 3,
+            Self::ChallengeIssued => 4,
+            Self::AdminLoginFailed => 5,
+        }
+    }
 }
 
 /// Maps an [`super::metrics_types::InterceptEvent`] `action` code to an enforced [`AlertSignalSampleKind`],

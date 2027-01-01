@@ -48,6 +48,8 @@ mod tests_alerts;
 #[cfg(test)]
 mod tests_alerts_custom;
 #[cfg(test)]
+mod tests_alerts_hardening;
+#[cfg(test)]
 mod tests_api_shield;
 #[cfg(test)]
 mod tests_api_shield_replay;

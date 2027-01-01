@@ -17,7 +17,18 @@ use super::bots::canonicalize_policy_path;
 use super::metrics_types::truncate_str;
 use super::route_policy::normalize_request_host;
 
-/// Aggregated counts and attribution across a sliding `60s` or `300s` window.
+/// Recent target and source attribution for a specific signal kind within a window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignalAttribution {
+    /// Last update Unix timestamp in seconds (`0` when empty).
+    pub updated_unix: u64,
+    /// Most recent target (`host/path` or `/path`) observed for this signal kind.
+    pub target: Option<String>,
+    /// Most recent source summary or client IP observed for this signal kind.
+    pub source: Option<String>,
+}
+
+/// Aggregated counts and per-kind attribution across a sliding `60s` or `300s` window.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SignalWindowCounts {
     /// Upstream `5xx` / connect errors in the window.
@@ -32,10 +43,12 @@ pub struct SignalWindowCounts {
     pub challenged: u64,
     /// Failed Web Console login / Bearer attempts in the window.
     pub admin_login_failed: u64,
-    /// Most recent mitigated target (`host/path` or `/path`) observed in the window.
+    /// Most recent mitigated traffic target (`host/path` or `/path`) observed in the window.
     pub top_target: Option<String>,
-    /// Most recent mitigated source summary observed in the window.
+    /// Most recent mitigated traffic source summary observed in the window (excludes admin logins).
     pub top_source: Option<String>,
+    /// Isolated per-signal attribution slots preventing cross-signal source overwrite.
+    pub by_kind: [SignalAttribution; AlertSignalSampleKind::COUNT],
 }
 
 impl SignalWindowCounts {
@@ -65,6 +78,70 @@ impl SignalWindowCounts {
             CustomAlertSignal::DynamicSig403 => self.dynamic_sig_403,
             CustomAlertSignal::ChallengeSpike => self.challenged,
         }
+    }
+
+    /// Returns isolated attribution for `kind` when recorded within the active window.
+    #[must_use]
+    pub fn attribution_for_sample(
+        &self,
+        kind: AlertSignalSampleKind,
+    ) -> Option<&SignalAttribution> {
+        self.by_kind
+            .get(kind.slot_index())
+            .filter(|attr| attr.updated_unix > 0)
+    }
+
+    /// Returns the fresher isolated attribution between `HTTP 429` rate limits and `X-Silkgate-Sig` rejections.
+    #[must_use]
+    pub fn attribution_for_api_abuse(&self) -> Option<&SignalAttribution> {
+        match (
+            self.attribution_for_sample(AlertSignalSampleKind::RateLimit429),
+            self.attribution_for_sample(AlertSignalSampleKind::DynamicSig403),
+        ) {
+            (Some(rl), Some(sig)) => {
+                if sig.updated_unix >= rl.updated_unix {
+                    Some(sig)
+                } else {
+                    Some(rl)
+                }
+            }
+            (Some(rl), None) => Some(rl),
+            (None, Some(sig)) => Some(sig),
+            (None, None) => None,
+        }
+    }
+
+    /// Returns isolated attribution matching `signal` for custom `[[alerts.rules]]`.
+    #[must_use]
+    pub fn attribution_for_custom_signal(
+        &self,
+        signal: CustomAlertSignal,
+    ) -> Option<&SignalAttribution> {
+        match signal {
+            CustomAlertSignal::Origin5xx => {
+                self.attribution_for_sample(AlertSignalSampleKind::Origin5xx)
+            }
+            CustomAlertSignal::Blocked403 => {
+                self.attribution_for_sample(AlertSignalSampleKind::Blocked403)
+            }
+            CustomAlertSignal::ApiAbuse => self.attribution_for_api_abuse(),
+            CustomAlertSignal::RateLimit429 => {
+                self.attribution_for_sample(AlertSignalSampleKind::RateLimit429)
+            }
+            CustomAlertSignal::DynamicSig403 => {
+                self.attribution_for_sample(AlertSignalSampleKind::DynamicSig403)
+            }
+            CustomAlertSignal::ChallengeSpike => {
+                self.attribution_for_sample(AlertSignalSampleKind::ChallengeIssued)
+            }
+        }
+    }
+
+    /// Returns the dedicated client IP / source recorded specifically for failed Web Console logins.
+    #[must_use]
+    pub fn admin_login_source(&self) -> Option<&str> {
+        self.attribution_for_sample(AlertSignalSampleKind::AdminLoginFailed)
+            .and_then(|attr| attr.source.as_deref())
     }
 }
 
@@ -151,18 +228,11 @@ impl AtomicSignalSlot {
     }
 }
 
-#[derive(Debug, Default)]
-struct RecentAttribution {
-    updated_unix: u64,
-    target: Option<String>,
-    source: Option<String>,
-}
-
 /// Fixed `30-slot` (`300s`) lock-free `10-second` sliding signal accumulator.
 #[derive(Debug)]
 pub struct SignalRing30 {
     slots: [AtomicSignalSlot; SIGNAL_RING_SLOTS],
-    attribution: Mutex<RecentAttribution>,
+    attribution: Mutex<[SignalAttribution; AlertSignalSampleKind::COUNT]>,
 }
 
 impl Default for SignalRing30 {
@@ -177,11 +247,11 @@ impl SignalRing30 {
     pub fn new() -> Self {
         Self {
             slots: std::array::from_fn(|_| AtomicSignalSlot::default()),
-            attribution: Mutex::new(RecentAttribution::default()),
+            attribution: Mutex::new(std::array::from_fn(|_| SignalAttribution::default())),
         }
     }
 
-    /// Atomically increments `kind` at `now_sec` and updates recent attribution context.
+    /// Atomically increments `kind` at `now_sec` and updates that signal kind's isolated attribution slot.
     pub fn record(
         &self,
         now_sec: u64,
@@ -195,26 +265,37 @@ impl SignalRing30 {
         if let Some(slot) = self.slots.get(idx) {
             slot.record(epoch_tag(epoch), kind);
         }
-        if (target.is_some() || source.is_some())
-            && let Some(mut guard) = self.attribution.try_lock()
-        {
-            guard.updated_unix = ts;
+        if target.is_none() && source.is_none() {
+            return;
+        }
+        // Admin login failures are low-rate security events whose attacker IP must never be
+        // dropped under brief lock contention; high-rate visitor traffic uses `try_lock`.
+        let mut guard = if kind == AlertSignalSampleKind::AdminLoginFailed {
+            self.attribution.lock()
+        } else {
+            let Some(g) = self.attribution.try_lock() else {
+                return;
+            };
+            g
+        };
+        if let Some(entry) = guard.get_mut(kind.slot_index()) {
+            entry.updated_unix = ts;
             if let Some(target_label) = target.filter(|s| !s.is_empty()) {
-                guard.target = Some(truncate_str(target_label, 120));
+                entry.target = Some(truncate_str(target_label, 120));
             }
             if let Some(source_label) = source.filter(|s| !s.is_empty()) {
-                guard.source = Some(truncate_str(source_label, 96));
+                entry.source = Some(truncate_str(source_label, 96));
             }
         }
     }
 
-    /// Resets all 30 slots and attribution metadata.
+    /// Resets all 30 slots and per-kind attribution metadata.
     pub fn reset(&self) {
         for slot in &self.slots {
             slot.reset();
         }
         let mut guard = self.attribution.lock();
-        *guard = RecentAttribution::default();
+        *guard = std::array::from_fn(|_| SignalAttribution::default());
     }
 
     /// Computes smoothed sliding counts across `window_secs` (`60` = 1m or `300` = 5m) ending at `now_sec`.
@@ -268,12 +349,21 @@ impl SignalRing30 {
             ));
         }
 
+        let max_attr_age = u64::from(window_secs.max(60));
+        let admin_slot = AlertSignalSampleKind::AdminLoginFailed.slot_index();
         let guard = self.attribution.lock();
-        if guard.updated_unix > 0
-            && ts.saturating_sub(guard.updated_unix) <= u64::from(window_secs.max(60))
-        {
-            out.top_target.clone_from(&guard.target);
-            out.top_source.clone_from(&guard.source);
+        let mut latest_traffic_ts = 0_u64;
+        for (slot_idx, entry) in guard.iter().enumerate() {
+            if entry.updated_unix > 0 && ts.saturating_sub(entry.updated_unix) <= max_attr_age {
+                if let Some(dst) = out.by_kind.get_mut(slot_idx) {
+                    dst.clone_from(entry);
+                }
+                if slot_idx != admin_slot && entry.updated_unix >= latest_traffic_ts {
+                    latest_traffic_ts = entry.updated_unix;
+                    out.top_target.clone_from(&entry.target);
+                    out.top_source.clone_from(&entry.source);
+                }
+            }
         }
         out
     }

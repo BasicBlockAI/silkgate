@@ -71,14 +71,19 @@ pub fn prepare_webhook_request(
             base_url,
             clean_secret,
             timestamp_secs,
-            &serde_json::json!({ "text": truncate_chars(&full_plain, 3_500) }),
+            &serde_json::json!({
+                "text": escape_slack_mrkdwn(&truncate_chars(&full_plain, 3_500)),
+            }),
             ResolvedWebhookFormat::Slack,
         ),
         ResolvedWebhookFormat::Discord => build_simple_body_request(
             ensure_discord_wait_query(parsed),
             clean_secret,
             timestamp_secs,
-            &serde_json::json!({ "content": truncate_chars(&full_plain, 1_900) }),
+            &serde_json::json!({
+                "content": truncate_chars(&full_plain, 1_900),
+                "allowed_mentions": { "parse": [] },
+            }),
             ResolvedWebhookFormat::Discord,
         ),
         ResolvedWebhookFormat::Telegram => {
@@ -126,6 +131,19 @@ fn ensure_discord_wait_query(mut parsed: url::Url) -> String {
         parsed.query_pairs_mut().append_pair("wait", "true");
     }
     parsed.into()
+}
+
+fn escape_slack_mrkdwn(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn build_feishu_request(
